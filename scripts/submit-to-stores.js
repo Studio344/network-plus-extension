@@ -57,6 +57,9 @@ const redact = (text, secrets) => {
   return output;
 };
 
+const environmentSecrets = () =>
+  [process.env.EDGE_API_KEY, process.env.CHROME_CLIENT_SECRET, process.env.CHROME_REFRESH_TOKEN].filter(Boolean);
+
 // Identifies a credential without disclosing it, so a value stored in CI can be
 // compared against the one that works on an operator machine. A length plus 8
 // hex characters of a digest distinguishes two high-entropy secrets while
@@ -87,8 +90,8 @@ const assertArchiveMatchesReviewedDigest = (archive, expectedSha256) => {
   }
 };
 
-// Validate every requested store before mutating any of them. Use --store edge
-// or --store chrome when only one store is intended.
+// Lists what each requested store is missing before anything is sent. Use
+// --store edge or --store chrome when only one store is intended.
 const planStoreSubmissions = (env, requested) => {
   const wanted = requested === 'both' ? ['edge', 'chrome'] : [requested];
   const required = {
@@ -604,9 +607,10 @@ const main = async () => {
   const root = process.cwd();
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
   const plans = planStoreSubmissions(process.env, options.store);
-  for (const plan of plans) {
-    if (!plan.ready) throw new Error(`${plan.store} was requested but is missing ${plan.missing.join(', ')}`);
-  }
+  const describeMissing = (plan) => `${plan.store} was requested but is missing ${plan.missing.join(', ')}`;
+  // Stop here only when no requested store can run. Otherwise a missing
+  // credential is that store's failure, and the other store gets its turn.
+  if (plans.every((plan) => !plan.ready)) throw new Error(plans.map(describeMissing).join('; '));
   let archive;
   if (!options.statusOnly) {
     const archivePath = options.archive || path.join(root, 'dist', `network-plus-extension-${version}.zip`);
@@ -623,9 +627,7 @@ const main = async () => {
     ? fs.readFileSync(options.notesFile, 'utf8').trim()
     : `Network+ for DevTools v${version}. Release notes: https://github.com/Studio344/network-plus-extension/releases/tag/v${version}`;
 
-  const secrets = [process.env.EDGE_API_KEY, process.env.CHROME_CLIENT_SECRET, process.env.CHROME_REFRESH_TOKEN].filter(
-    Boolean,
-  );
+  const secrets = environmentSecrets();
   const log = (message) => process.stdout.write(`${redact(message, secrets)}\n`);
   const poll = (describe, readStatus) =>
     pollUntilTerminal(describe, readStatus, {
@@ -636,6 +638,7 @@ const main = async () => {
     });
 
   const submitPlan = async (plan) => {
+    if (!plan.ready) throw new Error(describeMissing(plan));
     const shared = {
       archive,
       notes,
@@ -687,7 +690,7 @@ const main = async () => {
 
 if (require.main === module) {
   main().catch((error) => {
-    process.stderr.write(`ERROR: ${error.message}\n`);
+    process.stderr.write(`ERROR: ${redact(error.message, environmentSecrets())}\n`);
     process.exitCode = 1;
   });
 }

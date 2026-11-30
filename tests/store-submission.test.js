@@ -568,7 +568,11 @@ describe('independent store submissions', () => {
     );
   });
 
-  test('the CLI reaches Chrome after Edge fails and exits with an error', () => {
+  test.each([
+    ['a rejected upload', 'reject', {}, 'edge package upload returned 403'],
+    ['a network error that echoes a credential', 'throw', {}, 'socket closed ***'],
+    ['a missing credential', 'unreachable', { EDGE_API_KEY: '' }, 'edge was requested but is missing EDGE_API_KEY'],
+  ])('the CLI reaches Chrome after Edge fails and exits with an error: %s', (_name, edge, overrides, reason) => {
     const { spawnSync } = require('child_process');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-plus-both-'));
     const preload = path.join(directory, 'mock-fetch.cjs');
@@ -584,7 +588,8 @@ describe('independent store submissions', () => {
       const reply = (status, body) => ({ ok: status < 300, status, headers: { get: () => null }, text: async () => body });
       global.fetch = async (url, init = {}) => {
         if (url === '${EDGE_LISTING_URL}') return reply(200, JSON.stringify({ version: '9.9.8' }));
-        if (url.startsWith('${EDGE_API_ROOT}')) return reply(403, 'synthetic-edge-key');
+        if (url.startsWith('${EDGE_API_ROOT}') && '${edge}' === 'reject') return reply(403, 'synthetic-edge-key');
+        if (url.startsWith('${EDGE_API_ROOT}') && '${edge}' === 'throw') throw new Error('socket closed synthetic-edge-key');
         if (url === '${CHROME_TOKEN_URL}') return reply(200, JSON.stringify({ access_token: 'synthetic-access-token' }));
         if (url.endsWith(':fetchStatus') && !init.method) {
           return reply(200, JSON.stringify({
@@ -607,14 +612,36 @@ describe('independent store submissions', () => {
             EDGE_PRODUCT_ID: 'PRODUCT', EDGE_CLIENT_ID: 'CLIENT', EDGE_API_KEY: 'synthetic-edge-key',
             CHROME_PUBLISHER_ID: 'PUBLISHER', CHROME_ITEM_ID: 'ITEM', CHROME_CLIENT_ID: 'synthetic-client',
             CHROME_CLIENT_SECRET: 'synthetic-secret', CHROME_REFRESH_TOKEN: 'synthetic-refresh',
+            ...overrides,
           },
         },
       );
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('"store":"chrome","outcome":"already-submitted-or-published"');
-      expect(result.stderr).toContain('1 of 2 store operations failed: edge package upload returned 403');
+      expect(result.stderr).toContain(`1 of 2 store operations failed: ${reason}`);
       expect(result.stdout).not.toContain('OK: requested store operations completed');
       expect(result.stdout + result.stderr).not.toContain('synthetic-edge-key');
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('missing credentials', () => {
+  test('stops before reading the archive when no requested store can run', () => {
+    const { spawnSync } = require('child_process');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-plus-missing-'));
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+    try {
+      const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts/submit-to-stores.js')], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {},
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('edge was requested but is missing EDGE_PRODUCT_ID');
+      expect(result.stderr).toContain('chrome was requested but is missing CHROME_PUBLISHER_ID');
+      expect(result.stderr).not.toContain('extension:package');
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
