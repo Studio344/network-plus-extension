@@ -110,7 +110,7 @@ describe('credential planning', () => {
     ]);
   });
 
-  // A missing second store must fail preflight, before the first store uploads.
+  // Both stores are required, so a missing one is listed here and fails the run.
   test('requires both stores when both were requested', () => {
     const plans = planStoreSubmissions({ ...full, CHROME_REFRESH_TOKEN: '' }, 'both');
     expect(plans[0]).toMatchObject({ store: 'edge', ready: true });
