@@ -18,7 +18,8 @@ jobs:
   publish:
     name: Publish release
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A new release runs the full test suite before it is published.
+    timeout-minutes: 30
     permissions:
       # Creating the release and uploading its archive is the only write this
       # workflow performs; every other job in the repository stays read-only.
@@ -81,6 +82,33 @@ jobs:
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # The required checks ran on the pull request head, which can differ from
+      # the merged commit, and this workflow does not wait for Quality Gates. So
+      # the commit being released has to pass here before anything is published.
+      - name: Run tests
+        if: steps.existing.outputs.published == 'false'
+        run: npm test
+
+      - name: Run ESLint
+        if: steps.existing.outputs.published == 'false'
+        run: npm run lint
+
+      - name: Check formatting
+        if: steps.existing.outputs.published == 'false'
+        run: npm run format:check
+
+      - name: Check repository integrity
+        if: steps.existing.outputs.published == 'false'
+        run: npm run integrity:check
+
+      - name: Audit dependencies
+        if: steps.existing.outputs.published == 'false'
+        run: npm run audit:strict
+
+      - name: Check coordinator contract
+        if: steps.existing.outputs.published == 'false'
+        run: npm run contract:check
 
       - name: Check package versions
         if: steps.existing.outputs.published == 'false'

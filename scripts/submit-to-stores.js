@@ -20,6 +20,10 @@ const fs = require('fs');
 const path = require('path');
 
 const EDGE_API_ROOT = 'https://api.addons.microsoftedge.microsoft.com';
+// The public storefront data behind the Edge listing page. It is undocumented,
+// so it can only skip or refuse an upload, never confirm a submission.
+const EDGE_LISTING_URL =
+  'https://microsoftedge.microsoft.com/addons/getproductdetailsbycrxid/dhmafmhaagefmichhmmkknapalhmlmal';
 const CHROME_TOKEN_URL = 'https://accounts.google.com/o/oauth2/token';
 const CHROME_UPLOAD_ROOT = 'https://chromewebstore.googleapis.com/upload/v2';
 const CHROME_ITEM_ROOT = 'https://chromewebstore.googleapis.com/v2';
@@ -128,6 +132,19 @@ const readBody = async (response) => {
   }
 };
 
+const RELEASE_VERSION = /^\d+(?:\.\d+){0,3}$/;
+
+// Compares release versions part by part, so 9.10.0 is newer than 9.9.9.
+const compareVersions = (left, right) => {
+  const leftParts = left.split('.').map(Number);
+  const rightParts = right.split('.').map(Number);
+  for (let index = 0; index < 4; index += 1) {
+    const difference = (leftParts[index] || 0) - (rightParts[index] || 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+};
+
 // Polls one operation until it reaches a terminal state, and turns "still
 // running when the clock ran out" into a distinct, retryable failure rather
 // than a silent success.
@@ -165,9 +182,40 @@ const interpretEdgeOperation = (payload) => {
   return { state, detail: detail || 'InProgress' };
 };
 
+// The Update API cannot report the live version, and it accepts an upload of a
+// version it will later refuse to publish, which leaves that package in the
+// draft. Returns null when the listing cannot answer.
+const readEdgePublishedVersion = async ({ fetchImpl, log, secrets }) => {
+  try {
+    const listing = await fetchImpl(EDGE_LISTING_URL);
+    const body = await readBody(listing);
+    if (!listing.ok) throw new Error(`HTTP ${listing.status}`);
+    const published = body.json && body.json.version;
+    if (typeof published !== 'string' || !RELEASE_VERSION.test(published)) throw new Error('no usable version');
+    return published;
+  } catch (error) {
+    log(
+      `edge: could not read the public listing version (${redact(error.message, secrets)}); the Update API will decide`,
+    );
+    return null;
+  }
+};
+
 const submitToEdge = async (context) => {
-  const { archive, notes, credentials, fetchImpl, log, secrets, uploadOnly, poll } = context;
+  const { archive, notes, credentials, fetchImpl, log, secrets, uploadOnly, poll, version } = context;
   const product = `${EDGE_API_ROOT}/v1/products/${credentials.productId}`;
+
+  const published = await readEdgePublishedVersion(context);
+  if (published) {
+    log(`edge: the public listing has v${published}`);
+    const difference = compareVersions(published, version);
+    if (difference > 0) {
+      throw new Error(`edge already has newer published version ${published}; refusing to upload v${version}`);
+    }
+    if (difference === 0) {
+      return { store: 'edge', outcome: 'already-published', submitted: false, publishedVersion: published };
+    }
+  }
 
   log('edge: uploading the package');
   const upload = await fetchImpl(`${product}/submissions/draft/package`, {
@@ -345,17 +393,9 @@ const matchingChromeRevision = (status, version) => {
 
 const assertChromeCanSubmit = (status, version) => {
   if (status.takenDown) throw new Error('chrome item is taken down; check the developer dashboard');
-  const expectedParts = version.split('.').map(Number);
   const newerPublishedVersion =
     status.publishedRevision &&
-    status.publishedRevision.versions.find((published) => {
-      const observedParts = published.split('.').map(Number);
-      for (let index = 0; index < 4; index += 1) {
-        const difference = (observedParts[index] || 0) - (expectedParts[index] || 0);
-        if (difference !== 0) return difference > 0;
-      }
-      return false;
-    });
+    status.publishedRevision.versions.find((published) => compareVersions(published, version) > 0);
   if (newerPublishedVersion) {
     throw new Error(
       `chrome already has newer published version ${newerPublishedVersion}; refusing to upload v${version}`,
@@ -488,6 +528,26 @@ const submitToChrome = async (context) => {
 
 // --- Entry point ------------------------------------------------------------
 
+// The stores are independent, so one refusing a release must not keep it from
+// the other. Each store gets its turn, and any failure still fails the run.
+const runStorePlans = async (plans, submit, log) => {
+  const failures = [];
+  for (const plan of plans) {
+    try {
+      await submit(plan);
+    } catch (error) {
+      failures.push(error);
+      log(`${plan.store}: FAILED: ${error.message}`);
+    }
+  }
+  if (failures.length > 0) {
+    const details = failures.map((error) => error.message).join('; ');
+    throw new Error(`${failures.length} of ${plans.length} store operations failed: ${details}`, {
+      cause: failures[0],
+    });
+  }
+};
+
 const parseArguments = (argv) => {
   const options = {
     store: 'both',
@@ -575,8 +635,7 @@ const main = async () => {
       wait: sleep,
     });
 
-  const results = [];
-  for (const plan of plans) {
+  const submitPlan = async (plan) => {
     const shared = {
       archive,
       notes,
@@ -590,32 +649,28 @@ const main = async () => {
       poll,
       publishTarget: options.publishTarget,
     };
+    let result;
     if (plan.store === 'edge') {
-      results.push(
-        await submitToEdge({
-          ...shared,
-          credentials: {
-            productId: process.env.EDGE_PRODUCT_ID,
-            clientId: process.env.EDGE_CLIENT_ID,
-            apiKey: process.env.EDGE_API_KEY,
-          },
-        }),
-      );
+      result = await submitToEdge({
+        ...shared,
+        credentials: {
+          productId: process.env.EDGE_PRODUCT_ID,
+          clientId: process.env.EDGE_CLIENT_ID,
+          apiKey: process.env.EDGE_API_KEY,
+        },
+      });
     } else {
-      results.push(
-        await submitToChrome({
-          ...shared,
-          credentials: {
-            publisherId: process.env.CHROME_PUBLISHER_ID,
-            itemId: process.env.CHROME_ITEM_ID,
-            clientId: process.env.CHROME_CLIENT_ID,
-            clientSecret: process.env.CHROME_CLIENT_SECRET,
-            refreshToken: process.env.CHROME_REFRESH_TOKEN,
-          },
-        }),
-      );
+      result = await submitToChrome({
+        ...shared,
+        credentials: {
+          publisherId: process.env.CHROME_PUBLISHER_ID,
+          itemId: process.env.CHROME_ITEM_ID,
+          clientId: process.env.CHROME_CLIENT_ID,
+          clientSecret: process.env.CHROME_CLIENT_SECRET,
+          refreshToken: process.env.CHROME_REFRESH_TOKEN,
+        },
+      });
     }
-    const result = results[results.length - 1];
     log(
       `receipt ${JSON.stringify({
         expectedVersion: version,
@@ -623,7 +678,8 @@ const main = async () => {
         ...result,
       })}`,
     );
-  }
+  };
+  await runStorePlans(plans, submitPlan, log);
   process.stdout.write(
     'OK: requested store operations completed; see each receipt for submission and publication state\n',
   );
@@ -648,6 +704,7 @@ module.exports = {
   planStoreSubmissions,
   pollUntilTerminal,
   redact,
+  runStorePlans,
   submitToChrome,
   summarizeChromeStatus,
   submitToEdge,
@@ -655,4 +712,5 @@ module.exports = {
   CHROME_TOKEN_URL,
   CHROME_UPLOAD_ROOT,
   EDGE_API_ROOT,
+  EDGE_LISTING_URL,
 };

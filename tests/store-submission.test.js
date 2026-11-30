@@ -15,12 +15,14 @@ const {
   planStoreSubmissions,
   pollUntilTerminal,
   redact,
+  runStorePlans,
   submitToChrome,
   submitToEdge,
   CHROME_ITEM_ROOT,
   CHROME_TOKEN_URL,
   CHROME_UPLOAD_ROOT,
   EDGE_API_ROOT,
+  EDGE_LISTING_URL,
 } = require('../scripts/submit-to-stores');
 
 const ROOT = path.join(__dirname, '..');
@@ -219,6 +221,11 @@ describe('Edge submission', () => {
     const calls = [];
     const log = jest.fn();
     const fetchImpl = async (url, init = {}) => {
+      if (url === EDGE_LISTING_URL) {
+        // The public listing needs no credentials, so it must not receive any.
+        expect(init.headers).toBe(undefined);
+        return response(200, { version: '9.9.8' });
+      }
       calls.push({ url, method: init.method || 'GET', headers: init.headers, body: init.body });
       if (url.endsWith('/submissions/draft/package')) return response(202, '', { location: 'op-upload' });
       if (url.includes('/draft/package/operations/')) return response(200, { status: 'Succeeded' });
@@ -257,6 +264,58 @@ describe('Edge submission', () => {
       operationId: 'op-upload',
       operationState: 'Succeeded',
     });
+  });
+
+  // Publishing an already live version fails after the upload has replaced the
+  // draft, so the check has to come before anything is sent.
+  test('does not upload a version the public listing already has', async () => {
+    const urls = [];
+    const fetchImpl = async (url) => {
+      urls.push(url);
+      return response(200, { version: '9.9.9' });
+    };
+    for (const uploadOnly of [false, true]) {
+      await expect(submitToEdge(baseContext(fetchImpl, { credentials, uploadOnly }))).resolves.toEqual({
+        store: 'edge',
+        outcome: 'already-published',
+        submitted: false,
+        publishedVersion: '9.9.9',
+      });
+    }
+    expect(urls).toEqual([EDGE_LISTING_URL, EDGE_LISTING_URL]);
+  });
+
+  test('refuses to upload a version older than the public listing', async () => {
+    const urls = [];
+    const fetchImpl = async (url) => {
+      urls.push(url);
+      return response(200, { version: '9.10.0' });
+    };
+    await expect(submitToEdge(baseContext(fetchImpl, { credentials }))).rejects.toThrow(
+      /edge already has newer published version 9\.10\.0; refusing to upload v9\.9\.9/,
+    );
+    expect(urls).toEqual([EDGE_LISTING_URL]);
+  });
+
+  // The listing is a convenience, not the authority. When it cannot be read,
+  // the run says so and lets the Update API accept or reject the version.
+  test.each([
+    ['HTTP error', async () => response(503, 'unavailable KEY-12345678')],
+    ['missing version', async () => response(200, { name: 'Network+' })],
+    ['network error', async () => { throw new Error('socket closed KEY-12345678'); }],
+  ])('logs an unreadable public listing and still uses the Update API: %s', async (_name, readListing) => {
+    const log = jest.fn();
+    const fetchImpl = async (url) => {
+      if (url === EDGE_LISTING_URL) return readListing();
+      if (url.endsWith('/submissions/draft/package')) return response(202, '', { location: 'op-upload' });
+      if (url.endsWith('/submissions')) return response(202, '', { location: 'op-publish' });
+      return response(200, { status: 'Succeeded' });
+    };
+    const result = await submitToEdge(baseContext(fetchImpl, { credentials, log, secrets: [credentials.apiKey] }));
+    expect(result).toMatchObject({ outcome: 'submitted', submitted: true });
+    const output = log.mock.calls.flat().join('\n');
+    expect(output).toContain('edge: could not read the public listing version');
+    expect(output).not.toContain(credentials.apiKey);
   });
 
   test('reports a rejected upload with the store response', async () => {
@@ -472,6 +531,93 @@ describe('Chrome V2 submission', () => {
     const fetchImpl = jest.fn();
     await expect(submitToChrome(baseContext(fetchImpl, { credentials: { ...credentials, publisherId: '' } }))).rejects.toThrow(/publisherId/);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('independent store submissions', () => {
+  const plans = [{ store: 'edge' }, { store: 'chrome' }];
+
+  test('gives every store its turn in order when all succeed', async () => {
+    const visited = [];
+    await expect(
+      runStorePlans(plans, async (plan) => visited.push(plan.store), () => {}),
+    ).resolves.toBe(undefined);
+    expect(visited).toEqual(['edge', 'chrome']);
+  });
+
+  test('still submits to Chrome when Edge fails, then fails the run', async () => {
+    const visited = [];
+    const log = jest.fn();
+    const submit = async (plan) => {
+      visited.push(plan.store);
+      if (plan.store === 'edge') throw new Error('edge package upload returned 403: ');
+    };
+    await expect(runStorePlans(plans, submit, log)).rejects.toThrow(
+      /^1 of 2 store operations failed: edge package upload returned 403: $/,
+    );
+    expect(visited).toEqual(['edge', 'chrome']);
+    expect(log.mock.calls.flat().join('\n')).toContain('edge: FAILED: edge package upload returned 403');
+  });
+
+  test('names every store that failed', async () => {
+    const submit = async (plan) => {
+      throw new Error(`${plan.store} refused`);
+    };
+    await expect(runStorePlans(plans, submit, () => {})).rejects.toThrow(
+      /^2 of 2 store operations failed: edge refused; chrome refused$/,
+    );
+  });
+
+  test('the CLI reaches Chrome after Edge fails and exits with an error', () => {
+    const { spawnSync } = require('child_process');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-plus-both-'));
+    const preload = path.join(directory, 'mock-fetch.cjs');
+    const archive = path.join(directory, 'synthetic.zip');
+    const bytes = Buffer.from('synthetic archive');
+    const digest = require('crypto').createHash('sha256').update(bytes).digest('hex');
+    fs.writeFileSync(archive, bytes);
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+    fs.writeFileSync(preload, `
+      const readiness = require(${JSON.stringify(path.join(ROOT, 'scripts/check-store-readiness.js'))});
+      const resolved = require.resolve(${JSON.stringify(path.join(ROOT, 'scripts/check-store-readiness.js'))});
+      require.cache[resolved].exports = { ...readiness, EXPECTED_RELEASE_SHA256: '${digest}' };
+      const reply = (status, body) => ({ ok: status < 300, status, headers: { get: () => null }, text: async () => body });
+      global.fetch = async (url, init = {}) => {
+        if (url === '${EDGE_LISTING_URL}') return reply(200, JSON.stringify({ version: '9.9.8' }));
+        if (url.startsWith('${EDGE_API_ROOT}')) return reply(403, 'synthetic-edge-key');
+        if (url === '${CHROME_TOKEN_URL}') return reply(200, JSON.stringify({ access_token: 'synthetic-access-token' }));
+        if (url.endsWith(':fetchStatus') && !init.method) {
+          return reply(200, JSON.stringify({
+            name: 'publishers/PUBLISHER/items/ITEM',
+            itemId: 'ITEM',
+            publishedItemRevisionStatus: { state: 'PUBLISHED', distributionChannels: [{ crxVersion: '9.9.9' }] },
+          }));
+        }
+        throw new Error('unexpected mutation or URL');
+      };
+    `);
+    try {
+      const result = spawnSync(
+        process.execPath,
+        ['--require', preload, path.join(ROOT, 'scripts/submit-to-stores.js'), '--archive', archive],
+        {
+          cwd: directory,
+          encoding: 'utf8',
+          env: {
+            EDGE_PRODUCT_ID: 'PRODUCT', EDGE_CLIENT_ID: 'CLIENT', EDGE_API_KEY: 'synthetic-edge-key',
+            CHROME_PUBLISHER_ID: 'PUBLISHER', CHROME_ITEM_ID: 'ITEM', CHROME_CLIENT_ID: 'synthetic-client',
+            CHROME_CLIENT_SECRET: 'synthetic-secret', CHROME_REFRESH_TOKEN: 'synthetic-refresh',
+          },
+        },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('"store":"chrome","outcome":"already-submitted-or-published"');
+      expect(result.stderr).toContain('1 of 2 store operations failed: edge package upload returned 403');
+      expect(result.stdout).not.toContain('OK: requested store operations completed');
+      expect(result.stdout + result.stderr).not.toContain('synthetic-edge-key');
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 

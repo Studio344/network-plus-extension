@@ -49,6 +49,10 @@ produced `invalid_client` until the right value was re-set.
 | Chrome `invalid_grant` | Refresh token dead or for another client | Re-mint with `scripts/chrome-refresh-token.js` (loopback consent) |
 | Chrome `The item cannot be updated now because it is in pending review, ready to publish, or deleted status.` | A portal-side submission is already in review (often media-only) | User cancels the pending review in the dev console — the live listing is unaffected — then re-dispatch so package + media go through one review |
 | Edge `401` (empty body) | One of the three Edge values is wrong or the API key has expired | Compare fingerprints and check the key in Partner Center; replace it in the authorized secret store if it has expired |
+| Edge `403` (empty body) | Seen once, on 2026-11-26, after `EDGE_API_KEY` was replaced but before `EDGE_CLIENT_ID` and `EDGE_PRODUCT_ID` were. The next upload, with all three updated, succeeded, so mismatched values are the likely cause | Replace the three Edge values as one set, compare fingerprints, then retry once |
+| Edge `The Zip version number needs to be higher than previous version` | That version is already live. The upload still succeeds, so its package can stay in the draft | Do not retry that version. Check the public listing and the Partner Center draft before the next release |
+| `edge: could not read the public listing version` | The undocumented listing lookup failed, so the run could not check the live version first. This is not a failure by itself | Read the Update API result that follows |
+| `1 of 2 store operations failed` | One store failed and the other still got its turn | Read both stores' lines and receipts, then retry only the store that failed |
 
 ## Setting a single secret without the wizard
 
