@@ -90,8 +90,9 @@ const assertArchiveMatchesReviewedDigest = (archive, expectedSha256) => {
   }
 };
 
-// Lists what each requested store is missing before anything is sent. Use
-// --store edge or --store chrome when only one store is intended.
+// Lists what each requested store is missing. With both requested, a store that
+// is not ready fails on its own and the other still runs. Use --store edge or
+// --store chrome when only one store is intended.
 const planStoreSubmissions = (env, requested) => {
   const wanted = requested === 'both' ? ['edge', 'chrome'] : [requested];
   const required = {
