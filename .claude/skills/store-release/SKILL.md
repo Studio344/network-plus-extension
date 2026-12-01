@@ -42,7 +42,7 @@ because it was only retyped when the dossier changed.
 ## Phase 0 — before cutting
 
 - Read back the existing branch, worktree, latest release, and store workflow runs. Work from verified green `main` in the designated checkout or an isolated worktree. Record any running or accepted submission before taking action.
-- Pick a version from the accumulated changelog (new features → minor). Check that the intended version has no prior release or store submission. Get the user's explicit instruction for this release. Merging a version bump starts the release and both store submissions, so the standing merge permission in `CLAUDE.md` does not cover it.
+- Pick a version from the accumulated changelog (new features → minor). Check that the intended version has no prior release or store submission. Get the user's explicit instruction for this release. Merging a version bump starts the release and both store submissions, so the auto-merge rule in `CLAUDE.md` does not cover it.
 - Compare both existing listings and the dossier description blocks. Check `docs/store-assets/` against the previously submitted ref. A changed dossier digest alone does not require a listing or media edit.
 - Use the existing `store-submission` environment and the current provider accounts. Chrome Web Store API V2 uses the existing refresh token and the publisher ID from **Publisher → Settings** for the publisher that owns the existing item. Pass the identifier as the workflow’s `chrome_publisher_id` input or reuse the configured `CHROME_PUBLISHER_ID` Actions variable. Use the [Chrome API guide](https://developer.chrome.com/docs/webstore/using-api/) to confirm the account and item. If a publisher ID or a fresh authorization is required, continue the other authorized phases and report what the affected store needs.
 - The Edge API key can expire. Reuse an authorized existing status check when available. Follow [troubleshooting](references/troubleshooting.md) for authentication errors and uncertain submissions.
@@ -104,8 +104,8 @@ sneaks back in.
 
 1. Push and open the PR. Verify that required Node 22 and Node 24 checks
    passed for the current head, and that the merge tree matches the reviewed candidate.
-   Merge through the PR once all gates pass and the user has explicitly
-   authorized this release.
+   Once all gates pass, hand the PR to the user, who merges it into `main` by
+   hand. Never merge it or turn on auto-merge for it.
 2. Synchronize `develop` with a pull request from `main`, merged with a merge
    commit. Honor the current GitHub branch rules, and never force-push `develop`.
 3. The push to `main` runs `release.yml`, which tests the merged commit before
