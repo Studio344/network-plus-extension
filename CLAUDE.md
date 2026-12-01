@@ -63,11 +63,18 @@ GitHub の auto-merge（merge commit）でマージしてよい(2026-12-01 ユ�
 `.github/workflows/`、`CLAUDE.md`、`AGENTS.md`、`.claude/`、`.codex/` を変える PR は、PR ごとにユーザーの承認を得る。
 バージョンを変える PR も、宛先にかかわらず共通ルール（engineering §6.10）どおり個別の承認を得る。
 main 向けの PR とリリースはユーザーが手動で行う。それ以外の PR は、ユーザーの承認なしにマージしない。
-ストア申請と force push は、このルールでは許可しない。履歴の書き換えと確認が終わるまで、自動マージはしない。
+ストア申請と force push は、このルールでは許可しない。
 実行環境やプロジェクトの指示がこれより厳しい場合は、そちらに従い、ユーザーへ引き継ぐ。
 
-`main` へのマージ後は毎回 `main` から `develop` への PR を merge commit でマージして同期し(#90・#92 と同じ方法)、
-作業ブランチを origin/main から再スタートする。develop に直接入った変更に依存する作業は origin/develop から始め、
+- auto-merge を有効にした後に PR の内容やマージ先が変わったら、条件をもう一度確認し、対象外になった場合は解除する。
+- `main` から `develop` への同期 PR にも同じ条件を適用する。バージョン、ワークフロー、ルールの変更を含む場合は、
+  個別にユーザーの承認を得る。
+- 履歴の書き換えと確認が終わったかは、**ユーザーが判断する**。それまで自動マージはしない。
+- 自動マージには GitHub の auto-merge（merge commit）だけを使い、直接マージ、squash、rebase はしない。
+
+`main` へのマージ後は毎回 `main` から `develop` への同期 PR を作り、上の条件に従って merge commit でマージする
+(#90・#92 と同じ PR による同期)。作業ブランチは origin/main から再スタートする。
+develop に直接入った変更に依存する作業は origin/develop から始め、
 その変更は `develop` から `main` への PR で main に戻す。
 develop には main にないコミットがあり、main をそのまま develop へ push しても fast-forward にならない。
 **拒否されても force push しない。** develop だけにある変更が消える。
