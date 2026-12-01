@@ -58,9 +58,17 @@ profile によっては配布されないファイルがある。存在しない
 ### PR マージは承認依頼なしで進めてよい
 
 ユーザーのローカル動作確認は `develop` からの pull が前提のため、**CI green+全ゲート通過を確認した PR は、
-都度の承認を求めずマージしてよい**(2026-08-22 ユーザー指示)。マージ後は毎回
-`git push origin origin/main:refs/heads/develop` で develop を同期し、作業ブランチを origin/main から再スタートする。
+都度の承認を求めずマージしてよい**(2026-08-22 ユーザー指示)。
 リリース(バージョンを切る・ストアへ出す)は従来どおり明示指示があるまで行わない。
+`package.json` の `version` を変える変更は、main に入るとリリースと両ストアへの申請が始まるため、
+**この許可の対象外**とし、そのリリースへの明示指示を得てからマージする。
+実行環境やプロジェクトの指示がマージや push を禁じている場合はそちらに従い、ユーザーへ引き継ぐ。
+
+マージ後は毎回 `main` から `develop` への PR を merge commit でマージして同期し(#90・#92 と同じ方法)、
+作業ブランチを origin/main から再スタートする。develop に直接入った変更に依存する作業は origin/develop から始め、
+その変更は `develop` から `main` への PR で main に戻す。
+develop には main にないコミットがあり、main をそのまま develop へ push しても fast-forward にならない。
+**拒否されても force push しない。** develop だけにある変更が消える。
 
 ### prettier の対象は許可リストが正
 

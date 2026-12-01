@@ -17,7 +17,8 @@ jobs:
   quality:
     name: Node ${{ matrix.node-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Node 22 needs about 8 to 9 minutes, and a timeout blocks every merge.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
