@@ -111,6 +111,12 @@ describe('CI governance', () => {
     }
   });
 
+  test('leaves room for the slowest Node version to finish the full suite', () => {
+    // Node 22 took up to 553 seconds in November 2026 against a 600 second limit.
+    const limit = Number(readRepoFile(QUALITY_WORKFLOW).match(/timeout-minutes: (\d+)/)[1]);
+    expect(limit).toBeGreaterThanOrEqual(20);
+  });
+
   test.each(RETIRED_FILES)('%s remains absent', (relativePath) => {
     expect(fs.existsSync(path.join(ROOT, relativePath))).toBe(false);
   });
