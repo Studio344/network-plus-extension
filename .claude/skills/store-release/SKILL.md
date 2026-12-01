@@ -107,7 +107,10 @@ sneaks back in.
    Once all gates pass, hand the PR to the user, who merges it into `main` by
    hand. Never merge it or turn on auto-merge for it.
 2. Synchronize `develop` with a pull request from `main`, merged with a merge
-   commit. Honor the current GitHub branch rules, and never force-push `develop`.
+   commit under the conditions in `CLAUDE.md`. If it contains version, workflow
+   or rule changes, as it does after a release, get the user's approval for that
+   pull request first. Honor the current GitHub branch rules, and never
+   force-push `develop`.
 3. The push to `main` runs `release.yml`, which tests the merged commit before
    it publishes a new version. Verify the public tag points to the
    reviewed merge and re-download its single release ZIP. Check its byte count
