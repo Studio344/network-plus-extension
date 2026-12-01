@@ -123,6 +123,24 @@ describe('release publishing workflow', () => {
     expect(workflow.indexOf('archive digest verified')).toBeLessThan(workflow.indexOf('gh release create'));
   });
 
+  test('tests the merged commit before releasing it, with room for the full suite', () => {
+    // Required checks ran on the pull request head, and this workflow does not
+    // wait for Quality Gates, so the commit being released is checked here.
+    for (const command of [
+      'npm test',
+      'npm run lint',
+      'npm run format:check',
+      'npm run integrity:check',
+      'npm run audit:strict',
+      'npm run contract:check',
+    ]) {
+      const step = `        if: steps.existing.outputs.published == 'false'\n        run: ${command}\n`;
+      expect(workflow).toContain(step);
+      expect(workflow.indexOf(step)).toBeLessThan(workflow.indexOf('gh release create'));
+    }
+    expect(Number(workflow.match(/timeout-minutes: (\d+)/)[1])).toBeGreaterThanOrEqual(30);
+  });
+
   test('takes only a release this run published to the stores', () => {
     // GITHUB_TOKEN releases raise no release event, so this call is the
     // automatic path. A rerun for an existing version must never resubmit.
