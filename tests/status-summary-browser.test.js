@@ -8026,6 +8026,33 @@ browserTest(
         wrappers: 0,
       });
 
+      // Back-to-back navigations: only the latest check decides, and it takes
+      // over the drain answer the earlier one held.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'two checks' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        navigate();
+        const reads = window.__heldOrigins.splice(0);
+        window.__holdOrigin = false;
+        reads[0](9999.5);
+        await sleep(100);
+        const afterEarlier = states();
+        reads[1](window.__origin);
+        let tries = 0;
+        while (tries < 30 && !(await messages(0)).includes('two checks')) tries += 1;
+        while (tries < 60 && !(await messages(1)).includes('two checks')) tries += 1;
+        return { reads: reads.length, afterEarlier, states: states(), ws: await messages(0), sse: await messages(1) };
+      `)).toEqual({
+        reads: 2,
+        afterEarlier: ['Open', 'Open'],
+        states: ['Open', 'Open'],
+        ws: ['before 1', 'in flight', 'during check', 'two checks'],
+        sse: ['before 1', 'in flight', 'during check', 'two checks'],
+      });
+
       // A new document: its open rows end, and an answer that was in flight
       // for the old document is dropped.
       expect(await phase(`
@@ -8042,12 +8069,14 @@ browserTest(
           wrappers: window.__wrappers.slice(window.__wrappersBefore) };
       `)).toEqual({
         states: ['Navigated', 'Navigated'],
-        ws: ['before 1', 'in flight', 'during check'],
-        sse: ['before 1', 'in flight', 'during check'],
+        ws: ['before 1', 'in flight', 'during check', 'two checks'],
+        sse: ['before 1', 'in flight', 'during check', 'two checks'],
         wrappers: ['ws', 'sse'],
       });
 
-      // A failed read and a check that never answers keep the old behaviour.
+      // A failed read, a non-number and a check that never answers each count
+      // as a new document. Before each, a navigation with no open rows tells
+      // the panel which document it is on, so keeping the rows was possible.
       expect(await phase(`
         open(2);
         await waitFor(() => states().slice(2).join() === 'Open,Open', 4000);
@@ -8057,22 +8086,45 @@ browserTest(
         return states().slice(2);
       `)).toEqual(['Navigated', 'Navigated']);
       expect(await phase(`
-        window.__origin = 3000.75;
+        window.__origin = 2500.5;
+        navigate();
+        await sleep(200);
         open(3);
         await waitFor(() => states().slice(4).join() === 'Open,Open', 4000);
+        navigate();
+        await sleep(300);
+        const sameDocument = states().slice(4);
+        window.__origin = '2500.5';
+        navigate();
+        await waitFor(() => states().slice(4).join() === 'Navigated,Navigated', 3000);
+        return { sameDocument, text: states().slice(4) };
+      `)).toEqual({ sameDocument: ['Open', 'Open'], text: ['Navigated', 'Navigated'] });
+      expect(await phase(`
+        window.__origin = 3000.75;
+        navigate();
+        await sleep(200);
+        open(4);
+        await waitFor(() => states().slice(6).join() === 'Open,Open', 4000);
         window.__holdOrigin = true;
         navigate();
         await sleep(500);
-        return states().slice(4);
+        return states().slice(6);
       `)).toEqual(['Open', 'Open']);
       expect(await phase(`
-        await waitFor(() => states().slice(4).join() === 'Navigated,Navigated', 4000);
-        const timedOut = states().slice(4);
+        await waitFor(() => states().slice(6).join() === 'Navigated,Navigated', 4000);
+        const timedOut = states().slice(6);
         window.__holdOrigin = false;
         window.__heldOrigins.splice(0).forEach((answer) => answer(window.__origin));
         await sleep(200);
         return { timedOut, all: states() };
-      `)).toEqual({ timedOut: ['Navigated', 'Navigated'], all: Array(6).fill('Navigated') });
+      `)).toEqual({ timedOut: ['Navigated', 'Navigated'], all: Array(8).fill('Navigated') });
+
+      // The late answer leaves nothing behind: drains resume for new rows.
+      expect(await phase(`
+        open(5);
+        await waitFor(() => states().slice(8).join() === 'Open,Open', 4000);
+        return { states: states().slice(8), ws: await messages(8), sse: await messages(9) };
+      `)).toEqual({ states: ['Open', 'Open'], ws: ['before 5'], sse: ['before 5'] });
     } finally {
       await page.close();
     }

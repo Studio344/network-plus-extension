@@ -25946,13 +25946,20 @@ const _NetworkPlus = (function () {
       let streamDocumentOrigin = null;
       let documentCheck = null;
       const readDocumentOrigin = (callback) => {
+        // One answer per read, even if the callback itself throws.
+        let answered = false;
+        const answer = (origin) => {
+          if (answered) return;
+          answered = true;
+          callback(origin);
+        };
         try {
           inspectedEval('performance.timeOrigin', (value, errorInfo) => {
-            callback(!errorInfo && typeof value === 'number' && Number.isFinite(value) ? value : null);
+            answer(!errorInfo && typeof value === 'number' && Number.isFinite(value) ? value : null);
           });
         } catch (_error) {
           // An unreadable page is treated as a new document, as before.
-          callback(null);
+          answer(null);
         }
       };
       readDocumentOrigin((origin) => {
