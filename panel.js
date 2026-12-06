@@ -3658,17 +3658,31 @@ const _NetworkPlus = (function () {
     return !!resolvedRow && selectedRow === resolvedRow;
   }
 
-  function isIncrementalAppendEligible(sort, activeFilterCount, searchKeywords, renderedActiveFilterCount, searchOptions) {
+  // The search a full render painted the rows for. Blank keyword rows and an
+  // invalid regular expression search nothing, so they leave the key empty.
+  function getSearchRenderKey(search) {
+    if (!search || !hasActiveSearchKeywords(search.keywords, search.options)) return '';
+    return JSON.stringify([
+      search.keywords.map((keyword) => [String(keyword.query || ''), keyword.colorIdx]),
+      search.options,
+      search.scope,
+      search.matchesOnly === true,
+    ]);
+  }
+
+  // New rows may be appended under the search the rendered rows were painted
+  // for. A search edited since then needs a full render first.
+  function isIncrementalAppendEligible(sort, activeFilterCount, searchRenderKey, renderedActiveFilterCount, renderedSearchKey) {
     const hasNaturalOrder =
       !sort || !sort.colId || !sort.direction || (sort.colId === 'id' && sort.direction === 'asc');
-    const hasActiveSearch = hasActiveSearchKeywords(searchKeywords, searchOptions);
     const synchronizedFilterCount =
       Number.isFinite(renderedActiveFilterCount) ? renderedActiveFilterCount : activeFilterCount;
+    const synchronizedSearchKey = typeof renderedSearchKey === 'string' ? renderedSearchKey : '';
     return (
       hasNaturalOrder &&
       activeFilterCount === 0 &&
       activeFilterCount === synchronizedFilterCount &&
-      !hasActiveSearch
+      (searchRenderKey || '') === synchronizedSearchKey
     );
   }
 
@@ -5028,6 +5042,66 @@ const _NetworkPlus = (function () {
     return false;
   }
 
+  // Every row field deepSearchMatch reads, including what
+  // hasBinaryCachedResponse reads. A row whose fields hold the same values
+  // keeps its earlier answers.
+  function readSearchedRowFields(row) {
+    const post = row.requestPostData;
+    return [
+      row.url, row.domain, row.path, row.method, row.status, row.type, row.failureReason,
+      post, post && post.text, row.requestHeaders, row.responseHeaders,
+      row.responseContentState, row.responseContentEncoding, row.responseContent, row.responseContentText,
+    ];
+  }
+
+  function hasSameSearchedRowFields(fields, row) {
+    const current = readSearchedRowFields(row);
+    for (let i = 0; i < current.length; i++) {
+      if (fields[i] !== current[i]) return false;
+    }
+    return true;
+  }
+
+  // Answers deepSearchMatch for one search refresh, reusing the previous
+  // refresh's answer for a row whose searched fields did not change. While
+  // traffic streams, a refresh then searches only new or changed rows instead
+  // of every cached body. The new memo holds only the rows asked about, so a
+  // removed row or a released body is not kept alive past the next refresh.
+  function createSearchMatcher(previousMemo, scope, options, queries) {
+    const contextKey = JSON.stringify([scope, options]);
+    const reusable = previousMemo && previousMemo.contextKey === contextKey ? previousMemo.rows : null;
+    const wanted = new Set(queries);
+    const rows = new Map();
+    const entryFor = (row) => {
+      let entry = rows.get(row);
+      if (entry) return entry;
+      entry = reusable && reusable.get(row);
+      if (entry && hasSameSearchedRowFields(entry.fields, row)) {
+        if (entry.results.size > wanted.size) {
+          for (const query of entry.results.keys()) {
+            if (!wanted.has(query)) entry.results.delete(query);
+          }
+        }
+      } else {
+        entry = { fields: readSearchedRowFields(row), results: new Map() };
+      }
+      rows.set(row, entry);
+      return entry;
+    };
+    return {
+      memo: { contextKey, rows },
+      matches(row, query) {
+        const results = entryFor(row).results;
+        let result = results.get(query);
+        if (result === undefined) {
+          result = deepSearchMatch(row, query, scope, options);
+          results.set(query, result);
+        }
+        return result;
+      },
+    };
+  }
+
   function countUnsearchedResponseBodies(rows, search) {
     return Object.values(getUnsearchedResponseBodyReasons(rows, search)).reduce((total, count) => total + count, 0);
   }
@@ -5732,6 +5806,8 @@ const _NetworkPlus = (function () {
     },
     visibleBytes: 0,
     renderedActiveFilterCount: 0,
+    // getSearchRenderKey of the search the last full render painted.
+    renderedSearchKey: '',
     selectedRow: null, // [U5] track by row object reference, not index
     focusedRow: null,
     pendingRowFocusId: null,
@@ -5745,6 +5821,7 @@ const _NetworkPlus = (function () {
     onResponseBodyIssueChanged: null,
     publishResponseBodyIssue: null,
     syncSearchUI: null,
+    syncSearchKeywordCounts: null,
     syncDomainSummary: null,
     syncTrafficOverview: null,
     domainSummaryVisible: false,
@@ -5777,6 +5854,8 @@ const _NetworkPlus = (function () {
       rowKeywords: new Map(),
       // Per-keyword matches: kwIndex -> { matches: [rows], currentIndex: number }
       perKeyword: new Map(),
+      // The last refresh's per-row answers (createSearchMatcher).
+      matchMemo: null,
     },
   };
   let clearUndoTimer = null;
@@ -6310,6 +6389,7 @@ const _NetworkPlus = (function () {
     for (const row of evictedRows) {
       search.rowColors.delete(row);
       search.rowKeywords.delete(row);
+      search.matchMemo?.rows.delete(row);
       state.highlightedRows.delete(row);
       releaseResponseContent(row, 'row-evicted', false);
       row._responseContentPromise = null;
@@ -14673,6 +14753,15 @@ const _NetworkPlus = (function () {
     }
   }
 
+  // The keywords each row's element was painted with, so a refresh that
+  // changes a row's matches can tell whether its element is out of date.
+  const paintedSearchKeywords = new WeakMap();
+
+  function describeRowSearchKeywords(search, row) {
+    const keywords = search.rowKeywords.get(row);
+    return keywords ? Array.from(keywords).sort((a, b) => a - b).join(',') : '';
+  }
+
   function createTableRow(row, onClick, isTabStop, rowState) {
     const rowStateSource = rowState || state;
     const tr = document.createElement('tr');
@@ -14706,6 +14795,7 @@ const _NetworkPlus = (function () {
     }
     // Unified search match highlight — apply first matching keyword color
     const srch = rowStateSource.search;
+    paintedSearchKeywords.set(row, describeRowSearchKeywords(srch, row));
     const rowColorSet = srch.rowColors.get(row);
     const firstColor = rowColorSet && rowColorSet.size > 0 ? rowColorSet.values().next().value : null;
     const rowStateClasses = planRowStateClasses({
@@ -17235,10 +17325,7 @@ const _NetworkPlus = (function () {
       } finally {
         search.close();
         job.running = false;
-        if (current()) {
-          renderBody();
-          syncSearchUIAfterRender();
-        }
+        if (current()) refreshSearchForChangedRows(rows);
       }
     };
     setTimeout(run, 0);
@@ -17256,11 +17343,13 @@ const _NetworkPlus = (function () {
       srch.matches = [];
       srch.currentIndex = -1;
       srch.perKeyword.clear();
+      srch.matchMemo = null;
       return;
     }
     srch.rowColors.clear();
     srch.rowKeywords.clear();
     const sorted = getSortedRows(state.rows);
+    const matcher = createSearchMatcher(srch.matchMemo, srch.scope, srch.options, activeKws.map((kw) => kw.query));
     const matchSet = new Set();
     // Build per-keyword match lists while retaining each navigated row when it still matches.
     for (let ki = 0; ki < srch.keywords.length; ki++) {
@@ -17271,7 +17360,7 @@ const _NetworkPlus = (function () {
       }
       const kwMatches = [];
       for (const row of sorted) {
-        if (deepSearchMatch(row, kw.query, srch.scope, srch.options) || srch.fullResponses?.matches.get(row)?.has(ki)) {
+        if (matcher.matches(row, kw.query) || srch.fullResponses?.matches.get(row)?.has(ki)) {
           matchSet.add(row);
           if (!srch.rowColors.has(row)) srch.rowColors.set(row, new Set());
           if (!srch.rowKeywords.has(row)) srch.rowKeywords.set(row, new Set());
@@ -17292,6 +17381,7 @@ const _NetworkPlus = (function () {
     for (const key of srch.perKeyword.keys()) {
       if (key >= srch.keywords.length) srch.perKeyword.delete(key);
     }
+    srch.matchMemo = matcher.memo;
     srch.matches = sorted.filter((row) => matchSet.has(row));
     srch.currentIndex = preserveMatchingRowIndex(previousMatches, previousIndex, srch.matches);
   }
@@ -18368,6 +18458,7 @@ const _NetworkPlus = (function () {
       notice.title = text;
     }
     queueSearchCountAnnouncement([running && noMatches ? '' : countText, ...noticeParts].filter(Boolean).join(' · '));
+    state.syncSearchKeywordCounts?.();
   }
 
   function appendIncrementalRows(liveRows) {
@@ -18386,9 +18477,9 @@ const _NetworkPlus = (function () {
       !isIncrementalAppendEligible(
         state.sort,
         activeFilterCount,
-        state.search.keywords,
+        getSearchRenderKey(state.search),
         state.renderedActiveFilterCount,
-        state.search.options,
+        state.renderedSearchKey,
       )
     ) {
       return false;
@@ -18413,10 +18504,18 @@ const _NetworkPlus = (function () {
       }
       rowsToAppend = scopeBatch.filter(matchesRequestFacets);
     }
+    const search = state.search;
+    const previousCurrentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
     refreshSearchMatches();
+    // An evicted current match hands the marker to another row already on
+    // screen; repaint both so exactly one row carries it.
+    const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
+    const movedMarker = currentMatch === previousCurrentMatch ? [] : [previousCurrentMatch, currentMatch].filter(Boolean);
     if (rowsToAppend.length === 0) {
-      updateEmptyState(state.filteredRows.length);
-      updateTableSummary(countVisibleRows());
+      if (movedMarker.length > 0 && !replaceRenderedRowStates(movedMarker)) return false;
+      const visibleCount = countVisibleRows();
+      updateEmptyState(visibleCount);
+      updateTableSummary(visibleCount);
       restoreFocusAfterEmptyStateChange(restoreEmptyStateFocus);
       return true;
     }
@@ -18427,22 +18526,32 @@ const _NetworkPlus = (function () {
         filteredSet.add(row);
       }
     }
+    // Matches only shows the new rows that match, as a full render would.
+    const rowsToShow = planVisibleSearchRows(
+      rowsToAppend,
+      search.rowColors,
+      search.matchesOnly,
+      hasActiveSearchKeywords(search.keywords, search.options),
+    );
     const fragment = document.createDocumentFragment();
     const currentTabStop = tbody.querySelector(`tr[tabindex="0"]`);
     const tabStopRow = currentTabStop
       ? null
-      : rowsToAppend.includes(state.focusedRow)
+      : rowsToShow.includes(state.focusedRow)
         ? state.focusedRow
-        : rowsToAppend.includes(state.selectedRow)
+        : rowsToShow.includes(state.selectedRow)
           ? state.selectedRow
-          : rowsToAppend[0];
-    for (const row of rowsToAppend) {
+          : rowsToShow[0];
+    for (const row of rowsToShow) {
       fragment.appendChild(createTableRow(row, (event) => selectRow(row, event), row === tabStopRow));
     }
     tbody.appendChild(fragment);
-    state.visibleBytes += rowsToAppend.reduce((total, row) => total + (row.size || 0), 0);
-    updateEmptyState(state.filteredRows.length);
-    updateTableSummary(countVisibleRows());
+    state.visibleBytes += rowsToShow.reduce((total, row) => total + (row.size || 0), 0);
+    const repaintMarker = movedMarker.filter((row) => !rowsToShow.includes(row));
+    if (repaintMarker.length > 0 && !replaceRenderedRowStates(repaintMarker)) return false;
+    const visibleCount = countVisibleRows();
+    updateEmptyState(visibleCount);
+    updateTableSummary(visibleCount);
     restoreFocusAfterEmptyStateChange(restoreEmptyStateFocus);
     return true;
   }
@@ -18504,6 +18613,7 @@ const _NetworkPlus = (function () {
     const restoreEmptyStateFocus = isFocusInsideEmptyState();
     filterRows();
     state.renderedActiveFilterCount = countActiveColumnFilters(state.columnFilterRules);
+    state.renderedSearchKey = getSearchRenderKey(state.search);
     refreshSearchMatches();
     const rows = getVisibleSortedRows();
     const visibleBytes = rows.reduce((total, row) => total + (row.size || 0), 0);
@@ -18568,6 +18678,35 @@ const _NetworkPlus = (function () {
   function renderGridAfterSearchChange() {
     if (recomputeAutoHiddenColumns()) renderHeader();
     renderBody();
+  }
+
+  // A body read after its row was painted changes only that row's matches.
+  // Repaint the rows painted with other keywords than they now match, and
+  // the whole grid only when Matches only has to show or hide one of them.
+  // The Match column depends on the keywords alone, so the header stays.
+  // Every exit refreshes the list and per-keyword counts through
+  // updateListSearchStatus.
+  function refreshSearchForChangedRows(changedRows) {
+    const search = state.search;
+    if (getSearchRenderKey(search) !== state.renderedSearchKey) {
+      renderGridAfterSearchChange();
+      return;
+    }
+    const previousCurrentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
+    refreshSearchMatches();
+    const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
+    const repaint = currentMatch === previousCurrentMatch ? [] : [previousCurrentMatch, currentMatch];
+    const listed = search.matchesOnly ? new Set(state.filteredRows) : null;
+    let visibilityChanged = false;
+    for (const row of changedRows) {
+      const shown = !!document.getElementById('request-row-' + row.id);
+      const keywords = describeRowSearchKeywords(search, row);
+      if (listed && listed.has(row) && shown !== !!keywords) visibilityChanged = true;
+      else if (shown && paintedSearchKeywords.get(row) !== keywords) repaint.push(row);
+    }
+    const rows = repaint.filter(Boolean);
+    if (visibilityChanged || (rows.length > 0 && !replaceRenderedRowStates(rows))) renderBody();
+    else if (rows.length === 0) updateListSearchStatus();
   }
 
   // ============================================================
@@ -24280,6 +24419,38 @@ const _NetworkPlus = (function () {
       state.search.keywords.push({ query: '', colorIdx: colorIdx });
     }
 
+    function paintKeywordMatchCount(i, countSpan, prevBtn, nextBtn) {
+      const kwData = state.search.perKeyword.get(i);
+      const kwMatchCount = kwData ? kwData.matches.length : 0;
+      const kwCurIdx = kwData ? kwData.currentIndex : -1;
+      let text = '';
+      let color = '';
+      if (isApplicableSearchKeyword(state.search.keywords[i], state.search.options) && kwMatchCount === 0) {
+        text = '0';
+        color = 'var(--status-5xx-text)';
+      } else if (kwMatchCount > 0) {
+        text = (kwCurIdx + 1) + '/' + kwMatchCount;
+      }
+      if (countSpan.textContent !== text) countSpan.textContent = text;
+      if (countSpan.style.color !== color) countSpan.style.color = color;
+      prevBtn.disabled = kwMatchCount === 0;
+      nextBtn.disabled = kwMatchCount === 0;
+    }
+
+    // Streaming and late bodies change only the counts. Painting them into
+    // the existing keyword rows keeps the inputs and avoids the layout a
+    // rebuild of the panel costs on every frame.
+    function syncKeywordMatchCounts() {
+      const keywordRows = searchRows.children;
+      if (keywordRows.length !== state.search.keywords.length) return;
+      for (let i = 0; i < keywordRows.length; i++) {
+        const countSpan = keywordRows[i].querySelector('.search-kw-count');
+        const navButtons = keywordRows[i].querySelectorAll('.search-kw-nav');
+        if (countSpan && navButtons.length === 2) paintKeywordMatchCount(i, countSpan, navButtons[0], navButtons[1]);
+      }
+    }
+    state.syncSearchKeywordCounts = syncKeywordMatchCounts;
+
     function renderSearchRows() {
       // Save focus state before destroying inputs
       const activeEl = document.activeElement;
@@ -24380,20 +24551,8 @@ const _NetworkPlus = (function () {
         row.appendChild(input);
 
         // Per-keyword match count
-        const kwData = state.search.perKeyword.get(i);
-        const kwMatchCount = kwData ? kwData.matches.length : 0;
-        const kwCurIdx = kwData ? kwData.currentIndex : -1;
         const countSpan = document.createElement('span');
         countSpan.className = 'search-kw-count';
-        if (isApplicableSearchKeyword(kw, state.search.options) && kwMatchCount === 0) {
-          countSpan.textContent = '0';
-          countSpan.style.color = 'var(--status-5xx-text)';
-        } else if (kwMatchCount > 0) {
-          countSpan.textContent = (kwCurIdx + 1) + '/' + kwMatchCount;
-          countSpan.style.color = '';
-        } else {
-          countSpan.textContent = '';
-        }
         row.appendChild(countSpan);
 
         // Per-keyword nav buttons
@@ -24404,7 +24563,6 @@ const _NetworkPlus = (function () {
         prevBtn.dataset.keywordIndex = String(i);
         prevBtn.dataset.searchDirection = '-1';
         prevBtn.setAttribute('aria-label', 'Previous match for search keyword ' + (i + 1));
-        prevBtn.disabled = kwMatchCount === 0;
         prevBtn.addEventListener('click', () => navigateKeywordSearch(i, -1));
         row.appendChild(prevBtn);
 
@@ -24415,9 +24573,9 @@ const _NetworkPlus = (function () {
         nextBtn.dataset.keywordIndex = String(i);
         nextBtn.dataset.searchDirection = '1';
         nextBtn.setAttribute('aria-label', 'Next match for search keyword ' + (i + 1));
-        nextBtn.disabled = kwMatchCount === 0;
         nextBtn.addEventListener('click', () => navigateKeywordSearch(i, 1));
         row.appendChild(nextBtn);
+        paintKeywordMatchCount(i, countSpan, prevBtn, nextBtn);
 
         // Remove button (only if more than one row)
         if (state.search.keywords.length > 1) {
@@ -24790,6 +24948,9 @@ const _NetworkPlus = (function () {
 
     // Network subscription
     // Batch live rows into one frame. Eligibility is deliberately checked again at flush time.
+    // Late bodies coalesce into one frame that repaints only the rows whose
+    // matches changed; the keyword counts are painted in place.
+    const responseSearchRows = new Set();
     const scheduleResponseSearchRefresh = (row) => {
       if (
         !isActiveRetainedRow(row, state.retainedRows, state.activeRows) ||
@@ -24797,13 +24958,16 @@ const _NetworkPlus = (function () {
       ) {
         return;
       }
+      responseSearchRows.add(row);
       if (pendingResponseSearchFrame) return;
       pendingResponseSearchFrame = true;
       scheduleCaptureRender(() => {
         pendingResponseSearchFrame = false;
+        const changedRows = Array.from(responseSearchRows)
+          .filter((changed) => isActiveRetainedRow(changed, state.retainedRows, state.activeRows));
+        responseSearchRows.clear();
         if (!hasActiveSearchKeywords(state.search.keywords, state.search.options)) return;
-        renderGridAfterSearchChange();
-        updateSearchUI();
+        refreshSearchForChangedRows(changedRows);
       });
     };
 
@@ -24922,9 +25086,9 @@ const _NetworkPlus = (function () {
         const fastPathEligible = isIncrementalAppendEligible(
           state.sort,
           countActiveColumnFilters(state.columnFilterRules),
-          state.search.keywords,
+          getSearchRenderKey(state.search),
           state.renderedActiveFilterCount,
-          state.search.options,
+          state.renderedSearchKey,
         );
         if (!fastPathEligible || !appendIncrementalRows(liveRows)) renderBody();
         if (shouldScrollToBottom && state.autoScroll) {
@@ -27025,8 +27189,10 @@ const _NetworkPlus = (function () {
     planPaneSearchRanges,
     countPaneSearchHits,
     shouldRenderSelectedRow,
+    getSearchRenderKey,
     isIncrementalAppendEligible,
     getIncrementalAppendBatch,
+    createSearchMatcher,
     planClearUndoRetention,
     planClearUndoAction,
     formatRequestCount,

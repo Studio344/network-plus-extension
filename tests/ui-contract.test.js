@@ -655,7 +655,9 @@ describe('guided sample capture static contracts', () => {
       'syncGridControlTabStops(state.rows.length, visibleRowCount);',
     );
     expect(sampleActivationBlock).toContain('renderBody();');
-    expect(incrementalBlock).toContain('updateEmptyState(state.filteredRows.length);');
+    // Counted after Matches only, as a full render counts them.
+    expect(incrementalBlock).toContain('updateEmptyState(visibleCount);');
+    expect(incrementalBlock).toContain('const visibleCount = countVisibleRows();');
   });
 
   test('recovers filtered requests through the shared reset path without clearing search keywords', () => {
@@ -1127,8 +1129,9 @@ describe('sample evidence guide static contracts', () => {
       /state\.columnFilterRules = deserializeFilterState\(previousFilterRules\);\s+renderBody\(\);\s+syncSearchUIAfterRender\(\);/,
     );
     expect(js).toContain('state.syncSearchUI = updateSearchUI;');
-    expect(js).toContain("countSpan.textContent = '0';");
-    expect(js).toContain('countSpan.textContent = (kwCurIdx + 1) + \'/\' + kwMatchCount;');
+    expect(js).toContain("text = '0';");
+    expect(js).toContain('text = (kwCurIdx + 1) + \'/\' + kwMatchCount;');
+    expect(js).toContain('if (countSpan.textContent !== text) countSpan.textContent = text;');
     expect(js).toContain('prevBtn.disabled = kwMatchCount === 0;');
     expect(js).toContain('nextBtn.disabled = kwMatchCount === 0;');
   });
@@ -1850,12 +1853,26 @@ describe('release trust static contracts', () => {
     expect(scheduleBlock).toContain('pendingResponseSearchFrame');
     expect(scheduleBlock).toContain('scheduleCaptureRender(() => {');
     expect(scheduleBlock).toContain('hasActiveSearchKeywords(state.search.keywords, state.search.options)');
-    // Renders the header with the body: a late body that turns a keyword's
-    // Match column on must not leave the header naming the old column set.
-    expect(scheduleBlock).toContain('renderGridAfterSearchChange();');
-    expect(scheduleBlock).toContain('updateSearchUI();');
+    // Late bodies in one frame repaint only the rows whose matches changed;
+    // rebuilding the grid and the keyword rows per body froze streaming.
+    expect(scheduleBlock).toContain('responseSearchRows.add(row);');
+    expect(scheduleBlock).toContain('refreshSearchForChangedRows(changedRows);');
+    expect(scheduleBlock).not.toContain('renderGridAfterSearchChange();');
+    expect(scheduleBlock).not.toContain('updateSearchUI();');
     expect(scheduleBlock).toContain('onSettled: (row, error, source, result) => {');
     expect(scheduleBlock).toContain('scheduleResponseSearchRefresh(row);');
+
+    const changedStart = js.indexOf('function refreshSearchForChangedRows');
+    const changedEnd = js.indexOf('// Section 13: Detail Panel', changedStart);
+    const changedBlock = js.slice(changedStart, changedEnd);
+    // A search edited since the last render still repaints header and body
+    // together, so the Match column and the rows agree.
+    expect(changedBlock).toContain('if (getSearchRenderKey(search) !== state.renderedSearchKey) {');
+    expect(changedBlock).toContain('renderGridAfterSearchChange();');
+    expect(changedBlock).toContain('paintedSearchKeywords.get(row) !== keywords');
+    expect(changedBlock).toContain('if (visibilityChanged || (rows.length > 0 && !replaceRenderedRowStates(rows))) renderBody();');
+    expect(changedBlock).toContain('else if (rows.length === 0) updateListSearchStatus();');
+    expect(js).toContain('if (current()) refreshSearchForChangedRows(rows);');
 
     const refreshStart = js.indexOf('function refreshSearchMatches');
     const refreshEnd = js.indexOf('function updateEmptyState', refreshStart);

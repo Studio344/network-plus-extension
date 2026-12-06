@@ -1113,6 +1113,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a search active while traffic streams appends rows and repaints only rows whose matches changed',
+    },
+    {
+      skipped: true,
       title: 'auto-scroll follows live requests after Clear and Undo until the reader scrolls upward',
     },
     {

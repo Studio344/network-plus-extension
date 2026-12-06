@@ -235,7 +235,8 @@ Automated coverage lives in [tests/](../tests); see the test table in the [READM
 
 ## High-volume capture and incremental rendering
 
-- [ ] With no sort or an ascending ID sort and no filters or search, generate heavy traffic and confirm existing DOM rows are preserved while only new rows are appended per frame.
+- [ ] With no sort or an ascending ID sort and no filters, generate heavy traffic and confirm existing DOM rows are preserved while only new rows are appended per frame, with and without a search keyword.
+- [ ] With a search keyword active while heavy traffic streams, typing in the keyword box and clicking rows stay responsive; new rows carry the right highlights and badges, **Matches only** shows only matching new rows, and a late body that adds a match highlights that row and updates the per-keyword count.
 - [ ] With a descending ID sort, a sort on another column, a column filter, or a search keyword active, new traffic keeps the correct order, visibility, and search badges.
 - [ ] Changing the sort or filter while a new-traffic frame is pending produces no duplicate rows and no stale search state.
 - [ ] Normal clicks, arrow keys, and <kbd>Ctrl</kbd>/<kbd>⌘</kbd> toggles preserve DOM order, focus, details, and the selected count and size.

@@ -1344,6 +1344,171 @@ browserTest(
 );
 
 browserTest(
+  'a search active while traffic streams appends rows and repaints only rows whose matches changed',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: `(() => {
+        const chromeApi = globalThis.chrome || {};
+        chromeApi.storage = {
+          local: { get(_keys, callback) { callback({}); }, set(_value, callback) { if (callback) callback(); } },
+        };
+        chromeApi.runtime = { lastError: null, getManifest() { return { version: '1.6.0' }; } };
+        chromeApi.devtools = {
+          network: {
+            onRequestFinished: { addListener(listener) { globalThis.__networkPlusLiveListener = listener; } },
+          },
+          panels: { openResource() {} },
+        };
+        globalThis.chrome = chromeApi;
+      })();`,
+    });
+    try {
+      const cdp = page.cdp;
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(
+        cdp,
+        `(async () => {
+          // Bodies are held until the test releases them, as a slow
+          // getContent() would while traffic keeps arriving.
+          const heldBodies = new Map();
+          const emit = (path) => {
+            heldBodies.set(path, []);
+            globalThis.__networkPlusLiveListener({
+              startedDateTime: '2026-01-15T12:00:00.000Z',
+              time: 20,
+              request: { method: 'GET', url: 'https://api.example.test' + path, headers: [] },
+              response: { status: 200, headers: [], content: { size: 24, mimeType: 'text/plain' } },
+              getContent(callback) { heldBodies.get(path).push(callback); },
+            });
+          };
+          // Only four reads run at once, so wait for this row's read to start.
+          const release = async (path, body) => {
+            for (let attempt = 0; attempt < 100 && heldBodies.get(path).length === 0; attempt++) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            if (heldBodies.get(path).length === 0) throw new Error('No body read started for ' + path);
+            for (const callback of heldBodies.get(path).splice(0)) callback(body, '');
+          };
+          const frames = async (count = 3) => {
+            for (let index = 0; index < count; index++) {
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
+            await new Promise((resolve) => setTimeout(resolve, 30));
+          };
+          const settle = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+          const rowElements = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+          const markRows = () => {
+            for (const element of rowElements()) element.__kept = true;
+            document.querySelector('.search-keyword-input').__kept = true;
+          };
+          const snapshot = () => ({
+            rows: rowElements().map((row) => row.dataset.rowId),
+            kept: rowElements().filter((row) => row.__kept).map((row) => row.dataset.rowId),
+            matched: rowElements().filter((row) => row.classList.contains('search-match-row')).map((row) => row.dataset.rowId),
+            badges: rowElements().filter((row) => row.querySelector('[data-col-id="match"]')?.textContent.includes('1'))
+              .map((row) => row.dataset.rowId),
+            searchCount: document.querySelector('#searchCount').textContent,
+            keywordCount: document.querySelector('.search-kw-count').textContent,
+            nextDisabled: document.querySelector('.search-kw-nav[data-search-direction="1"]').disabled,
+            counter: document.querySelector('#counter').textContent,
+            inputKept: document.querySelector('.search-keyword-input').__kept === true,
+            emptyStateShown: document.getElementById('empty-state-msg')?.style.display !== 'none' &&
+              !!document.getElementById('empty-state-msg'),
+          });
+
+          emit('/v1/items');
+          emit('/v1/needle-path');
+          emit('/site.css');
+          await frames();
+          document.querySelector('#searchToggleBtn').click();
+          const input = document.querySelector('.search-keyword-input');
+          input.focus();
+          input.value = 'needle';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(600);
+          const searched = snapshot();
+
+          markRows();
+          emit('/v1/needle-two');
+          emit('/v1/other');
+          await frames();
+          const streamed = snapshot();
+
+          markRows();
+          await release('/v1/items', 'a needle in the body');
+          await release('/site.css', 'nothing to see');
+          await release('/v1/needle-path', 'matched by its path already');
+          await release('/v1/needle-two', 'matched by its path already');
+          await frames(4);
+          const lateBodies = snapshot();
+          const focusKept = document.activeElement === document.querySelector('.search-keyword-input');
+
+          const toggle = document.querySelector('#searchMatchesOnlyToggle');
+          toggle.checked = true;
+          toggle.dispatchEvent(new Event('change', { bubbles: true }));
+          await frames();
+          markRows();
+          emit('/v1/needle-three');
+          emit('/x/other');
+          await frames();
+          const matchesOnlyStream = snapshot();
+
+          markRows();
+          await release('/v1/needle-three', 'matched by its path already');
+          await release('/x/other', 'needle arrives late');
+          await frames(4);
+          const shownLate = snapshot();
+
+          markRows();
+          await release('/v1/other', 'still nothing');
+          await frames(4);
+          const unchangedLate = snapshot();
+          return { searched, streamed, lateBodies, focusKept, matchesOnlyStream, shownLate, unchangedLate };
+        })()`,
+        true,
+      );
+
+      expect(result.searched).toMatchObject({
+        rows: ['1', '2', '3'], matched: ['2'], searchCount: '1 matches', keywordCount: '0/1',
+        nextDisabled: false,
+      });
+      // Streamed rows are appended next to the rows already painted, and the
+      // keyword row keeps its input while its count follows.
+      expect(result.streamed).toMatchObject({
+        rows: ['1', '2', '3', '4', '5'], kept: ['1', '2', '3'], matched: ['2', '4'],
+        searchCount: '2 matches', keywordCount: '0/2', inputKept: true,
+      });
+      expect(result.streamed.badges).toEqual(['2', '4']);
+      // A late body that adds a match repaints its own row; a body that
+      // matches nothing leaves every row element in place.
+      expect(result.lateBodies).toMatchObject({
+        rows: ['1', '2', '3', '4', '5'], kept: ['2', '3', '4', '5'], matched: ['1', '2', '4'],
+        searchCount: '3 matches', keywordCount: '0/3', inputKept: true,
+      });
+      expect(result.focusKept).toBe(true);
+      // Matches only shows only the streamed rows that match.
+      expect(result.matchesOnlyStream).toMatchObject({
+        rows: ['1', '2', '4', '6'], kept: ['1', '2', '4'], matched: ['1', '2', '4', '6'],
+        searchCount: '4 matches', keywordCount: '0/4', counter: '4 / 7 requests · matches only',
+        emptyStateShown: false,
+      });
+      // A late body that makes a hidden row match brings it into view.
+      expect(result.shownLate).toMatchObject({
+        rows: ['1', '2', '4', '6', '7'], matched: ['1', '2', '4', '6', '7'],
+        searchCount: '5 matches', keywordCount: '0/5', counter: '5 / 7 requests · matches only',
+      });
+      expect(result.unchangedLate).toMatchObject({
+        rows: ['1', '2', '4', '6', '7'], kept: ['1', '2', '4', '6', '7'], searchCount: '5 matches',
+      });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'auto-scroll follows live requests after Clear and Undo until the reader scrolls upward',
   async () => {
     const page = await launchPanelPage({
