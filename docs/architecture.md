@@ -51,7 +51,7 @@ DevTools loads the panel only when its tab is first shown, so requests that fini
 
 ## Failed requests
 
-DevTools records the network error of a failed request, such as `net::ERR_CONNECTION_REFUSED`, in `response._error`. Such a row shows **Failed**, or **Canceled** for `net::ERR_ABORTED`. It is colored as an error, filtered under **Other**, and counted as an error in the overview and the hosts summary. Copies and the comparison name the failure, and request search matches the error. A CORS block keeps the status code the server sent. The cell title and the details show that code beside the error. DevTools returns no body for a failed request, so none is read, and the body says that the request failed. HAR export and import and the pop-out keep the error. Sanitized HAR keeps it only when it is a `net::ERR_*` code.
+DevTools records the network error of a failed request, such as `net::ERR_CONNECTION_REFUSED`, in `response._error`. Such a row shows **Failed**, or **Canceled** for `net::ERR_ABORTED`. It is colored as an error, filtered under **Other**, and counted as an error in the overview and the hosts summary. Copies and the comparison name the failure, and request search matches the error. The CSV copy keeps only the numeric status. A CORS block keeps the status code the server sent. The cell title and the details show that code beside the error. DevTools returns no body for a failed request, so none is read, and the body says that the request failed. HAR export and import and the pop-out keep the error. Sanitized HAR keeps it only when it is a `net::ERR_*` code.
 
 ## Pop-out mirror
 
