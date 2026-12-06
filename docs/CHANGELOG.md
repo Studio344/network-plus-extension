@@ -4,6 +4,8 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- ✨ **Search inside the details** — Highlight request search keywords in every detail tab, mark the tabs that contain them, and step through matches from the header.
+- ✨ **WebSocket message matches** — Highlight the searched text in message previews and payloads, and jump to it when stepping between messages.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.

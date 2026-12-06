@@ -8654,6 +8654,46 @@ const _NetworkPlus = (function () {
       en: 'No matches',
       ja: '一致なし',
     },
+    detailsSearchNavLabel: {
+      en: 'Search matches in this request',
+      ja: 'このリクエスト内の検索一致',
+    },
+    detailsSearchPrev: {
+      en: 'Previous search match in this request',
+      ja: 'このリクエスト内の前の検索一致',
+    },
+    detailsSearchNext: {
+      en: 'Next search match in this request',
+      ja: 'このリクエスト内の次の検索一致',
+    },
+    detailsSearchCount: {
+      en: '{count} matches',
+      ja: '{count} 件一致',
+    },
+    detailsSearchCountOne: {
+      en: '1 match',
+      ja: '1 件一致',
+    },
+    detailsSearchPosition: {
+      en: '{position} / {count}',
+      ja: '{position} / {count}',
+    },
+    detailsSearchNone: {
+      en: 'Not in view',
+      ja: '表示外',
+    },
+    detailsSearchNoneTitle: {
+      en: 'This request matches the search in text the details do not show, such as a truncated or unread body.',
+      ja: 'このリクエストは、詳細に表示されていない部分（省略された本文や未取得の本文など）で検索に一致しています。',
+    },
+    detailsSearchTabHits: {
+      en: '{count} search matches in this tab',
+      ja: 'このタブに検索一致 {count} 件',
+    },
+    detailsSearchTabHitsOne: {
+      en: '1 search match in this tab',
+      ja: 'このタブに検索一致 1 件',
+    },
     searchOutsideListFilters: {
       en: 'Matches outside list filters ({count})',
       ja: '一覧の絞り込み対象外に {count} 件一致',
@@ -13760,6 +13800,9 @@ const _NetworkPlus = (function () {
   function createKvGrid(items, kind) {
     const grid = document.createElement('div');
     grid.className = 'kv';
+    // Read by the details' keyword highlights: a 'plain' grid's keys are the
+    // panel's own labels, not captured names.
+    if (kind) grid.setAttribute('data-kind', kind);
     const copyButtons = [];
     for (const item of items) {
       const keyEl = document.createElement('div');
@@ -15832,6 +15875,7 @@ const _NetworkPlus = (function () {
   function resetWsMessagesView() {
     wsMessagesView?.fullSearch?.controller.abort();
     wsMessagesView = null;
+    paintWsMessageHits(null);
     const pane = $('#ws-timeline-scroll');
     pane.querySelector('ol').replaceChildren();
     pane.scrollTop = 0;
@@ -15956,6 +16000,7 @@ const _NetworkPlus = (function () {
       target?.focus({ preventScroll: true });
     }
     updateWsSearchResults(view);
+    scheduleWsMessageHitsPaint();
     if (follow) pane.scrollTop = pane.scrollHeight;
     if (remote) requestWsMessagesForView(view);
   }
@@ -15998,8 +16043,23 @@ const _NetworkPlus = (function () {
       const index = getWrappedMatchIndex(view.matches.length, view.matches.indexOf(view.currentMatch), direction);
       const item = view.matches[index];
       setCurrentWsMatch(view, item);
-      item.querySelector('details').open = true;
-      item.querySelector('summary').scrollIntoView({ block: 'nearest' });
+      const disclosure = item.querySelector('details');
+      // The payload is built by the disclosure's own toggle listener, which
+      // runs before this one; then the hit inside it is the one to show.
+      const revealHit = () => {
+        if (wsMessagesView !== view || view.currentMatch !== item) return;
+        const hit = paintWsMessageHits(view);
+        if (hit) scrollRangeIntoView(hit);
+      };
+      if (disclosure.open) {
+        item.querySelector('summary').scrollIntoView({ block: 'nearest' });
+        revealHit();
+      } else {
+        disclosure.addEventListener('toggle', revealHit, { once: true });
+        disclosure.open = true;
+        item.querySelector('summary').scrollIntoView({ block: 'nearest' });
+        paintWsMessageHits(view);
+      }
       updateWsSearchResults(view);
     };
     toggle.addEventListener('click', () => {
@@ -17159,6 +17219,7 @@ const _NetworkPlus = (function () {
       srch.matches = [];
       srch.currentIndex = -1;
       srch.perKeyword.clear();
+      syncDetailsKeywordHits();
       return;
     }
     srch.rowColors.clear();
@@ -17197,6 +17258,8 @@ const _NetworkPlus = (function () {
     }
     srch.matches = sorted.filter((row) => matchSet.has(row));
     srch.currentIndex = preserveMatchingRowIndex(previousMatches, previousIndex, srch.matches);
+    // The selected request's highlights follow an edited keyword or option.
+    syncDetailsKeywordHits();
   }
 
   function updateSampleGuideAvailability(visibleRowCount) {
@@ -18542,6 +18605,7 @@ const _NetworkPlus = (function () {
   function closeDetailsPanel() {
     setDetailsPanelCollapsed(true);
     if (wsMessagesView) resetWsMessagesView();
+    syncDetailsKeywordHits();
     const tbody = $('#tbody');
     const selectedRow = state.selectedRow
       ? tbody && tbody.querySelector('tr[data-row-id="' + state.selectedRow.id + '"]')
@@ -18578,6 +18642,7 @@ const _NetworkPlus = (function () {
       pane.textContent = '';
     });
     setInspectorEmptyState(true);
+    syncDetailsKeywordHits({ all: true });
   }
 
   let detailsTitlePath = '';
@@ -19222,14 +19287,23 @@ const _NetworkPlus = (function () {
   // sits in, expand a clamped value around it, and press open whatever a
   // reveal toggle still hides. Only called for a hit in the visible pane.
   function revealPaneSearchHit(mark, pane) {
-    const longString = mark.parentElement ? mark.parentElement.closest('.json-tree-str') : null;
+    unfoldPaneSearchTarget(mark.parentElement, pane);
+    mark.scrollIntoView({ block: 'nearest' });
+  }
+
+  // The unfolding half of a reveal, for the element a hit's text sits in. The
+  // request-search highlights in the details share it: their hits are ranges,
+  // not marks, so they bring their own scroll.
+  function unfoldPaneSearchTarget(element, pane) {
+    if (!element) return;
+    const longString = element.closest('.json-tree-str');
     if (longString) setJsonTreeStringExpanded(longString, true);
-    let node = mark.parentElement ? mark.parentElement.closest('details') : null;
+    let node = element.closest('details');
     while (node) {
       if (!node.open) node.open = true;
       node = node.parentElement ? node.parentElement.closest('details') : null;
     }
-    const clamped = mark.parentElement ? mark.parentElement.closest('.val--clamped') : null;
+    const clamped = element.closest('.val--clamped');
     const clampToggle = clamped ? clamped.nextElementSibling : null;
     if (clampToggle && clampToggle.classList && clampToggle.classList.contains('val-clamp-toggle')) {
       clampToggle.click();
@@ -19240,12 +19314,11 @@ const _NetworkPlus = (function () {
     // The walk stops AT the pane rather than at <html>: above the pane are the
     // inactive tab panes' shared ancestors, the collapsed inspector half and
     // the details pane itself, none of which is a reveal this search owns.
-    for (let hidden = mark.parentElement; hidden && hidden !== pane; hidden = hidden.parentElement) {
+    for (let hidden = element; hidden && hidden !== pane; hidden = hidden.parentElement) {
       if (!hidden.hidden) continue;
       const revealer = paneSearchRevealerFor(hidden);
       if (revealer) revealer.click();
     }
-    mark.scrollIntoView({ block: 'nearest' });
   }
 
   // Click every unexpanded truncation control ("Show all ...", "Show full
@@ -19716,6 +19789,549 @@ const _NetworkPlus = (function () {
     } else {
       updateCount();
     }
+  }
+
+  // ---- Request search keywords inside the details ----
+  // The request search narrows the list to a request; this layer shows where
+  // in that request the keywords are. Every occurrence in the inspector panes
+  // is painted in its keyword's colour, the tabs that hold one are marked,
+  // and the details header steps from one to the next across tabs.
+  //
+  // It paints with the CSS Custom Highlight API instead of <mark> elements. A
+  // mark splits the text node it wraps, and the Body/Raw pane search walks
+  // text nodes: a highlighted "token" would have hidden "access_token" from
+  // that search, and the pane search's own marks would have cut keyword hits
+  // in two. Ranges leave the pane exactly as its renderer built it.
+  //
+  // Panes in tab order, Request then Response. Timing is left out: its rows
+  // are the panel's own readings of durations, not captured text.
+  const DETAILS_KEYWORD_PANE_IDS = [
+    'req-headers',
+    'req-body',
+    'req-query',
+    'req-cookies',
+    'req-raw',
+    'res-headers',
+    'res-body',
+    'res-cookies',
+    'res-raw',
+  ];
+  // Text that is the panel's own prose, or a second copy of text the pane
+  // already shows (the pane search skips the same copies, for the same
+  // reason): counting it would pair a hit with an echo the reader is then
+  // stepped to.
+  const DETAILS_KEYWORD_SKIP_SELECTOR = [
+    '.pane-search-bar',
+    '.pane-search-full-results',
+    'button',
+    'thead',
+    '.json-tree-preview',
+    '.url-breakdown-full',
+    '.url-breakdown-decoded',
+    '.kv-nested',
+    '.jwt-chip',
+    '.jwt-details',
+    '.image-preview-caption',
+    '.response-preview-heading',
+    '.pane-empty',
+    '.large-payload-notice',
+    '.kv-group-heading',
+    '.kv[data-kind="plain"] > .key',
+  ].join(',');
+  const DETAILS_KEYWORD_HIGHLIGHT = 'np-keyword-';
+  const DETAILS_KEYWORD_CURRENT_HIGHLIGHT = 'np-keyword-current';
+
+  const detailsKeywordState = {
+    plan: null, // planDetailsKeywordSearch() of what is painted
+    row: null, // the request the ranges were taken from
+    hits: new Map(), // pane id -> [{ range, colorIdx }]
+    current: null, // { pane, hit }: index into DETAILS_KEYWORD_PANE_IDS and that pane's hits
+    observer: null,
+    pending: new Set(), // pane ids re-rendered since the last pass
+    frame: 0, // requestAnimationFrame id of the pass that will take them
+  };
+
+  // Pure: the request search's applicable keywords and a key that changes
+  // exactly when what they would highlight changes. null = nothing to paint.
+  function planDetailsKeywordSearch(keywords, options) {
+    const opts = {
+      caseSensitive: !!(options && options.caseSensitive),
+      regex: !!(options && options.regex),
+      wholeWord: !!(options && options.wholeWord),
+    };
+    const active = (Array.isArray(keywords) ? keywords : [])
+      .filter((keyword) => isApplicableSearchKeyword(keyword, opts))
+      .map((keyword) => ({ query: String(keyword.query), colorIdx: keyword.colorIdx }));
+    if (active.length === 0) return null;
+    const key = JSON.stringify([active.map((keyword) => [keyword.query, keyword.colorIdx]), opts]);
+    return { keywords: active, options: opts, key };
+  }
+
+  // Pure: the match a step lands on when the panes are read in tab order as
+  // one list. counts[i] is the number of matches in the i-th pane, current is
+  // { pane, hit } or null. Wraps at both ends; panes without a match are
+  // passed over.
+  function planDetailsKeywordStep(counts, current, direction) {
+    if (!Array.isArray(counts)) return null;
+    const sizes = counts.map((count) => (Number.isInteger(count) && count > 0 ? count : 0));
+    const total = sizes.reduce((sum, count) => sum + count, 0);
+    if (total === 0 || (direction !== 'next' && direction !== 'prev')) return null;
+    let flat = -1;
+    if (
+      current &&
+      Number.isInteger(current.pane) &&
+      Number.isInteger(current.hit) &&
+      current.pane >= 0 &&
+      current.pane < sizes.length &&
+      current.hit >= 0 &&
+      current.hit < sizes[current.pane]
+    ) {
+      flat = sizes.slice(0, current.pane).reduce((sum, count) => sum + count, 0) + current.hit;
+    }
+    let index = getWrappedMatchIndex(total, flat, direction);
+    for (let pane = 0; pane < sizes.length; pane++) {
+      if (index < sizes[pane]) return { pane, hit: index };
+      index -= sizes[pane];
+    }
+    return null;
+  }
+
+  function getHighlightRegistry() {
+    return typeof CSS !== 'undefined' && CSS && CSS.highlights && typeof Highlight === 'function'
+      ? CSS.highlights
+      : null;
+  }
+
+  function setHighlightRanges(registry, name, ranges, priority) {
+    if (!registry) return;
+    if (!ranges || ranges.length === 0) {
+      registry.delete(name);
+      return;
+    }
+    const highlight = new Highlight();
+    for (const range of ranges) highlight.add(range);
+    if (priority) highlight.priority = priority;
+    registry.set(name, highlight);
+  }
+
+  // Scroll each scrolling ancestor, innermost first, until the range sits in
+  // its scrollport below the band the scrollport reserves for a sticky bar
+  // (scroll-padding-top: the pane toolbar, the column caption, the message
+  // timeline's header). The range lands a third of the way down, not on the
+  // edge, so the lines around it come along.
+  function scrollRangeIntoView(range) {
+    const start = range && range.startContainer;
+    const element = start && (start.nodeType === 1 ? start : start.parentElement);
+    for (let scroller = element; scroller && scroller !== document.documentElement; scroller = scroller.parentElement) {
+      const style = getComputedStyle(scroller);
+      const scrollsY = /auto|scroll/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight + 1;
+      const scrollsX = /auto|scroll/.test(style.overflowX) && scroller.scrollWidth > scroller.clientWidth + 1;
+      if (!scrollsY && !scrollsX) continue;
+      const rect = range.getBoundingClientRect();
+      const box = scroller.getBoundingClientRect();
+      if (scrollsY) {
+        const top = box.top + scroller.clientTop + (parseFloat(style.scrollPaddingTop) || 0);
+        const bottom = box.top + scroller.clientTop + scroller.clientHeight;
+        if (rect.top < top || rect.bottom > bottom) {
+          scroller.scrollTop += rect.top - top - Math.max(0, (bottom - top - rect.height) / 3);
+        }
+      }
+      if (scrollsX) {
+        const left = box.left + scroller.clientLeft;
+        const right = left + scroller.clientWidth;
+        if (rect.left < left || rect.right > right) scroller.scrollLeft += rect.left - left - 16;
+      }
+    }
+  }
+
+  function isDetailsKeywordLayerActive() {
+    const details = $('#details');
+    return !!(
+      details &&
+      !details.hidden &&
+      state.selectedRow &&
+      !state.comparedRows &&
+      // The Messages view does not repaint the inspector panes: what they hold
+      // belongs to whichever request last showed them.
+      !details.classList.contains('is-ws-messages')
+    );
+  }
+
+  // The pane's hits in document order, at most PANE_SEARCH_MAX_HITS of them;
+  // hits.capped says the walk stopped there. A hit's offset counts the
+  // characters of the walked text before it, which a split text node (the
+  // pane search's marks) or an identical re-render leaves unchanged.
+  function collectDetailsKeywordHits(pane, plan) {
+    const hits = [];
+    hits.capped = false;
+    if (!pane || !plan) return hits;
+    // Elements are tested once each and a skipped one takes its whole
+    // subtree with it, rather than every text node asking closest().
+    const walker = document.createTreeWalker(pane, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (node.nodeType === 1) {
+          return node.matches(DETAILS_KEYWORD_SKIP_SELECTOR) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let walked = 0;
+    while (!hits.capped && walker.nextNode()) {
+      const node = walker.currentNode;
+      const before = walked;
+      walked += node.nodeValue.length;
+      if (!node.nodeValue.trim()) continue;
+      for (const highlight of planKeywordHighlights(node.nodeValue, plan.keywords, plan.options)) {
+        if (hits.length >= PANE_SEARCH_MAX_HITS) {
+          hits.capped = true;
+          break;
+        }
+        const range = document.createRange();
+        range.setStart(node, highlight.start);
+        range.setEnd(node, highlight.end);
+        const colorIdx =
+          Number.isInteger(highlight.colorIdx) && highlight.colorIdx >= 0 && highlight.colorIdx < SEARCH_COLORS.length
+            ? highlight.colorIdx
+            : 0;
+        hits.push({ range, colorIdx, offset: before + highlight.start });
+      }
+    }
+    return hits;
+  }
+
+  function getDetailsKeywordTab(paneId) {
+    return document.querySelector('#details .tab-btn[aria-controls="' + paneId + '"]');
+  }
+
+  function getDetailsKeywordCounts() {
+    return DETAILS_KEYWORD_PANE_IDS.map((paneId) => (detailsKeywordState.hits.get(paneId) || []).length);
+  }
+
+  function getDetailsKeywordCurrentHit() {
+    const current = detailsKeywordState.current;
+    if (!current) return null;
+    const hits = detailsKeywordState.hits.get(DETAILS_KEYWORD_PANE_IDS[current.pane]) || [];
+    return hits[current.hit] || null;
+  }
+
+  // A pane that reached PANE_SEARCH_MAX_HITS says "1,500+", so neither the
+  // tab nor the header passes the cap off as the whole count.
+  function formatDetailsKeywordCount(count, capped) {
+    return count.toLocaleString(activeLanguage) + (capped ? '+' : '');
+  }
+
+  function paintDetailsKeywordHits() {
+    const registry = getHighlightRegistry();
+    const byColor = SEARCH_COLORS.map(() => []);
+    for (const paneId of DETAILS_KEYWORD_PANE_IDS) {
+      for (const hit of detailsKeywordState.hits.get(paneId) || []) byColor[hit.colorIdx].push(hit.range);
+    }
+    byColor.forEach((ranges, colorIdx) => setHighlightRanges(registry, DETAILS_KEYWORD_HIGHLIGHT + colorIdx, ranges));
+    const currentHit = getDetailsKeywordCurrentHit();
+    setHighlightRanges(registry, DETAILS_KEYWORD_CURRENT_HIGHLIGHT, currentHit ? [currentHit.range] : null, 1);
+    syncDetailsKeywordTabMarkers();
+    syncDetailsKeywordNavigator();
+  }
+
+  // A dot on each tab whose pane holds a match, in the colour of its first
+  // keyword; the count is the tooltip and the accessible description, so the
+  // tab's name and its Query / Cookies count badge stay as they are.
+  function syncDetailsKeywordTabMarkers() {
+    for (const paneId of DETAILS_KEYWORD_PANE_IDS) {
+      const button = getDetailsKeywordTab(paneId);
+      if (!button) continue;
+      const hits = detailsKeywordState.hits.get(paneId) || [];
+      if (hits.length === 0) {
+        if (!Object.prototype.hasOwnProperty.call(button.dataset, 'searchHits')) continue;
+        delete button.dataset.searchHits;
+        button.removeAttribute('title');
+        button.removeAttribute('aria-description');
+        button.style.removeProperty('--tab-search-hit-color');
+        continue;
+      }
+      const label = uiTextFormat(hits.length === 1 ? 'detailsSearchTabHitsOne' : 'detailsSearchTabHits', {
+        count: formatDetailsKeywordCount(hits.length, hits.capped),
+      });
+      button.dataset.searchHits = String(hits.length);
+      button.title = label;
+      button.setAttribute('aria-description', label);
+      button.style.setProperty('--tab-search-hit-color', SEARCH_COLORS[hits[0].colorIdx].cssColor);
+    }
+  }
+
+  // The header's count, "k / N" once a step has picked a match.
+  function getDetailsKeywordPositionText() {
+    const counts = getDetailsKeywordCounts();
+    const total = counts.reduce((sum, count) => sum + count, 0);
+    if (total === 0) return uiText('detailsSearchNone');
+    const capped = DETAILS_KEYWORD_PANE_IDS.some((paneId) => detailsKeywordState.hits.get(paneId)?.capped);
+    const totalText = formatDetailsKeywordCount(total, capped);
+    const current = detailsKeywordState.current;
+    if (current) {
+      const position = counts.slice(0, current.pane).reduce((sum, count) => sum + count, 0) + current.hit + 1;
+      return uiTextFormat('detailsSearchPosition', { position: position.toLocaleString(activeLanguage), count: totalText });
+    }
+    return uiTextFormat(total === 1 && !capped ? 'detailsSearchCountOne' : 'detailsSearchCount', { count: totalText });
+  }
+
+  function syncDetailsKeywordNavigator() {
+    const nav = $('#detailsSearchNav');
+    if (!nav) return;
+    const row = detailsKeywordState.row;
+    const total = getDetailsKeywordCounts().reduce((sum, count) => sum + count, 0);
+    // A request that matched only in text the panes do not show (past a
+    // truncated preview) still says so, rather than the header going quiet
+    // on a row the list marked as a hit.
+    const show = !!detailsKeywordState.plan && !!row && (total > 0 || state.search.rowColors.has(row));
+    if (!show) {
+      if (nav.contains(document.activeElement)) $('#detailsCloseBtn')?.focus({ preventScroll: true });
+      nav.hidden = true;
+      return;
+    }
+    nav.hidden = false;
+    const text = getDetailsKeywordPositionText();
+    const countEl = $('#detailsSearchCount');
+    if (countEl && countEl.textContent !== text) countEl.textContent = text;
+    if (countEl) {
+      if (total === 0) countEl.title = uiText('detailsSearchNoneTitle');
+      else countEl.removeAttribute('title');
+    }
+    for (const button of [$('#detailsSearchPrev'), $('#detailsSearchNext')]) {
+      if (!button) continue;
+      if (total === 0 && button === document.activeElement) $('#detailsCloseBtn')?.focus({ preventScroll: true });
+      button.disabled = total === 0;
+    }
+  }
+
+  // Recompute the ranges: all panes when the request or the keywords changed
+  // (or options.all), otherwise only options.panes, the panes whose content
+  // was just re-rendered. Without options and with nothing changed it only
+  // refreshes the header, so the request list's frequent search refresh can
+  // call it: a live update can change whether the list counts the row as a
+  // hit, which decides whether "Not in view" shows.
+  function syncDetailsKeywordHits(options) {
+    const st = detailsKeywordState;
+    const plan = isDetailsKeywordLayerActive()
+      ? planDetailsKeywordSearch(state.search.keywords, state.search.options)
+      : null;
+    if (!plan) {
+      st.pending.clear();
+      if (!st.plan && st.hits.size === 0 && !st.current) return;
+      st.plan = null;
+      st.row = null;
+      st.current = null;
+      st.hits.clear();
+      paintDetailsKeywordHits();
+      return;
+    }
+    const row = state.selectedRow;
+    const changed = !st.plan || st.plan.key !== plan.key || st.row !== row;
+    if (changed) st.current = null;
+    let paneIds;
+    if (changed || (options && options.all)) paneIds = DETAILS_KEYWORD_PANE_IDS;
+    else if (options && options.panes) paneIds = DETAILS_KEYWORD_PANE_IDS.filter((paneId) => options.panes.has(paneId));
+    else {
+      if (st.plan) syncDetailsKeywordNavigator();
+      return;
+    }
+    st.plan = plan;
+    st.row = row;
+    if (paneIds === DETAILS_KEYWORD_PANE_IDS) {
+      // Mutations already queued are covered by a full pass; replaying them
+      // would only walk the same panes again.
+      st.observer?.takeRecords();
+      st.pending.clear();
+    } else {
+      for (const paneId of paneIds) st.pending.delete(paneId);
+    }
+    // The current match is kept by where it is in the pane's text, not by
+    // its index: a re-render that adds text in front of it (a JSON node or
+    // "Show all" expands) would otherwise hand the underline to another hit.
+    const currentPaneId = st.current ? DETAILS_KEYWORD_PANE_IDS[st.current.pane] : null;
+    const currentOffset = getDetailsKeywordCurrentHit()?.offset;
+    for (const paneId of paneIds) st.hits.set(paneId, collectDetailsKeywordHits(document.getElementById(paneId), plan));
+    if (st.current && paneIds.includes(currentPaneId)) {
+      const index = (st.hits.get(currentPaneId) || []).findIndex((hit) => hit.offset === currentOffset);
+      st.current = index >= 0 ? { pane: st.current.pane, hit: index } : null;
+    }
+    if (st.current && !getDetailsKeywordCurrentHit()) st.current = null;
+    paintDetailsKeywordHits();
+  }
+
+  // Re-rendered panes are walked once per frame, however many mutation
+  // batches a render or a typed pane search produced in between.
+  function scheduleDetailsKeywordPanes(panes) {
+    const st = detailsKeywordState;
+    for (const paneId of panes) st.pending.add(paneId);
+    if (st.frame) return;
+    const run = () => {
+      st.frame = 0;
+      flushDetailsKeywordPanes();
+    };
+    st.frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+  }
+
+  function flushDetailsKeywordPanes() {
+    const st = detailsKeywordState;
+    const queued = st.observer ? st.observer.takeRecords() : [];
+    for (const paneId of getDetailsKeywordMutatedPanes(queued)) st.pending.add(paneId);
+    if (st.pending.size === 0) return;
+    syncDetailsKeywordHits({ panes: new Set(st.pending) });
+  }
+
+  // The panes a batch of mutation records touched, leaving out the pane
+  // toolbar's own count and error text.
+  function getDetailsKeywordMutatedPanes(records) {
+    const panes = new Set();
+    for (const record of records) {
+      const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      if (!target || target.closest('.pane-search-bar')) continue;
+      const pane = target.closest('.tab-pane');
+      if (pane) panes.add(pane.id);
+    }
+    return panes;
+  }
+
+  // Step to the previous or next match in tab order: the tab is opened (and
+  // its half, when collapsed), the fold around the match is unfolded, and the
+  // match is scrolled into view and marked as the current one.
+  function stepDetailsKeywordHit(direction) {
+    if (!isDetailsKeywordLayerActive()) return;
+    flushDetailsKeywordPanes();
+    syncDetailsKeywordHits();
+    if (!detailsKeywordState.plan) return;
+    const target = planDetailsKeywordStep(getDetailsKeywordCounts(), detailsKeywordState.current, direction);
+    if (!target) return;
+    detailsKeywordState.current = { pane: target.pane, hit: target.hit };
+    const paneId = DETAILS_KEYWORD_PANE_IDS[target.pane];
+    const pane = document.getElementById(paneId);
+    const tab = getDetailsKeywordTab(paneId);
+    const half = tab ? tab.closest('.inspector-half') : null;
+    // A click, so the collapsed half reopens through its own handler and the
+    // tab becomes the reader's pick, as if they had chosen it.
+    if (tab && (tab.getAttribute('aria-selected') !== 'true' || (half && half.classList.contains('is-collapsed')))) {
+      tab.click();
+    }
+    const hit = getDetailsKeywordCurrentHit();
+    if (!hit) return;
+    const element = hit.range.startContainer.parentElement;
+    unfoldPaneSearchTarget(element, pane);
+    // The address in Request > Headers is clipped to four lines and has no
+    // toggle of its own ("Show full URL" reveals a separate copy, which this
+    // layer skips), so the clip itself is lifted. The pane search has no bar
+    // in Headers and never lands here.
+    const address = element ? element.closest('.url-breakdown-address') : null;
+    if (address) address.classList.add('url-breakdown-address--expanded');
+    paintDetailsKeywordHits();
+    scrollRangeIntoView(hit.range);
+    // Only a step is announced: the count beside the buttons also changes
+    // while panes re-render, which the reader did not ask to hear.
+    const status = $('#detailsSearchStatus');
+    if (status) status.textContent = getDetailsKeywordPositionText();
+  }
+
+  function initializeDetailsKeywordNavigator() {
+    $('#detailsSearchPrev')?.addEventListener('click', () => stepDetailsKeywordHit('prev'));
+    $('#detailsSearchNext')?.addEventListener('click', () => stepDetailsKeywordHit('next'));
+    if (detailsKeywordState.observer || typeof MutationObserver !== 'function') return;
+    // Renderers rebuild a pane on selection, when a body arrives, when a JSON
+    // node or "Show all" expands and when the pane search marks its hits; a
+    // range into replaced text would paint nothing, or the wrong text.
+    const observer = new MutationObserver((records) => {
+      const panes = getDetailsKeywordMutatedPanes(records);
+      if (panes.size > 0) scheduleDetailsKeywordPanes(panes);
+    });
+    for (const paneId of DETAILS_KEYWORD_PANE_IDS) {
+      const pane = document.getElementById(paneId);
+      if (pane) observer.observe(pane, { childList: true, characterData: true, subtree: true });
+    }
+    detailsKeywordState.observer = observer;
+  }
+
+  // ---- WebSocket message search hits ----
+  // The message search keeps the messages that match; these ranges show where
+  // in each one the text is — in its one-line preview and, once it is opened,
+  // in its payload. Same literal, case-insensitive reading as the filter.
+  const WS_SEARCH_HIGHLIGHT = 'np-ws-search';
+  const WS_SEARCH_CURRENT_HIGHLIGHT = 'np-ws-search-current';
+  const WS_SEARCH_HIT_CONTAINERS = '.ws-message-snippet, .ws-message-payload';
+  let wsSearchObserver = null;
+  let wsSearchPaintFrame = 0;
+
+  function collectWsMessageHitRanges(container, regex, limit) {
+    const ranges = [];
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    while (ranges.length < limit && walker.nextNode()) {
+      const node = walker.currentNode;
+      const found = [];
+      scanPaneSearchMatches(node.nodeValue, regex, limit - ranges.length, found);
+      for (const { start, end } of found) {
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, end);
+        ranges.push(range);
+      }
+    }
+    return ranges;
+  }
+
+  // Paints the hits of the visible messages and returns the current message's
+  // first one: in its payload once that is open, otherwise in its preview.
+  function paintWsMessageHits(view) {
+    // This pass covers whatever the list's observer has queued, and a paint
+    // still waiting for its frame.
+    wsSearchObserver?.takeRecords();
+    if (wsSearchPaintFrame) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(wsSearchPaintFrame);
+      else clearTimeout(wsSearchPaintFrame);
+      wsSearchPaintFrame = 0;
+    }
+    const registry = getHighlightRegistry();
+    const input = $('#ws-message-query');
+    const query = input ? input.value.trim() : '';
+    const compiled = query ? compileSearchQuery(query) : null;
+    const all = [];
+    let current = null;
+    if (compiled && compiled.regex && view && Array.isArray(view.matches)) {
+      for (const item of view.matches) {
+        if (all.length >= PANE_SEARCH_MAX_HITS) break;
+        let preview = null;
+        let payload = null;
+        for (const container of item.querySelectorAll(WS_SEARCH_HIT_CONTAINERS)) {
+          const ranges = collectWsMessageHitRanges(container, compiled.regex, PANE_SEARCH_MAX_HITS - all.length);
+          all.push(...ranges);
+          if (container.classList.contains('ws-message-payload')) payload = payload || ranges[0] || null;
+          else preview = preview || ranges[0] || null;
+        }
+        if (item === view.currentMatch) current = payload || preview;
+      }
+    }
+    setHighlightRanges(registry, WS_SEARCH_HIGHLIGHT, all);
+    setHighlightRanges(registry, WS_SEARCH_CURRENT_HIGHLIGHT, current ? [current] : null, 1);
+    return current;
+  }
+
+  // A live connection re-renders the list on every message; its hits are
+  // painted once per frame, not once per message.
+  function scheduleWsMessageHitsPaint() {
+    if (wsSearchPaintFrame) return;
+    const run = () => {
+      wsSearchPaintFrame = 0;
+      paintWsMessageHits(wsMessagesView);
+    };
+    wsSearchPaintFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+  }
+
+  function observeWsMessageHits() {
+    if (wsSearchObserver || typeof MutationObserver !== 'function') return;
+    const list = $('#ws-timeline-scroll .ws-message-list');
+    if (!list) return;
+    // A payload is built the first time its message opens, and "Show full
+    // JSON" replaces it; both arrive after the list was painted.
+    wsSearchObserver = new MutationObserver(() => {
+      if (wsMessagesView) scheduleWsMessageHitsPaint();
+    });
+    wsSearchObserver.observe(list, { childList: true, characterData: true, subtree: true });
   }
 
   // The label sits in its own span so the narrowest pane can hide it and keep
@@ -20928,7 +21544,10 @@ const _NetworkPlus = (function () {
     renderDetailsTitle(row, titleParts);
     const summaryPlan = renderDetailsSummary(row);
     renderResponseBodyIssue(row);
-    if (updateWsDetailTabs(row)) return;
+    if (updateWsDetailTabs(row)) {
+      syncDetailsKeywordHits();
+      return;
+    }
     renderInspectorTimingOverview(row);
 
     // === REQUEST TABS ===
@@ -21184,6 +21803,9 @@ const _NetworkPlus = (function () {
 
     // Response > Timing
     renderTimingTable($('#res-timing'), row);
+    // Every pane was rebuilt; the response body may still arrive and is
+    // picked up by the panes' mutation observer when it does.
+    syncDetailsKeywordHits({ all: true });
   }
 
   // ============================================================
@@ -21476,6 +22098,9 @@ const _NetworkPlus = (function () {
     bodyWrap.appendChild(createBodyComparisonBlock(describeBodyForComparison(rowB), 'B — ' + labelB));
     bodySection.appendChild(bodyWrap);
     panel.appendChild(bodySection);
+    // The comparison covers the inspector panes; their highlights and the
+    // header's match control belong to the single request it replaced.
+    syncDetailsKeywordHits();
   }
 
   function openRequestComparison(rows, invokingRowId) {
@@ -22825,6 +23450,8 @@ const _NetworkPlus = (function () {
     initializeInspectorTabBar('res-tab-bar');
     initializeWsDetailTabs();
     initializeWsMessageFilters();
+    initializeDetailsKeywordNavigator();
+    observeWsMessageHits();
     // Nothing is selected at start: guidance line instead of empty tab strips.
     setInspectorEmptyState(!state.selectedRow);
 
@@ -26726,6 +27353,8 @@ const _NetworkPlus = (function () {
     preserveMatchingRowIndex,
     planKeywordSearchNavigation,
     planKeywordHighlights,
+    planDetailsKeywordSearch,
+    planDetailsKeywordStep,
     planPaneSearchRanges,
     countPaneSearchHits,
     shouldRenderSelectedRow,

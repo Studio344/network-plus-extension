@@ -1214,6 +1214,14 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'request search keywords are highlighted across the detail panes and stepped through in tab order',
+    },
+    {
+      skipped: true,
+      title: 'WebSocket message search highlights the matched text and steps into the opened payload',
+    },
+    {
+      skipped: true,
       title: 'pending requests update the same row and remain consistent across Clear and Undo',
     },
     {

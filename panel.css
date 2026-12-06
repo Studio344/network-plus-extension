@@ -377,6 +377,22 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .details-close-btn{flex:0 0 auto;min-width:24px;min-height:24px;padding:2px 6px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--text-muted);cursor:pointer;font:inherit;line-height:1}
 .details-close-btn:hover{background:var(--hover);border-color:var(--accent);color:var(--text-accent)}
 .details-close-btn[hidden]{display:none}
+/* Matches of the request search inside the selected request: same colours as the list's keyword chips; the current one adds the accent underline. */
+.details-search-nav{display:flex;flex:0 0 auto;align-items:center;gap:4px}
+.details-search-nav[hidden]{display:none}
+.details-search-count{min-width:3ch;color:var(--text-muted);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.details-search-step:disabled{opacity:.5;cursor:default}
+.details-search-step:disabled:hover{background:var(--bg);border-color:var(--control-border);color:var(--text-muted)}
+::highlight(np-keyword-0){background-color:color-mix(in srgb,var(--search-yellow) var(--hl-primary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-1){background-color:color-mix(in srgb,var(--search-red) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-2){background-color:color-mix(in srgb,var(--search-green) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-3){background-color:color-mix(in srgb,var(--search-blue) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-4){background-color:color-mix(in srgb,var(--search-purple) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-5){background-color:color-mix(in srgb,var(--search-orange) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-ws-search){background-color:color-mix(in srgb,var(--search-yellow) var(--hl-primary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-current),::highlight(np-ws-search-current){background-color:color-mix(in srgb,var(--search-orange) 55%,transparent);color:var(--search-match-ink);text-decoration:underline 2px var(--accent);text-underline-offset:2px}
+/* A tab whose pane holds a match: a dot in the first keyword's colour, ringed so the light yellow stays visible on the light tab bar. */
+.tab-btn[data-search-hits]::before{content:'';display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:var(--tab-search-hit-color,var(--search-yellow));box-shadow:0 0 0 1px var(--text-muted);vertical-align:1px}
 /* One line of response facts that survives every tab change; chips wrap onto a second line at 440px rather than overflow. */
 .details-summary{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;padding:3px 10px;border-bottom:1px solid var(--border);background:var(--content-bg);font-size:12px;line-height:18px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .details-summary[hidden]{display:none}
@@ -840,6 +856,8 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
    lines are clipped, not removed: the whole URL remains selectable, and the
    Show full URL control reveals it beyond the clip. */
 .url-breakdown-address{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+/* Opened by a step to a search match past the fourth line. */
+.url-breakdown-address--expanded{display:block;-webkit-line-clamp:unset;overflow:visible}
 .url-breakdown-path,.url-breakdown-query-text{overflow-wrap:anywhere}
 /* Each query parameter is a name and a value, not one run of punctuation: the name
    takes the header-name colour the raw views already use for a field name. */
