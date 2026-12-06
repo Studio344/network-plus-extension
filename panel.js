@@ -20145,8 +20145,10 @@ const _NetworkPlus = (function () {
       for (const paneId of paneIds) st.pending.delete(paneId);
     }
     // The current match is kept by where it is in the pane's text, not by
-    // its index: a re-render that adds text in front of it (a JSON node or
-    // "Show all" expands) would otherwise hand the underline to another hit.
+    // its index: the pane search's marks split text nodes without moving any
+    // text, so the same occurrence stays current. A re-render that changes
+    // the text in front of it (a JSON node or "Show all" expands) drops the
+    // current match instead of handing the underline to another hit.
     const currentPaneId = st.current ? DETAILS_KEYWORD_PANE_IDS[st.current.pane] : null;
     const currentOffset = getDetailsKeywordCurrentHit()?.offset;
     for (const paneId of paneIds) st.hits.set(paneId, collectDetailsKeywordHits(document.getElementById(paneId), plan));
@@ -20226,8 +20228,13 @@ const _NetworkPlus = (function () {
     scrollRangeIntoView(hit.range);
     // Only a step is announced: the count beside the buttons also changes
     // while panes re-render, which the reader did not ask to hear.
+    // A trailing no-break space alternates, so a step that lands on the same
+    // text ("1 / 1" again) is still a change a screen reader announces.
     const status = $('#detailsSearchStatus');
-    if (status) status.textContent = getDetailsKeywordPositionText();
+    if (status) {
+      const text = getDetailsKeywordPositionText();
+      status.textContent = status.textContent === text ? text + '\u00a0' : text;
+    }
   }
 
   function initializeDetailsKeywordNavigator() {
