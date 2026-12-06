@@ -1206,6 +1206,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'the sorted column header stays pinned with the others while the rows scroll',
+    },
+    {
+      skipped: true,
       title: 'request search finds archived response text outside the list filters and opens it without clearing them',
     },
     {

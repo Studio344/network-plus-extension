@@ -4802,14 +4802,20 @@ describe('audit layout and contrast contracts', () => {
     // attached: inline, the arrow was the last thing in the line box and the
     // header's own ellipsis ate it; parked at the right edge it survived but
     // sat a whole cell away from the label it annotates on a wide column.
-    // A sorted header is a flex row instead — one shrinking label, one rigid
-    // arrow beside it.
+    // A sorted header wraps them in a flex row instead — one shrinking label,
+    // one rigid arrow beside it. The th itself stays a table cell: as a flex
+    // box it left the header row and scrolled away with the rows.
+    expect(js).toContain("          content.className = 'column-header-content';");
+    expect(js).toContain('          content.append(label, indicator);');
     expect(js).toContain("          th.classList.add('is-sorted');");
-    expect(css).toContain('.title-row th.is-sorted{display:flex;align-items:center;gap:0.25em}');
+    expect(css).toContain(
+      '.title-row th.is-sorted .column-header-content{display:flex;align-items:center;gap:0.25em;min-width:0}',
+    );
     expect(css).toContain(
       '.title-row th.is-sorted .column-header-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     );
     expect(css).toContain('.title-row th.is-sorted .sort-indicator{flex:none}');
+    expect(css).not.toContain('.title-row th.is-sorted{display:flex');
     expect(css).not.toContain('.sort-indicator{position:absolute');
 
     // B4. Waterfall's two remaining raw reads: a column the reader enabled and

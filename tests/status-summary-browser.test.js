@@ -7698,6 +7698,67 @@ browserTest(
 );
 
 browserTest(
+  'the sorted column header stays pinned with the others while the rows scroll',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const headers = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        for (let i = 0; i < 200; i++) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + i).toISOString(),
+            time: 10,
+            request: { method: 'GET', url: 'https://example.test/sticky/' + i, headers: [] },
+            response: { status: i % 2 ? 200 : 404, headers: [], bodySize: 0, content: { size: 0, mimeType: 'text/plain' } },
+            timings: { wait: 10 },
+            getContent: (callback) => callback('', ''),
+          });
+        }
+        const wrap = document.getElementById('tableWrap');
+        if (!await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 200, 4000)) {
+          throw new Error('The rows did not arrive.');
+        }
+        document.querySelector('.title-row th[data-col-id="status"]').click();
+        if (!await waitFor(() => document.querySelector('.title-row th[data-col-id="status"].is-sorted'), 2000)) {
+          throw new Error('The Status column did not sort.');
+        }
+        wrap.scrollTop = wrap.scrollHeight;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const wrapTop = Math.round(wrap.getBoundingClientRect().top);
+        const sorted = document.querySelector('.title-row th[data-col-id="status"]');
+        const label = sorted.querySelector('.column-header-label').getBoundingClientRect();
+        const arrow = sorted.querySelector('.sort-indicator').getBoundingClientRect();
+        return {
+          scrolled: wrap.scrollTop > 1000,
+          tops: Array.from(document.querySelectorAll('.title-row th')).map((th) => [
+            th.dataset.colId,
+            Math.round(th.getBoundingClientRect().top) - wrapTop,
+          ]),
+          sortedDisplay: getComputedStyle(sorted).display,
+          gapAfterLabel: Math.round(arrow.left - label.right),
+          arrowWidth: Math.round(arrow.width),
+          arrowInside: arrow.right <= sorted.getBoundingClientRect().right,
+        };
+      })()`, true);
+      expect(headers.scrolled).toBe(true);
+      expect(headers.sortedDisplay).toBe('table-cell');
+      // Every header, the sorted one included, sits at the top of the grid.
+      expect(headers.tops).toEqual(headers.tops.map(([id]) => [id, 0]));
+      expect(headers.arrowInside).toBe(true);
+      expect(headers.gapAfterLabel).toBeGreaterThanOrEqual(0);
+      expect(headers.gapAfterLabel).toBeLessThanOrEqual(headers.arrowWidth);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'request search finds archived response text outside the list filters and opens it without clearing them',
   async () => {
     const page = await launchPanelPage({ executable: browserExecutable, query: '?view=offline' });
