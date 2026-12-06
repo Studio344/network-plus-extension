@@ -5741,6 +5741,8 @@ const _NetworkPlus = (function () {
     sort: { ...DEFAULT_SORT },
     nextId: 1,
     paused: false,
+    // Set whenever recording stops; the next live sample consumes it.
+    recordingInterrupted: false,
     autoScroll: true,
     clearUndoSnapshot: null,
     sampleCaptureActive: false,
@@ -9609,6 +9611,14 @@ const _NetworkPlus = (function () {
       en: 'Waiting for the response to finish.',
       ja: 'レスポンスの完了を待っています。',
     },
+    statusReceivingShort: {
+      en: 'receiving',
+      ja: '受信中',
+    },
+    statusReceivingResponse: {
+      en: 'The response is still arriving. DevTools never finishes a response whose body the page does not read.',
+      ja: 'レスポンスを受信中です。ページが本文を読まないレスポンスは、DevTools 上で完了しません。',
+    },
     statusCapturing: {
       en: 'Capturing...',
       ja: 'キャプチャ中...',
@@ -9938,6 +9948,7 @@ const _NetworkPlus = (function () {
     [HAR_EXPLICIT_RESPONSE_REASON, 'reasonHarExplicitResponse'],
     [BODY_UNAVAILABLE_REASON, 'reasonBodyUnavailable'],
     [UI_TEXT.statusPendingResponse.en, 'statusPendingResponse'],
+    [UI_TEXT.statusReceivingResponse.en, 'statusReceivingResponse'],
     [UI_TEXT.importReasonSessionDisconnected.en, 'importReasonSessionDisconnected'],
     [UI_TEXT.importReasonSessionDisconnectedBeforeResponse.en, 'importReasonSessionDisconnectedBeforeResponse'],
   ]);
@@ -14697,6 +14708,9 @@ const _NetworkPlus = (function () {
           }
           if (txt) td.title = txt;
         }
+      } else if (c.id === 'status' && row._pendingRequest && row._receivingResponse) {
+        td.textContent = String(row.status);
+        td.title = uiText('statusReceivingResponse');
       } else if (c.id === 'status' && row._pendingRequest) {
         td.setAttribute('data-i18n', 'statusPendingRequest');
         td.textContent = uiText('statusPendingRequest');
@@ -17234,6 +17248,7 @@ const _NetworkPlus = (function () {
   }
 
   function updateRecordState(announceStatus) {
+    if (state.paused || state.sampleCaptureActive) state.recordingInterrupted = true;
     const pauseBtn = $('#pauseBtn');
     const topbar = $('.topbar');
     if (!pauseBtn || !topbar) return;
@@ -18809,7 +18824,13 @@ const _NetworkPlus = (function () {
       if (titleText) item.title = titleText;
       strip.appendChild(item);
     };
-    if (row._pendingRequest) {
+    if (row._pendingRequest && row._receivingResponse) {
+      addItem(
+        row.status + ' · ' + uiText('statusReceivingShort'),
+        'details-summary-status details-summary-status--pending',
+        uiText('statusReceivingResponse'),
+      );
+    } else if (row._pendingRequest) {
       addItem(uiText('statusPendingRequest'), 'details-summary-status details-summary-status--pending');
     } else if (isLiveStreamRow(row) || row._mirrorStreamRevision != null) {
       addItem(row.statusText, 'details-summary-status details-summary-status--other');
@@ -21120,7 +21141,12 @@ const _NetworkPlus = (function () {
     // The summary strip under the title already states status, protocol,
     // size, and duration; only a value the strip could not show keeps a row.
     const resInfoItems = [];
-    if (row._pendingRequest) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: uiText('statusPendingResponse') });
+    if (row._pendingRequest && row._receivingResponse) {
+      resInfoItems.push({
+        key: uiText('detailsInfoStatus'),
+        value: [row.status, row.statusText, '· ' + uiText('statusReceivingShort')].filter(Boolean).join(' '),
+      });
+    } else if (row._pendingRequest) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: uiText('statusPendingResponse') });
     else if (!summaryPlan.status) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: row.status + ' ' + (row.statusText || '') });
     if (!summaryPlan.protocol) resInfoItems.push({ key: uiText('detailsInfoProtocol'), value: row.protocol || '' });
     if (!summaryPlan.size) resInfoItems.push({ key: uiText('detailsInfoSize'), value: fmtBytes(row.size) });
@@ -21903,6 +21929,9 @@ const _NetworkPlus = (function () {
     let pendingLiveFrame = false;
     let pendingScrollToBottom = false;
     let pendingCaptureCutoff = 0;
+    // Clear alone, not navigation: a page's own requests can start a moment
+    // before its navigation reaches the panel.
+    let clearCaptureCutoff = 0;
     let pollPendingRequests = () => {};
     let readNativeWebSocketSnapshot = () => {};
     let finishNativeWebSocket = () => false;
@@ -22177,6 +22206,7 @@ const _NetworkPlus = (function () {
     // [U4] Clear — reset visible working state and retain one bounded Undo snapshot.
     clearButton.addEventListener('click', () => {
       pendingCaptureCutoff = Date.now();
+      clearCaptureCutoff = pendingCaptureCutoff;
       state.clearWsFullFrames?.();
       commitPendingLiveRows();
       disposeClearUndoSnapshot('clear');
@@ -24827,6 +24857,11 @@ const _NetworkPlus = (function () {
       // shared by several entries stay ambiguous (null) and are left alone.
       let startupSeedPending = !state.paused && !state.sampleCaptureActive;
       const seededByKey = new Map();
+      // Every key that already has a row or a finished event. An entry that
+      // leaves the HAR never returns, so the HAR alone prunes this set; with
+      // no cap, a request that finished long ago is never taken for one that
+      // is still receiving its body.
+      const accountedKeys = new Set();
       let finishedDuringPoll = null;
       const requestKey = (entry) => JSON.stringify([
         entry.startedDateTime, entry.request && entry.request.method, entry.request && entry.request.url,
@@ -24855,6 +24890,7 @@ const _NetworkPlus = (function () {
       };
       const rememberFinished = (key) => {
         if (finishedDuringPoll) finishedDuringPoll.add(key);
+        accountedKeys.add(key);
         finishedKeys.add(key);
         if (finishedKeys.size > 4096) finishedKeys.delete(finishedKeys.values().next().value);
       };
@@ -24871,15 +24907,32 @@ const _NetworkPlus = (function () {
       const samplePendingRequests = (log, recentCompletions) => {
         if (state.paused || state.sampleCaptureActive || !log || !Array.isArray(log.entries)) return;
         const observed = new Map();
+        // Responses DevTools has not finished: still downloading, or a fetch
+        // whose body the page never reads, which DevTools never finishes and
+        // never reports. Event streams belong to stream capture.
+        const receiving = new Map();
+        const present = new Set();
         for (const entry of log.entries) {
           if (!entry || !entry.request || !entry.response || !entry.startedDateTime) continue;
           // WebSocket handshakes and frames have their own row identity.
           if (isWebSocketRequest(entry.request.method, entry.request.url, entry.response.status, entry.response.headers)) continue;
           const key = requestKey(entry);
+          present.add(key);
           if (finishedKeys.has(key) || recentCompletions.has(key)) continue;
           if (observed.has(key)) observed.set(key, null);
           else if (entry.response.status === 0 && entry.time === 0 && !entry._error && !entry.response._error) observed.set(key, entry);
           else observed.set(key, false);
+          if (entry.response.status > 0 && !isEventStreamEntry(entry)) receiving.set(key, entry);
+        }
+        for (const key of accountedKeys) {
+          if (!present.has(key) && !recentCompletions.has(key)) accountedKeys.delete(key);
+        }
+        if (state.recordingInterrupted) {
+          // Responses that arrived while recording was off stay unrecorded.
+          state.recordingInterrupted = false;
+          for (const key of receiving.keys()) {
+            if (!pendingByKey.has(key)) accountedKeys.add(key);
+          }
         }
         for (const [key, row] of seededByKey) {
           if (row && !isCurrentPending(row)) seededByKey.delete(key);
@@ -24904,12 +24957,50 @@ const _NetworkPlus = (function () {
           row.responseContentState = 'unavailable';
           row.responseContentReason = UI_TEXT.statusPendingResponse.en;
           pendingByKey.set(key, row);
+          accountedKeys.add(key);
           pendingLiveRows.push(row);
           notifyMirrorRowCaptured(row);
           added = true;
         }
+        const refreshed = [];
+        for (const [key, entry] of receiving) {
+          if (observed.get(key) === null) continue;
+          const row = pendingByKey.get(key);
+          if (row) {
+            if (!isCurrentPending(row)) continue;
+            const headersArrived = !row._receivingResponse;
+            if (!refreshReceivingRow(row, entry)) continue;
+            if (headersArrived) {
+              completedRows.add(row);
+              notifyMirrorRowCaptured(row, true);
+            } else if (state.activeRows.has(row)) refreshed.push(row);
+            continue;
+          }
+          if (accountedKeys.has(key) || seededByKey.has(key)) continue;
+          accountedKeys.add(key);
+          if (Date.parse(entry.startedDateTime) <= clearCaptureCutoff) continue;
+          const created = buildRowFromRequest(entry);
+          refreshReceivingRow(created, entry);
+          pendingByKey.set(key, created);
+          pendingLiveRows.push(created);
+          notifyMirrorRowCaptured(created);
+          added = true;
+        }
         if (removed) renderPendingChanges();
         if (added) scheduleLiveRows(false);
+        if (completedRows.size > 0) repaintCompletedRows();
+        // A growing duration or size repaints only its own row.
+        else if (refreshed.length > 0) replaceRenderedRowStates(refreshed);
+      };
+      const refreshReceivingRow = (row, entry) => {
+        const before = row._receivingResponse ? [row.status, row.size, row.duration].join() : null;
+        Object.assign(row, buildRowFromRequest(entry, row.id), {
+          _pendingRequest: true,
+          _receivingResponse: true,
+          responseContentState: 'unavailable',
+          responseContentReason: UI_TEXT.statusReceivingResponse.en,
+        });
+        return before !== [row.status, row.size, row.duration].join();
       };
       const isEventStreamEntry = (entry) => {
         const contentType = entry.response.content && entry.response.content.mimeType;
@@ -24932,6 +25023,7 @@ const _NetworkPlus = (function () {
           if (isEventStreamEntry(entry)) continue;
           const key = requestKey(entry);
           if (finishedKeys.has(key) || pendingByKey.has(key)) continue;
+          accountedKeys.add(key);
           const row = buildRowFromRequest(entry);
           seededByKey.set(key, seededByKey.has(key) ? null : row);
           pendingLiveRows.push(row);
@@ -25003,7 +25095,7 @@ const _NetworkPlus = (function () {
         // Only newly encountered requests are suppressed while paused.
         if (provisional && isCurrentPending(provisional)) {
           const replacement = buildRowFromRequest(request, provisional.id);
-          Object.assign(provisional, replacement, { _pendingRequest: false });
+          Object.assign(provisional, replacement, { _pendingRequest: false, _receivingResponse: false });
           if (state.activeRows.has(provisional) || pendingLiveRows.includes(provisional)) {
             completedRows.add(provisional);
             repaintCompletedRows();
@@ -25046,9 +25138,18 @@ const _NetworkPlus = (function () {
           for (const [key, row] of pendingByKey) {
             if (!state.activeRows.has(row) && !pendingLiveRows.includes(row)) continue;
             pendingByKey.delete(key);
+            if (row._receivingResponse) {
+              // A response that had arrived stays, like finished rows; a late
+              // finish for it still completes it in place.
+              Object.assign(row, { _pendingRequest: false, _receivingResponse: false, responseContentState: 'not-loaded', responseContentReason: '' });
+              seededByKey.set(key, row);
+              completedRows.add(row);
+              continue;
+            }
             removePendingRow(row);
             removedPending = true;
           }
+          if (completedRows.size > 0) repaintCompletedRows();
           if (removedPending) renderPendingChanges();
           const heldSnapshotRows = state.clearUndoSnapshot ? state.clearUndoSnapshot.rows : [];
           const navigatedBodyRows = markUnfetchedRowsForNavigation(

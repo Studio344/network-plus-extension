@@ -8095,6 +8095,156 @@ browserTest(
 );
 
 browserTest(
+  'responses DevTools has not finished show as receiving rows and finish in place',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const now = Date.now();
+        const entry = (offset, url, status, time, extra = {}) => ({
+          startedDateTime: new Date(now + offset).toISOString(), time,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: status ? 'OK' : '', headers: [], content: { size: status ? 10 : 0, mimeType: 'text/plain' } },
+          timings: {}, ...extra,
+        });
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const cell = (row, id) => row.querySelector('[data-col-id="' + id + '"]');
+        const view = () => rows().map((row) => [cell(row, 'path').title, cell(row, 'status').textContent, row.dataset.rowId]);
+        const poll = async (count = 1) => {
+          const target = window.__harPolls + count;
+          await waitFor(() => window.__harPolls >= target, 4000);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        };
+        const slow = entry(10, 'https://example.test/slow', 0, 0);
+        window.__harEntries = [slow];
+        await waitFor(() => view().length === 1, 4000);
+        const waiting = view();
+        const unread = entry(20, 'https://example.test/unread', 200, 1);
+        const stream = entry(30, 'https://example.test/events', 200, 5,
+          { response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/event-stream' } } });
+        const socket = entry(40, 'wss://example.test/socket', 101, 5);
+        window.__harEntries = [{ ...slow, time: 300, response: { ...unread.response } }, unread, stream, socket];
+        await waitFor(() => view().length === 2 && view()[0][1] === '200', 4000);
+        await poll(2);
+        const receiving = view();
+        const slowRow = rows()[0];
+        const title = cell(slowRow, 'status').title;
+        const keep = rows()[1];
+        window.__harEntries = [{ ...slow, time: 900, response: { ...unread.response } }, unread, stream, socket];
+        await waitFor(() => cell(rows()[0], 'duration').textContent === '900 ms', 4000);
+        const unrelatedKept = rows()[1] === keep;
+        rows()[0].click();
+        await waitFor(() => document.querySelector('.details-summary-status'), 4000);
+        const summary = document.querySelector('.details-summary-status').textContent;
+        const finished = { ...slow, time: 1200, response: { status: 200, statusText: 'OK', headers: [], content: { size: 12, mimeType: 'text/plain', text: 'done' } } };
+        window.__harEntries = [finished, unread, stream, socket];
+        window.__networkPlusLiveListener(finished);
+        await waitFor(() => cell(rows()[0], 'duration').textContent === '1.20 s' || cell(rows()[0], 'duration').textContent === '1.2 s', 4000);
+        await poll(2);
+        return {
+          waiting, receiving, title, unrelatedKept, summary,
+          done: view(), doneTitle: cell(rows()[0], 'status').title,
+        };
+      })()`, true);
+      expect(result.waiting).toEqual([['/slow', 'Pending', '1']]);
+      expect(result.receiving).toEqual([['/slow', '200', '1'], ['/unread', '200', '2']]);
+      expect(result.title).toContain('DevTools never finishes a response whose body the page does not read');
+      expect(result.unrelatedKept).toBe(true);
+      expect(result.summary).toBe('200 · receiving');
+      expect(result.done).toEqual([['/slow', '200', '1'], ['/unread', '200', '2']]);
+      expect(result.doneTitle).not.toContain('still arriving');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'receiving rows never duplicate reported requests and respect Pause, Clear and navigation',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+        chrome.devtools.network.onNavigated = { addListener(listener) { window.__navigated = listener; } };
+        window.__base = Date.now();
+        window.__entry = (offset, url, status = 200) => ({
+          startedDateTime: new Date(window.__base + offset).toISOString(), time: 3,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: 'OK', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {},
+        });
+      `,
+    });
+    const helpers = `${WAIT_FOR_IN_PAGE}
+      const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const paths = () => rows().map((row) => row.querySelector('[data-col-id="path"]').title);
+      const poll = async (count = 2) => {
+        const target = window.__harPolls + count;
+        await waitFor(() => window.__harPolls >= target, 6000);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      };`;
+    try {
+      // More finished requests than finishedKeys keeps, and more than
+      // retention keeps; none may come back as a receiving row.
+      const reported = await evaluate(page.cdp, `(async () => {${helpers}
+        await poll(1);
+        const requests = Array.from({ length: 4200 }, (_, index) => window.__entry(index, 'https://example.test/r/' + index));
+        for (const request of requests) window.__networkPlusLiveListener(request);
+        window.__harEntries = requests.slice();
+        await waitFor(() => paths().includes('/r/4199'), 8000);
+        await poll();
+        return { count: rows().length, first: paths()[0], last: paths().at(-1) };
+      })()`, true);
+      const recording = await evaluate(page.cdp, `(async () => {${helpers}
+        document.getElementById('pauseBtn').click();
+        window.__harEntries.push(window.__entry(5000, 'https://example.test/during-pause'));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        document.getElementById('pauseBtn').click();
+        await poll();
+        const afterResume = paths().includes('/during-pause');
+        window.__harEntries.push({ ...window.__entry(0, 'https://example.test/before-clear'),
+          startedDateTime: new Date(Date.now() - 1000).toISOString() });
+        document.getElementById('clearBtn').click();
+        await poll();
+        const afterClear = paths();
+        const live = { ...window.__entry(0, 'https://example.test/live'), startedDateTime: new Date(Date.now() + 5).toISOString() };
+        window.__harEntries.push(live);
+        await waitFor(() => paths().includes('/live'), 4000);
+        window.__navigated('https://example.test/next');
+        await poll();
+        const afterNavigation = rows().map((row) => [row.querySelector('[data-col-id="path"]').title, row.querySelector('[data-col-id="status"]').textContent]);
+        window.__networkPlusLiveListener({ ...live, time: 50 });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return { afterResume, afterClear, afterNavigation, finalRows: rows().length };
+      })()`, true);
+      expect(reported).toEqual({ count: 100, first: '/r/4100', last: '/r/4199' });
+      expect(recording).toEqual({ afterResume: false, afterClear: [], afterNavigation: [['/live', '200']], finalRows: 1 });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'the stored language applies quietly on load and a change in Settings is announced',
   async () => {
     const page = await launchPanelPage({

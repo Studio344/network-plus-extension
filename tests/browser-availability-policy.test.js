@@ -1226,6 +1226,14 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'responses DevTools has not finished show as receiving rows and finish in place',
+    },
+    {
+      skipped: true,
+      title: 'receiving rows never duplicate reported requests and respect Pause, Clear and navigation',
+    },
+    {
+      skipped: true,
       title: 'the stored language applies quietly on load and a change in Settings is announced',
     },
     {
