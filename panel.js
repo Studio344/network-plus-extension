@@ -2632,6 +2632,10 @@ const _NetworkPlus = (function () {
     return { value: metadata == null || ['number', 'boolean'].includes(typeof metadata) ? metadata : null, summary: createSanitizationSummary() };
   }
 
+  // Copies and sanitized HAR keep only a Chromium network error code; an
+  // imported HAR may hold any text there.
+  const NET_ERROR_CODE_PATTERN = /^net::ERR_[A-Z0-9_]{1,64}$/;
+
   function createOutboundRowView(source) {
     return {
       id: source.id,
@@ -2639,6 +2643,8 @@ const _NetworkPlus = (function () {
       url: '',
       status: Number.isFinite(source.status) ? source.status : 0,
       statusText: String(source.statusText || ''),
+      failureReason: isFailedRequestRow(source) && NET_ERROR_CODE_PATTERN.test(source.failureReason)
+        ? source.failureReason : '',
       type: String(source.type || ''),
       // A derived name (GraphQL operationName or JSON-RPC method), never a
       // payload value; NON_SENSITIVE_KEY_NAMES settles why it is copied
@@ -2818,8 +2824,6 @@ const _NetworkPlus = (function () {
     }
   }
 
-  const NET_ERROR_CODE_PATTERN = /^net::ERR_[A-Z0-9_]{1,64}$/;
-
   function sanitizeHar(har, options) {
     const failClosed = () => {
       const counts = mergeSanitizationSummaries(createSanitizationSummary(), { failures: 1 });
@@ -2904,7 +2908,6 @@ const _NetworkPlus = (function () {
           response: {
             status: Number.isFinite(response.status) ? response.status : 0,
             statusText: String(response.statusText || ''),
-            // Only a Chromium network error code; an imported HAR may hold any text.
             ...(typeof response._error === 'string' && NET_ERROR_CODE_PATTERN.test(response._error)
               ? { _error: response._error } : {}),
             httpVersion: String(response.httpVersion || ''),
@@ -4990,7 +4993,7 @@ const _NetworkPlus = (function () {
 
     // URL / Domain / Path search
     if (scope.url !== false) {
-      const urlFields = [row.url, row.domain, row.path, row.method, String(row.status || ''), row.type];
+      const urlFields = [row.url, row.domain, row.path, row.method, String(row.status || ''), row.type, row.failureReason];
       for (let i = 0; i < urlFields.length; i++) {
         if (urlFields[i] && matchesValue(urlFields[i])) return true;
       }
@@ -5076,7 +5079,7 @@ const _NetworkPlus = (function () {
   function formatRowSummary(row) {
     const lines = [];
     lines.push('[' + row.id + '] ' + row.method + ' ' + (row.url || ''));
-    lines.push('Status: ' + row.status + (row.statusText ? ' ' + row.statusText : ''));
+    lines.push('Status: ' + (isFailedRequestRow(row) ? formatRequestStatusText(row) : row.status + (row.statusText ? ' ' + row.statusText : '')));
     lines.push('Type: ' + (row.type || '(none)'));
     lines.push('Duration: ' + fmtTime(row.duration));
     lines.push('Size: ' + fmtBytes(row.size));
@@ -5097,7 +5100,7 @@ const _NetworkPlus = (function () {
 
   function formatRowMarkdown(row) {
     const fields = [
-      ['Status', String(row.status || '') + (row.statusText ? ' ' + row.statusText : '')],
+      ['Status', formatRequestStatusText(row)],
       ...(row.operation ? [['Operation', row.operation]] : []),
       ['Type', row.type || '(none)'],
       ['Duration', fmtTime(row.duration)],
@@ -5123,7 +5126,7 @@ const _NetworkPlus = (function () {
       lines.push(
         '| ' + (index + 1) +
         ' | ' + escapeMarkdownTableCell(row.method || '') +
-        ' | ' + escapeMarkdownTableCell(String(row.status || '') + (row.statusText ? ' ' + row.statusText : '')) +
+        ' | ' + escapeMarkdownTableCell(formatRequestStatusText(row)) +
         ' | ' + escapeMarkdownTableCell(row.url || '') +
         ' | ' + escapeMarkdownTableCell(fmtTime(row.duration)) +
         ' | ' + escapeMarkdownTableCell(fmtBytes(row.size)) + ' |',
@@ -5622,7 +5625,7 @@ const _NetworkPlus = (function () {
       bucket.count += 1;
       bucket.totalBytes += Number.isFinite(sourceRow.size) ? sourceRow.size : 0;
       const statusClass = classifyStatusClass(sourceRow.status);
-      if (statusClass === '4xx' || statusClass === '5xx') bucket.errorCount += 1;
+      if (statusClass === '4xx' || statusClass === '5xx' || isFailedRequestRow(sourceRow)) bucket.errorCount += 1;
     }
     return Array.from(buckets.values()).sort(
       (a, b) => b.count - a.count || (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0),
@@ -10871,6 +10874,14 @@ const _NetworkPlus = (function () {
   function describeRequestFailure(row) {
     const status = Number(row.status);
     return row.failureReason + (Number.isInteger(status) && status > 0 ? ' · HTTP ' + status : '');
+  }
+
+  // Copies and comparisons name a failure instead of a bare 0 or the 200 a
+  // CORS block kept.
+  function formatRequestStatusText(row) {
+    const status = row.status ? String(row.status) + (row.statusText ? ' ' + row.statusText : '') : '';
+    if (!isFailedRequestRow(row)) return status;
+    return UI_TEXT[getRequestFailureLabelKey(row)].en + ' (' + row.failureReason + (status ? ' · HTTP ' + status : '') + ')';
   }
 
   function buildRowFromRequest(req, assignedId) {
@@ -21491,9 +21502,8 @@ const _NetworkPlus = (function () {
     const overviewEntries = [
       { name: 'Method',   valueA: rowA.method || '', valueB: rowB.method || '',
         state: rowA.method === rowB.method ? 'match' : 'changed' },
-      { name: 'Status',   valueA: rowA.status ? String(rowA.status) + (rowA.statusText ? ' ' + rowA.statusText : '') : '',
-        valueB: rowB.status ? String(rowB.status) + (rowB.statusText ? ' ' + rowB.statusText : '') : '',
-        state: rowA.status === rowB.status ? 'match' : 'changed' },
+      { name: 'Status',   valueA: formatRequestStatusText(rowA), valueB: formatRequestStatusText(rowB),
+        state: formatRequestStatusText(rowA) === formatRequestStatusText(rowB) ? 'match' : 'changed' },
       { name: 'Protocol', valueA: rowA.protocol || '', valueB: rowB.protocol || '',
         state: rowA.protocol === rowB.protocol ? 'match' : 'changed' },
       { name: 'Type',     valueA: rowA.type || '', valueB: rowB.type || '',

@@ -5411,6 +5411,30 @@ describe('status class statistics', () => {
       expect(np.buildHarLogFromRows([ok]).log.entries[0].response).not.toHaveProperty('_error');
       expect(np.serializeRowForMirror(ok).response).not.toHaveProperty('_error');
       expect(np.normalizeHarEntry(failedEntry(200, null)).response).not.toHaveProperty('_error');
+      for (const error of ['net::err_failed', 'net::ERR_' + 'X'.repeat(65), 'ERR_FAILED', 'net::ERR_FAILED extra']) {
+        const other = np.sanitizeHar({ log: { entries: [{ ...exported, response: { ...exported.response, _error: error } }] } });
+        expect(other.log.entries[0].response).not.toHaveProperty('_error');
+      }
+    });
+
+    test('names the failure in copies, the hosts summary and request search', () => {
+      const cors = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 1);
+      const aborted = np.buildRowFromRequest(failedEntry(0, 'net::ERR_ABORTED'), 2);
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 3);
+      expect(np.buildClipboardPayload('summary', cors).text).toContain('Status: Failed (net::ERR_FAILED · HTTP 200 OK)');
+      expect(np.buildClipboardPayload('summary', aborted).text).toContain('Status: Canceled (net::ERR_ABORTED)');
+      expect(np.buildClipboardPayload('summary', ok).text).toContain('Status: 200 OK');
+      expect(np.buildClipboardPayload('markdown', cors).text).toContain('| Status | Failed (net::ERR_FAILED · HTTP 200 OK) |');
+      expect(np.formatRowsMarkdownTable([aborted, ok])).toContain('| Canceled (net::ERR_ABORTED) |');
+      // Copies keep only a network error code from an imported HAR.
+      const imported = { ...cors, failureReason: 'see https://example.test/?token=abc' };
+      expect(np.buildClipboardPayload('summary', imported).text).toContain('Status: 200 OK');
+      expect(np.buildClipboardPayload('summary', { ...aborted, _pendingRequest: true }).text).toContain('Status: 0');
+      expect(np.computeDomainSummary([cors, aborted, ok, { ...aborted, _pendingRequest: true }]))
+        .toEqual([{ domain: 'example.test', count: 4, totalBytes: 0, errorCount: 2 }]);
+      const scope = { url: true, reqBody: false, resBody: false, reqHeaders: false, resHeaders: false };
+      expect(np.deepSearchMatch(cors, 'ERR_FAILED', scope)).toBe(true);
+      expect(np.deepSearchMatch(ok, 'ERR_FAILED', scope)).toBe(false);
     });
   });
 
