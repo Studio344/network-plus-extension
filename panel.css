@@ -966,6 +966,7 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .settings-form h2{margin:0;font-size:15px;font-style:normal}
 .settings-section{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--bg)}
 #sseCaptureSettings[hidden]{display:none}
+#sseReloadActions[hidden]{display:none}
 .settings-section h3{margin:0;font-size:12px;font-style:normal;letter-spacing:0.2px}
 .settings-form select{min-height:32px;width:100%;padding:5px 8px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface);color:var(--fg);font:inherit}
 .settings-form select:hover{background:var(--content-bg)}
