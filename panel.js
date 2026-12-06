@@ -4892,6 +4892,7 @@ const _NetworkPlus = (function () {
     row.responseContentError = null;
     row._reqObj = null;
     setResponseBodyIssue(row, 'navigation');
+    state.onNavigatedBodyLost?.(row);
     return true;
   }
 
@@ -4953,6 +4954,7 @@ const _NetworkPlus = (function () {
       row.responseContentState = 'not-loaded';
       row.responseContentReason = '';
       row.responseContentError = null;
+      setResponseBodyIssue(row, null);
       restored.push(row);
     });
     return restored;
@@ -5896,6 +5898,7 @@ const _NetworkPlus = (function () {
     highlightedRows: new Map(), // [U7] highlighted rows: row -> color class
     onResponseContentChanged: null,
     onResponseBodyIssueChanged: null,
+    onNavigatedBodyLost: null,
     publishResponseBodyIssue: null,
     syncSearchUI: null,
     syncSearchKeywordCounts: null,
@@ -25574,6 +25577,19 @@ const _NetworkPlus = (function () {
               generation = statusGeneration;
             }
           }
+        };
+        // A read already under way when the URL changed fails afterwards.
+        // Such rows are read back the same way, leaving the status alone.
+        const lateNavigatedRows = new Set();
+        state.onNavigatedBodyLost = (row) => {
+          if (lateNavigatedRows.size === 0) {
+            setTimeout(() => {
+              const rows = [...lateNavigatedRows];
+              lateNavigatedRows.clear();
+              readBackNavigatedBodies(rows, null);
+            }, 0);
+          }
+          lateNavigatedRows.add(row);
         };
         chrome.devtools.network.onNavigated.addListener(() => {
           // Navigation never clears the table. It only ends the browser's

@@ -7538,38 +7538,40 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+const SPA_NAVIGATION_INIT_SCRIPT = LIVE_CAPTURE_INIT_SCRIPT + `
+  localStorage.setItem('networkPlus.lang', 'en');
+  window.spaNavigationListeners = [];
+  window.spaStaleReads = 0;
+  window.spaHar = [];
+  window.spaResources = [];
+  window.spaResourceAnswers = [];
+  chrome.devtools.network.onNavigated = {
+    addListener(listener) { window.spaNavigationListeners.push(listener); },
+  };
+  chrome.devtools.network.getHAR = (callback) => setTimeout(() => callback({ entries: window.spaHar }), 0);
+  chrome.devtools.inspectedWindow = {
+    getResources: (callback) => window.spaResourceAnswers.push(() => callback(window.spaResources)),
+  };
+  window.spaEntry = (path, offset) => ({
+    startedDateTime: new Date(1704067200000 + offset).toISOString(),
+    time: 10,
+    request: { method: 'GET', url: 'https://example.test/spa/' + path, headers: [] },
+    response: { status: 200, headers: [], bodySize: 9, content: { size: 9, mimeType: 'text/plain' } },
+    timings: { wait: 10 },
+  });
+  // DevTools no longer knows these request ids after the URL change.
+  window.spaStale = (callback) => {
+    window.spaStaleReads += 1;
+    callback(null, '');
+  };
+`;
+
 browserTest(
   'a URL change that keeps the page reads unread bodies back from DevTools page resources',
   async () => {
     const page = await launchPanelPage({
       executable: browserExecutable,
-      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
-        localStorage.setItem('networkPlus.lang', 'en');
-        window.spaNavigationListeners = [];
-        window.spaStaleReads = 0;
-        window.spaHar = [];
-        window.spaResources = [];
-        window.spaResourceAnswers = [];
-        chrome.devtools.network.onNavigated = {
-          addListener(listener) { window.spaNavigationListeners.push(listener); },
-        };
-        chrome.devtools.network.getHAR = (callback) => setTimeout(() => callback({ entries: window.spaHar }), 0);
-        chrome.devtools.inspectedWindow = {
-          getResources: (callback) => window.spaResourceAnswers.push(() => callback(window.spaResources)),
-        };
-        window.spaEntry = (path, offset) => ({
-          startedDateTime: new Date(1704067200000 + offset).toISOString(),
-          time: 10,
-          request: { method: 'GET', url: 'https://example.test/spa/' + path, headers: [] },
-          response: { status: 200, headers: [], bodySize: 9, content: { size: 9, mimeType: 'text/plain' } },
-          timings: { wait: 10 },
-        });
-        // DevTools no longer knows these request ids after the URL change.
-        window.spaStale = (callback) => {
-          window.spaStaleReads += 1;
-          callback(null, '');
-        };
-      `,
+      initScript: SPA_NAVIGATION_INIT_SCRIPT,
     });
     const { cdp } = page;
     const waitForState = async (predicate) => {
@@ -7644,6 +7646,50 @@ browserTest(
       expect(await bodyShows('later ok!')).toBe(true);
       expect(await evaluate(cdp, "document.getElementById('statusText').textContent")).toBe('Paused');
       expect(await evaluate(cdp, 'window.spaStaleReads')).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a body read already under way when the URL changes is read back too',
+  async () => {
+    const page = await launchPanelPage({ executable: browserExecutable, initScript: SPA_NAVIGATION_INIT_SCRIPT });
+    const { cdp } = page;
+    const waitForState = async (predicate) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        if (await evaluate(cdp, predicate)) return true;
+        await delay(30);
+      }
+      return false;
+    };
+    const status = () => evaluate(cdp, "document.getElementById('statusText').textContent");
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(() => {
+        window.spaReads = [];
+        const request = spaEntry('in-flight', 0);
+        window.spaHar = [request];
+        window.spaResources = [{ url: request.request.url, type: 'fetch', getContent: (callback) => callback('in flight', '') }];
+        window.__networkPlusLiveListener({ ...request, getContent: (callback) => window.spaReads.push(callback) });
+      })()`);
+      expect(await waitForState('window.spaReads.length === 1')).toBe(true);
+      await evaluate(cdp, "window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/next'))");
+      const navigated = await status();
+      expect(navigated).toMatch(/^Page navigated; kept 1 request/);
+      // DevTools answers the read after it forgot the request.
+      await evaluate(cdp, "window.spaReads.splice(0).forEach((callback) => callback(null, ''))");
+      expect(await waitForState("document.querySelectorAll('.response-body-issue-badge').length === 1")).toBe(true);
+      expect(await waitForState('window.spaResourceAnswers.length === 1')).toBe(true);
+      await evaluate(cdp, 'window.spaResourceAnswers.splice(0).forEach((answer) => answer())');
+      expect(await waitForState("document.querySelectorAll('.response-body-issue-badge').length === 0")).toBe(true);
+      await evaluate(cdp, `document.getElementById('request-row-1').click();
+        document.getElementById('res-tab-body').click();`);
+      expect(await waitForState("document.getElementById('res-body').textContent.includes('in flight')")).toBe(true);
+      expect(await status()).toBe(navigated);
     } finally {
       await page.close();
     }
