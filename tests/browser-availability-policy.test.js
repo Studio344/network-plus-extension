@@ -1238,6 +1238,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a receiving row whose status changes in place is repainted for an active search',
+    },
+    {
+      skipped: true,
       title: 'receiving rows never duplicate reported requests and respect Pause, Clear and navigation',
     },
     {

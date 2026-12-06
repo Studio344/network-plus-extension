@@ -5066,12 +5066,16 @@ const _NetworkPlus = (function () {
   // refresh's answer for a row whose searched fields did not change. While
   // traffic streams, a refresh then searches only new or changed rows instead
   // of every cached body. The new memo holds only the rows asked about, so a
-  // removed row or a released body is not kept alive past the next refresh.
+  // removed row is not kept alive past the next refresh; a released body is
+  // dropped at once (forgetSearchAnswers). changedRows lists the rows whose
+  // fields changed since the previous refresh, whose painted matches may be
+  // out of date.
   function createSearchMatcher(previousMemo, scope, options, queries) {
     const contextKey = JSON.stringify([scope, options]);
     const reusable = previousMemo && previousMemo.contextKey === contextKey ? previousMemo.rows : null;
     const wanted = new Set(queries);
     const rows = new Map();
+    const changedRows = [];
     const entryFor = (row) => {
       let entry = rows.get(row);
       if (entry) return entry;
@@ -5083,6 +5087,7 @@ const _NetworkPlus = (function () {
           }
         }
       } else {
+        if (entry) changedRows.push(row);
         entry = { fields: readSearchedRowFields(row), results: new Map() };
       }
       rows.set(row, entry);
@@ -5090,6 +5095,7 @@ const _NetworkPlus = (function () {
     };
     return {
       memo: { contextKey, rows },
+      changedRows,
       matches(row, query) {
         const results = entryFor(row).results;
         let result = results.get(query);
@@ -5856,6 +5862,9 @@ const _NetworkPlus = (function () {
       perKeyword: new Map(),
       // The last refresh's per-row answers (createSearchMatcher).
       matchMemo: null,
+      // Rows whose matches may differ from what their element shows, checked
+      // by the next incremental append or late-body refresh.
+      repaintCandidates: new Set(),
     },
   };
   let clearUndoTimer = null;
@@ -6280,6 +6289,15 @@ const _NetworkPlus = (function () {
     row.responseContentEncoding = '';
     row.responseContentBytes = 0;
     row.responseContentState = nextState;
+    forgetSearchAnswers(row);
+  }
+
+  // The search memo must not keep a released body reachable while the panel
+  // is hidden and no refresh runs. The row's painted matches are checked at
+  // the next refresh instead.
+  function forgetSearchAnswers(row) {
+    const search = state.search;
+    if (search.matchMemo && search.matchMemo.rows.delete(row)) search.repaintCandidates.add(row);
   }
 
   function admitResponsePayload(row, payload) {
@@ -6390,6 +6408,7 @@ const _NetworkPlus = (function () {
       search.rowColors.delete(row);
       search.rowKeywords.delete(row);
       search.matchMemo?.rows.delete(row);
+      search.repaintCandidates.delete(row);
       state.highlightedRows.delete(row);
       releaseResponseContent(row, 'row-evicted', false);
       row._responseContentPromise = null;
@@ -17344,6 +17363,7 @@ const _NetworkPlus = (function () {
       srch.currentIndex = -1;
       srch.perKeyword.clear();
       srch.matchMemo = null;
+      srch.repaintCandidates.clear();
       return;
     }
     srch.rowColors.clear();
@@ -17382,6 +17402,7 @@ const _NetworkPlus = (function () {
       if (key >= srch.keywords.length) srch.perKeyword.delete(key);
     }
     srch.matchMemo = matcher.memo;
+    for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
     srch.matches = sorted.filter((row) => matchSet.has(row));
     srch.currentIndex = preserveMatchingRowIndex(previousMatches, previousIndex, srch.matches);
   }
@@ -18504,15 +18525,11 @@ const _NetworkPlus = (function () {
       }
       rowsToAppend = scopeBatch.filter(matchesRequestFacets);
     }
-    const search = state.search;
-    const previousCurrentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
-    refreshSearchMatches();
-    // An evicted current match hands the marker to another row already on
-    // screen; repaint both so exactly one row carries it.
-    const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
-    const movedMarker = currentMatch === previousCurrentMatch ? [] : [previousCurrentMatch, currentMatch].filter(Boolean);
+    // Rows already on screen whose matches changed since they were painted
+    // (a receiving row's headers, an evicted current match handing its
+    // marker on) are repainted before the new rows are painted.
+    if (refreshSearchAndRepaintStaleRows([]) < 0) return false;
     if (rowsToAppend.length === 0) {
-      if (movedMarker.length > 0 && !replaceRenderedRowStates(movedMarker)) return false;
       const visibleCount = countVisibleRows();
       updateEmptyState(visibleCount);
       updateTableSummary(visibleCount);
@@ -18529,9 +18546,9 @@ const _NetworkPlus = (function () {
     // Matches only shows the new rows that match, as a full render would.
     const rowsToShow = planVisibleSearchRows(
       rowsToAppend,
-      search.rowColors,
-      search.matchesOnly,
-      hasActiveSearchKeywords(search.keywords, search.options),
+      state.search.rowColors,
+      state.search.matchesOnly,
+      hasActiveSearchKeywords(state.search.keywords, state.search.options),
     );
     const fragment = document.createDocumentFragment();
     const currentTabStop = tbody.querySelector(`tr[tabindex="0"]`);
@@ -18547,8 +18564,6 @@ const _NetworkPlus = (function () {
     }
     tbody.appendChild(fragment);
     state.visibleBytes += rowsToShow.reduce((total, row) => total + (row.size || 0), 0);
-    const repaintMarker = movedMarker.filter((row) => !rowsToShow.includes(row));
-    if (repaintMarker.length > 0 && !replaceRenderedRowStates(repaintMarker)) return false;
     const visibleCount = countVisibleRows();
     updateEmptyState(visibleCount);
     updateTableSummary(visibleCount);
@@ -18615,6 +18630,8 @@ const _NetworkPlus = (function () {
     state.renderedActiveFilterCount = countActiveColumnFilters(state.columnFilterRules);
     state.renderedSearchKey = getSearchRenderKey(state.search);
     refreshSearchMatches();
+    // Every row shown below is painted from the matches just computed.
+    state.search.repaintCandidates.clear();
     const rows = getVisibleSortedRows();
     const visibleBytes = rows.reduce((total, row) => total + (row.size || 0), 0);
     updateEmptyState(rows.length);
@@ -18680,33 +18697,51 @@ const _NetworkPlus = (function () {
     renderBody();
   }
 
-  // A body read after its row was painted changes only that row's matches.
-  // Repaint the rows painted with other keywords than they now match, and
-  // the whole grid only when Matches only has to show or hide one of them.
-  // The Match column depends on the keywords alone, so the header stays.
-  // Every exit refreshes the list and per-keyword counts through
-  // updateListSearchStatus.
-  function refreshSearchForChangedRows(changedRows) {
+  // Refreshes the matches and repaints the rendered rows painted with other
+  // keywords than they now match: the rows given and the rows whose searched
+  // fields changed since they were painted (createSearchMatcher). When the
+  // refresh hands the current-match marker to another row, as when the
+  // current match is evicted, both rows are repainted. Returns how many rows
+  // it repainted, or -1 when Matches only has to show or hide one of them, or
+  // a repaint fell through, and the grid needs a full render.
+  function refreshSearchAndRepaintStaleRows(changedRows) {
     const search = state.search;
-    if (getSearchRenderKey(search) !== state.renderedSearchKey) {
-      renderGridAfterSearchChange();
-      return;
-    }
     const previousCurrentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
     refreshSearchMatches();
     const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
-    const repaint = currentMatch === previousCurrentMatch ? [] : [previousCurrentMatch, currentMatch];
-    const listed = search.matchesOnly ? new Set(state.filteredRows) : null;
-    let visibilityChanged = false;
-    for (const row of changedRows) {
-      const shown = !!document.getElementById('request-row-' + row.id);
-      const keywords = describeRowSearchKeywords(search, row);
-      if (listed && listed.has(row) && shown !== !!keywords) visibilityChanged = true;
-      else if (shown && paintedSearchKeywords.get(row) !== keywords) repaint.push(row);
+    const candidates = new Set([...changedRows, ...search.repaintCandidates]);
+    search.repaintCandidates.clear();
+    const restricted = search.matchesOnly && hasActiveSearchKeywords(search.keywords, search.options);
+    const listed = restricted ? new Set(state.filteredRows) : null;
+    const isShown = (row) => !!document.getElementById('request-row-' + row.id);
+    const repaint = new Set();
+    for (const row of candidates) {
+      const shown = isShown(row);
+      if (listed && listed.has(row) && shown !== search.rowColors.has(row)) return -1;
+      if (shown && paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)) repaint.add(row);
     }
-    const rows = repaint.filter(Boolean);
-    if (visibilityChanged || (rows.length > 0 && !replaceRenderedRowStates(rows))) renderBody();
-    else if (rows.length === 0) updateListSearchStatus();
+    if (currentMatch !== previousCurrentMatch) {
+      for (const row of [previousCurrentMatch, currentMatch]) {
+        if (row && isShown(row)) repaint.add(row);
+      }
+    }
+    if (repaint.size > 0 && !replaceRenderedRowStates(Array.from(repaint))) return -1;
+    return repaint.size;
+  }
+
+  // A body read after its row was painted changes only that row's matches,
+  // so late bodies repaint only the rows whose matches changed, and the whole
+  // grid only when Matches only has to show or hide one of them. The Match
+  // column depends on the keywords alone, so the header stays. Every exit
+  // refreshes the list and per-keyword counts through updateListSearchStatus.
+  function refreshSearchForChangedRows(changedRows) {
+    if (getSearchRenderKey(state.search) !== state.renderedSearchKey) {
+      renderGridAfterSearchChange();
+      return;
+    }
+    const repainted = refreshSearchAndRepaintStaleRows(changedRows);
+    if (repainted < 0) renderBody();
+    else if (repainted === 0) updateListSearchStatus();
   }
 
   // ============================================================
@@ -25253,8 +25288,12 @@ const _NetworkPlus = (function () {
         if (removed) renderPendingChanges();
         if (added) scheduleLiveRows(false);
         if (completedRows.size > 0) repaintCompletedRows();
-        // A growing duration or size repaints only its own row.
-        else if (refreshed.length > 0) replaceRenderedRowStates(refreshed);
+        // A growing duration or size repaints only its own row. An active
+        // search then checks whether a new status or header changed its matches.
+        else if (refreshed.length > 0) {
+          replaceRenderedRowStates(refreshed);
+          for (const row of refreshed) scheduleResponseSearchRefresh(row);
+        }
       };
       // A response that had arrived stays like a finished row when DevTools
       // drops its entry or the page navigates. A late finish completes it.

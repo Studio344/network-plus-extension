@@ -8438,6 +8438,57 @@ browserTest(
 );
 
 browserTest(
+  'a receiving row whose status changes in place is repainted for an active search',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        chrome.devtools.network.getHAR = (callback) => {
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const now = Date.now();
+        const receiving = (status, time) => ({
+          startedDateTime: new Date(now + 10).toISOString(), time,
+          request: { method: 'GET', url: 'https://example.test/download', headers: [] },
+          response: { status, statusText: 'OK', headers: [], content: { size: 10, mimeType: 'text/plain' } },
+          timings: {},
+        });
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const row = () => rows()[0];
+        const read = () => ({
+          status: row()?.querySelector('[data-col-id="status"]').textContent,
+          matched: !!row()?.classList.contains('search-match-row'),
+          searchCount: document.querySelector('#searchCount').textContent,
+          keywordCount: document.querySelector('.search-kw-count').textContent,
+        });
+        window.__harEntries = [receiving(200, 100)];
+        await waitFor(() => row()?.querySelector('[data-col-id="status"]').textContent === '200', 4000);
+        document.querySelector('#searchToggleBtn').click();
+        const input = document.querySelector('.search-keyword-input');
+        input.value = '206';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const before = read();
+        // DevTools now reports a partial response for the same request, still receiving.
+        window.__harEntries = [receiving(206, 400)];
+        await waitFor(() => read().status === '206' && read().matched, 4000);
+        return { before, after: read() };
+      })()`, true);
+      expect(result.before).toEqual({ status: '200', matched: false, searchCount: 'No matches', keywordCount: '0' });
+      expect(result.after).toEqual({ status: '206', matched: true, searchCount: '1 matches', keywordCount: '0/1' });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'receiving rows never duplicate reported requests and respect Pause, Clear and navigation',
   async () => {
     const page = await launchPanelPage({

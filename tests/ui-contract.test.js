@@ -1862,17 +1862,37 @@ describe('release trust static contracts', () => {
     expect(scheduleBlock).toContain('onSettled: (row, error, source, result) => {');
     expect(scheduleBlock).toContain('scheduleResponseSearchRefresh(row);');
 
-    const changedStart = js.indexOf('function refreshSearchForChangedRows');
+    const staleStart = js.indexOf('function refreshSearchAndRepaintStaleRows');
+    const changedStart = js.indexOf('function refreshSearchForChangedRows', staleStart);
     const changedEnd = js.indexOf('// Section 13: Detail Panel', changedStart);
+    const staleBlock = js.slice(staleStart, changedStart);
     const changedBlock = js.slice(changedStart, changedEnd);
+    // Rows the caller names, rows whose searched fields changed since they
+    // were painted, and the rows the current-match marker left and reached.
+    expect(staleBlock).toContain('const candidates = new Set([...changedRows, ...search.repaintCandidates]);');
+    expect(staleBlock).toContain('if (currentMatch !== previousCurrentMatch) {');
+    expect(staleBlock).toContain('search.repaintCandidates.clear();');
+    expect(staleBlock).toContain('if (listed && listed.has(row) && shown !== search.rowColors.has(row)) return -1;');
+    expect(staleBlock).toContain('paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)');
     // A search edited since the last render still repaints header and body
     // together, so the Match column and the rows agree.
-    expect(changedBlock).toContain('if (getSearchRenderKey(search) !== state.renderedSearchKey) {');
+    expect(changedBlock).toContain('if (getSearchRenderKey(state.search) !== state.renderedSearchKey) {');
     expect(changedBlock).toContain('renderGridAfterSearchChange();');
-    expect(changedBlock).toContain('paintedSearchKeywords.get(row) !== keywords');
-    expect(changedBlock).toContain('if (visibilityChanged || (rows.length > 0 && !replaceRenderedRowStates(rows))) renderBody();');
-    expect(changedBlock).toContain('else if (rows.length === 0) updateListSearchStatus();');
+    expect(changedBlock).toContain('if (repainted < 0) renderBody();');
+    expect(changedBlock).toContain('else if (repainted === 0) updateListSearchStatus();');
     expect(js).toContain('if (current()) refreshSearchForChangedRows(rows);');
+    // The incremental append repaints stale rows before painting new ones,
+    // and a receiving row refreshed in place asks for the same check.
+    const appendBlock = js.slice(js.indexOf('function appendIncrementalRows'), js.indexOf('function replaceRenderedRowStates'));
+    expect(appendBlock).toContain('if (refreshSearchAndRepaintStaleRows([]) < 0) return false;');
+    expect(js).toContain('for (const row of refreshed) scheduleResponseSearchRefresh(row);');
+    // A released body leaves the memo at once; the full render clears the
+    // candidates because it paints every shown row from fresh matches.
+    const releaseBlock = js.slice(js.indexOf('function releaseResponseContent'), js.indexOf('function admitResponsePayload'));
+    expect(releaseBlock).toContain('forgetSearchAnswers(row);');
+    expect(releaseBlock).toContain('if (search.matchMemo && search.matchMemo.rows.delete(row)) search.repaintCandidates.add(row);');
+    const renderBodyBlock = js.slice(js.indexOf('function renderBody()'), js.indexOf('function scrollToSelectedRow'));
+    expect(renderBodyBlock).toContain('state.search.repaintCandidates.clear();');
 
     const refreshStart = js.indexOf('function refreshSearchMatches');
     const refreshEnd = js.indexOf('function updateEmptyState', refreshStart);

@@ -4067,6 +4067,21 @@ describe('scale trust helpers', () => {
       expect(np.createSearchMatcher(first.memo, scope, options, ['alpha']).matches(row, 'alpha')).toBe(false);
     });
 
+    test('lists the rows whose searched fields changed since the previous refresh', () => {
+      const unchanged = makeRow();
+      const changed = makeRow();
+      const added = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      first.matches(unchanged, 'alpha');
+      first.matches(changed, 'alpha');
+      expect(first.changedRows).toEqual([]);
+      changed.responseHeaders = [{ name: 'x-new', value: '1' }];
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      for (const row of [unchanged, changed, added]) second.matches(row, 'alpha');
+      // A row the previous refresh never saw is painted fresh, so it is not listed.
+      expect(second.changedRows).toEqual([changed]);
+    });
+
     test('starts over when the scope or options change', () => {
       const row = makeRow();
       const first = np.createSearchMatcher(null, scope, options, ['alpha']);
