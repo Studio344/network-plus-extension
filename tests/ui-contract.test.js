@@ -4141,6 +4141,8 @@ describe('responses served without the network', () => {
     expect(js).toContain('const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);');
     expect(js).toContain('for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);');
     expect(js).not.toContain('total + (row.size || 0)');
+    // Evicting a row takes back only what it added to the total.
+    expect(js).toContain('(total, row) => total + (evictedSet.has(row) ? getTransferredBytes(row) : 0),');
     expect(js).toContain("{ name: 'Size',     valueA: formatRowSizeText(rowA), valueB: formatRowSizeText(rowB),");
   });
 });

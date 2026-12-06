@@ -8536,7 +8536,8 @@ browserTest(
   async () => {
     const page = await launchPanelPage({
       executable: browserExecutable,
-      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');" +
+        `localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');`,
     });
     const { cdp } = page;
     try {
@@ -8587,7 +8588,19 @@ browserTest(
         await waitFor(() => document.documentElement.lang === 'ja', 3000);
         const japanese = cells().map(([path, text, title]) => [path, text, title]);
         const worker = await strip('/worker');
-        return { english, total, ascending, descending, disk, network, japanese, worker };
+        // Back in ID order new rows are appended to the rendered table, and
+        // retention then evicts the four oldest rows: only the transferred
+        // bytes they added may come off the total.
+        const idHeader = document.querySelector('.title-row th[data-col-id="id"]');
+        idHeader.click();
+        await waitFor(() => idHeader.classList.contains('is-sorted') && pathOf(rows()[0]) === '/disk', 3000);
+        for (let index = 0; index < 96; index += 1) emit('/bulk-' + index, 100, 15, {});
+        await waitFor(() => rows().length === 100, 5000);
+        for (let index = 0; index < 4; index += 1) emit('/tail-' + index, 100, 15, {});
+        await waitFor(() => rows().length === 100 && !rows().some((row) => pathOf(row) === '/disk'), 5000);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const evicted = document.getElementById('totalSize').textContent;
+        return { english, total, ascending, descending, disk, network, japanese, worker, evicted };
       })()`, true);
       expect(result.english).toEqual([
         ['/disk', 'disk', 'Served from the disk cache. Nothing came over the network.', true],
@@ -8611,6 +8624,8 @@ browserTest(
         ['/worker', 'SW', 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。'],
         ['/disk', 'ディスク', 'ディスク キャッシュから返されました。通信はしていません。'],
       ]);
+      // 100 rows of 100 B. Subtracting the evicted rows' body sizes left 7.7 KB.
+      expect(result.evicted).toBe('9.8 KB');
       expect(result.worker).toEqual([
         ['53 B', ''],
         ['Service Worker', 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。'],

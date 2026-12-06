@@ -6509,8 +6509,9 @@ const _NetworkPlus = (function () {
       pendingRows: state.pendingLiveRows,
     });
 
+    // The same bytes the status bar added: transferred ones only.
     const evictedVisibleBytes = state.filteredRows.reduce(
-      (total, row) => total + (evictedSet.has(row) ? row.size || 0 : 0),
+      (total, row) => total + (evictedSet.has(row) ? getTransferredBytes(row) : 0),
       0,
     );
     state.filteredRows = state.filteredRows.filter((row) => !evictedSet.has(row));
