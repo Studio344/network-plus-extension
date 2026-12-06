@@ -7915,6 +7915,7 @@ browserTest(
         window.__holdOrigin = false;
         window.__heldOrigins = [];
         window.__failReads = 0;
+        window.__wrapperless = false;
         window.__holdDrains = false;
         window.__heldDrains = [];
         window.__drains = 0;
@@ -7926,15 +7927,19 @@ browserTest(
             const wire = JSON.stringify(window.__queues[source.includes('__networkPlusSSE__') ? 'sse' : 'ws'].splice(0));
             if (window.__holdDrains) window.__heldDrains.push(() => callback(wire));
             else callback(wire);
-          } else if (source === 'performance.timeOrigin') {
-            const answer = (origin) => origin === 'error'
-              ? callback(undefined, { isException: true, value: 'The inspected page is unavailable' })
-              : callback(origin);
-            if (window.__holdOrigin) window.__heldOrigins.push(answer);
-            else if (window.__failReads > 0) {
+          } else if (source.includes('performance.timeOrigin')) {
+            // The second read after an unanswered check names only a page
+            // that has the wrappers; __wrapperless stands for one without.
+            const wrappedOnly = source !== 'performance.timeOrigin';
+            const answer = (origin) => {
+              if (origin === 'error') callback(undefined, { isException: true, value: 'The inspected page is unavailable' });
+              else callback(wrappedOnly && window.__wrapperless ? null : origin);
+            };
+            if (window.__failReads > 0) {
               window.__failReads -= 1;
               answer('error');
-            } else answer(window.__origin);
+            } else if (window.__holdOrigin) window.__heldOrigins.push(answer);
+            else answer(window.__origin);
           } else {
             if (source.includes('function pageWebSocketWrapper')) window.__wrappers.push('ws');
             if (source.includes('function pageEventSourceWrapper')) window.__wrappers.push('sse');
@@ -8131,6 +8136,38 @@ browserTest(
         await sleep(300);
         return { states: states().slice(8), ws: await messages(8), sse: await messages(9) };
       `)).toEqual({ states: ['Open', 'Open'], ws: ['before 5'], sse: ['before 5'] });
+
+      // The second read counts only a page that has the wrappers, and only
+      // if no navigation was reported before it answered. Otherwise the
+      // document stays unknown and the next URL change ends the rows.
+      expect(await phase(`
+        window.__failReads = 1;
+        window.__wrapperless = true;
+        navigate();
+        await waitFor(() => states().slice(8).join() === 'Navigated,Navigated', 3000);
+        window.__wrapperless = false;
+        open(6);
+        await waitFor(() => states().slice(10).join() === 'Open,Open', 4000);
+        navigate();
+        await waitFor(() => states().slice(10).join() === 'Navigated,Navigated', 3000);
+        return states().slice(8);
+      `)).toEqual(Array(4).fill('Navigated'));
+      expect(await phase(`
+        open(7);
+        await waitFor(() => states().slice(12).join() === 'Open,Open', 4000);
+        window.__failReads = 1;
+        window.__holdOrigin = true;
+        navigate();
+        await waitFor(() => states().slice(12).join() === 'Navigated,Navigated', 3000);
+        open(8);
+        await waitFor(() => states().slice(14).join() === 'Open,Open', 4000);
+        navigate();
+        const reads = window.__heldOrigins.splice(0);
+        window.__holdOrigin = false;
+        reads.forEach((answer) => answer(window.__origin));
+        await waitFor(() => states().slice(14).join() === 'Navigated,Navigated', 3000);
+        return { reads: reads.length, states: states().slice(12) };
+      `)).toEqual({ reads: 2, states: Array(4).fill('Navigated') });
     } finally {
       await page.close();
     }

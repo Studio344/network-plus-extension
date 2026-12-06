@@ -11019,6 +11019,10 @@ const _NetworkPlus = (function () {
   // Longest wait for the inspected page to name its document after a
   // navigation; a slower answer counts as a new document.
   const STREAM_DOCUMENT_CHECK_TIMEOUT_MS = 1500;
+  // Names the document only where the stream wrappers are, so a page that
+  // replaced it after they were put back is not taken for theirs.
+  const WRAPPED_DOCUMENT_ORIGIN_SOURCE =
+    '(window.__networkPlusWS__ || window.__networkPlusSSE__) ? performance.timeOrigin : null';
   const MAX_DATE_EPOCH_MS = 8640000000000000;
   // Even with JSON escaping, a chunk of previews stays below the snapshot
   // message budget. The host's existing per-conversation frame cap still applies.
@@ -25946,7 +25950,7 @@ const _NetworkPlus = (function () {
       let streamDocumentOrigin = null;
       let documentCheck = null;
       let documentCheckEpoch = 0;
-      const readDocumentOrigin = (callback) => {
+      const readDocumentOrigin = (source, callback) => {
         // One answer per read, even if the callback itself throws.
         let answered = false;
         const answer = (origin) => {
@@ -25955,7 +25959,7 @@ const _NetworkPlus = (function () {
           callback(origin);
         };
         try {
-          inspectedEval('performance.timeOrigin', (value, errorInfo) => {
+          inspectedEval(source, (value, errorInfo) => {
             answer(!errorInfo && typeof value === 'number' && Number.isFinite(value) ? value : null);
           });
         } catch (_error) {
@@ -25963,17 +25967,17 @@ const _NetworkPlus = (function () {
           answer(null);
         }
       };
-      // Learns the document when no check named it: at startup, and after a
-      // check that ended the rows without an answer. This read is sent after
-      // the wrappers, so it reads the page they were put into. A navigation
+      // Learns the document when no check named it: at startup, before any
+      // wrapper goes in, and after a check that ended the rows without an
+      // answer, from the page the wrappers were put back into. A navigation
       // reported before the answer makes the answer stale.
-      const learnDocumentOrigin = () => {
+      const learnDocumentOrigin = (source) => {
         const epoch = documentCheckEpoch;
-        readDocumentOrigin((origin) => {
+        readDocumentOrigin(source, (origin) => {
           if (epoch === documentCheckEpoch && streamDocumentOrigin === null) streamDocumentOrigin = origin;
         });
       };
-      learnDocumentOrigin();
+      learnDocumentOrigin('performance.timeOrigin');
       const ingestWhenDocumentKnown = (events, variant, isCurrent) => {
         if (documentCheck === null) ingestDrainedStream(events, variant);
         else documentCheck.held.push(() => {
@@ -26515,10 +26519,10 @@ const _NetworkPlus = (function () {
             }
             streamDocumentOrigin = origin;
             endStreamDocument();
-            if (origin === null) learnDocumentOrigin();
+            if (origin === null) learnDocumentOrigin(WRAPPED_DOCUMENT_ORIGIN_SOURCE);
           };
           const timer = setTimeout(() => decide(null), STREAM_DOCUMENT_CHECK_TIMEOUT_MS);
-          readDocumentOrigin(decide);
+          readDocumentOrigin('performance.timeOrigin', decide);
         });
       }
     }
