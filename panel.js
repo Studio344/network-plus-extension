@@ -11016,6 +11016,9 @@ const _NetworkPlus = (function () {
   const STREAM_CAPTURE_MEMORY_BUDGET = 32 * 1024 * 1024;
   const STREAM_URL_LIMIT_CHARS = 16 * 1024;
   const STREAM_DRAIN_WIRE_CHARS = 2 * 1024 * 1024;
+  // Longest wait for the inspected page to name its document after a
+  // navigation; a slower answer counts as a new document.
+  const STREAM_DOCUMENT_CHECK_TIMEOUT_MS = 1500;
   const MAX_DATE_EPOCH_MS = 8640000000000000;
   // Even with JSON escaping, a chunk of previews stays below the snapshot
   // message budget. The host's existing per-conversation frame cap still applies.
@@ -25935,6 +25938,32 @@ const _NetworkPlus = (function () {
       let nativeCapturePaused = state.paused || state.sampleCaptureActive;
       let initialNativeCaptureCutoff = nativeCapturePaused ? null : Date.now();
       let checkNativeNavigation = false;
+      // DevTools also reports history.pushState, replaceState and fragment
+      // changes as navigations. A single-page app keeps its document, its
+      // wrappers and its connections then, so only a new document, which has
+      // another performance.timeOrigin, ends the open rows. While a check
+      // runs, no drain is sent and answers already on their way wait for it.
+      let streamDocumentOrigin = null;
+      let documentCheck = null;
+      const readDocumentOrigin = (callback) => {
+        try {
+          inspectedEval('performance.timeOrigin', (value, errorInfo) => {
+            callback(!errorInfo && typeof value === 'number' && Number.isFinite(value) ? value : null);
+          });
+        } catch (_error) {
+          // An unreadable page is treated as a new document, as before.
+          callback(null);
+        }
+      };
+      readDocumentOrigin((origin) => {
+        if (documentCheck === null && streamDocumentOrigin === null) streamDocumentOrigin = origin;
+      });
+      const ingestWhenDocumentKnown = (events, variant, isCurrent) => {
+        if (documentCheck === null) ingestDrainedStream(events, variant);
+        else documentCheck.held.push(() => {
+          if (isCurrent()) ingestDrainedStream(events, variant);
+        });
+      };
       const allowWsFullCapture = () => !state.paused && !state.sampleCaptureActive;
       state.syncWsFullCapture = () => {
         const paused = !allowWsFullCapture();
@@ -26299,6 +26328,7 @@ const _NetworkPlus = (function () {
       const wsDrain = buildStreamDrainSource('__networkPlusWS__');
       const sseDrain = buildStreamDrainSource('__networkPlusSSE__');
       const drainStreamQueues = () => {
+        if (documentCheck !== null) return;
         const generation = streamDocumentGeneration;
         const eventGeneration = sseGeneration;
         if (!nativeWebSockets && streamCapture.enabled) inspectedEval(wsDrain, (result, errorInfo) => {
@@ -26313,11 +26343,13 @@ const _NetworkPlus = (function () {
             return;
           }
           streamEvalFailureTicks = 0;
-          ingestDrainedStream(readDrainedStream(result), 'ws');
+          ingestWhenDocumentKnown(readDrainedStream(result), 'ws',
+            () => streamCapture.enabled && generation === streamDocumentGeneration);
         });
         if (streamCapture.sseEnabled) inspectedEval(sseDrain, (result, errorInfo) => {
           if (streamCapture.sseEnabled && eventGeneration === sseGeneration && !errorInfo) {
-            ingestDrainedStream(readDrainedStream(result), 'sse');
+            ingestWhenDocumentKnown(readDrainedStream(result), 'sse',
+              () => streamCapture.sseEnabled && eventGeneration === sseGeneration);
           }
         });
       };
@@ -26426,7 +26458,7 @@ const _NetworkPlus = (function () {
         chrome.devtools.network.onNavigated &&
         typeof chrome.devtools.network.onNavigated.addListener === 'function'
       ) {
-        chrome.devtools.network.onNavigated.addListener(() => {
+        const endStreamDocument = () => {
           // The old document took the wrappers and their connections with it.
           if (nativeWebSockets) {
             checkNativeNavigation = true;
@@ -26448,6 +26480,27 @@ const _NetworkPlus = (function () {
           publishStreamRows(navigatedRows);
           if (streamCapture.enabled && !nativeWebSockets) injectWsWrapper();
           if (streamCapture.sseEnabled) inspectedEval(buildSseWrapperSource(), () => {});
+        };
+        chrome.devtools.network.onNavigated.addListener(() => {
+          // A later navigation takes over the answers an earlier check held.
+          const check = { held: documentCheck ? documentCheck.held : [] };
+          documentCheck = check;
+          let decided = false;
+          const decide = (origin) => {
+            if (decided) return;
+            decided = true;
+            clearTimeout(timer);
+            if (documentCheck !== check) return;
+            documentCheck = null;
+            if (origin !== null && origin === streamDocumentOrigin) {
+              for (const release of check.held) release();
+              return;
+            }
+            streamDocumentOrigin = origin;
+            endStreamDocument();
+          };
+          const timer = setTimeout(() => decide(null), STREAM_DOCUMENT_CHECK_TIMEOUT_MS);
+          readDocumentOrigin(decide);
         });
       }
     }

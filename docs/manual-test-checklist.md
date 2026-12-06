@@ -124,7 +124,7 @@ Automated coverage lives in [tests/](../tests); see the test table in the [READM
 - [ ] With SSE enabled in Settings, a new `EventSource` connection adds an SSE-badged row. Check default messages, named events after the page registers a listener, and a close entry.
 - [ ] A WebSocket or EventSource that connects and receives within the same second keeps every frame (nothing is lost while the row is still flushing into the grid).
 - [ ] Binary frames appear as `[binary N bytes]`; very long frame logs trim from the front with a visible `… earlier frames trimmed …` marker.
-- [ ] Turning capture off stops recording without removing existing rows; a navigation while capture is on marks unclosed connections `Navigated` and keeps recording connections created by the new page.
+- [ ] Turning capture off stops recording without removing existing rows; a navigation while capture is on marks unclosed connections `Navigated` and keeps recording connections created by the new page. A URL change inside the same page (`history.pushState`, `replaceState` or a new `#fragment`) leaves open WebSocket and SSE rows open and recording.
 - [ ] While paused or during the local sample, WebSocket and SSE events are not recorded.
 
 ## Edit and resend, and JWT decode
