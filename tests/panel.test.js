@@ -9535,8 +9535,25 @@ describe('sse capture pieces', () => {
       const previews = drain(page.win).filter((event) => event.kind === 'ws-received').map((event) => event.preview);
       expect(previews.length).toBe(3);
       expect(previews[0]).toBe('x'.repeat(np.WS_FRAME_PREVIEW_CHARS));
-      expect(previews[1].length).toBeLessThanOrEqual(np.WS_FRAME_PREVIEW_CHARS);
+      expect(previews[1]).toBe('e'.repeat(64) + ': after');
       expect(previews[2]).toBe('next');
+    });
+
+    test('a leading BOM is skipped, and a recording fault never reaches the page', async () => {
+      const stream = streamResponse(['\uFEFFdata: first\n\n', 'data: boom\n\n', 'data: after\n\n']);
+      // A decoder that fails on one chunk stands in for any fault while recording.
+      class FaultyDecoder extends TextDecoder {
+        decode(input, options) {
+          const text = super.decode(input, options);
+          if (text.includes('boom')) throw new Error('decoder fault');
+          return text;
+        }
+      }
+      const page = pageWindow([stream.response], { TextDecoder: FaultyDecoder });
+      page.install();
+      const bytes = await (await page.win.fetch(STREAM_URL)).arrayBuffer();
+      expect(Buffer.from(bytes).equals(stream.bytes)).toBe(true);
+      expect(drain(page.win)).toEqual([...opened(), received('first'), { kind: 'ws-closed', socketId: 1 }]);
     });
 
     test('installs for fetch without EventSource, and only in the top frame', () => {

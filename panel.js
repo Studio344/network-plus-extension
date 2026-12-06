@@ -11411,7 +11411,8 @@ const _NetworkPlus = (function () {
           line = '';
           if (text === '') {
             if (hasData) {
-              const type = eventType || 'message';
+              // Bounded like EventSource names, so a long name cannot hide the data.
+              const type = (eventType || 'message').slice(0, 64);
               record({
                 kind: 'ws-received',
                 socketId,
@@ -11483,6 +11484,7 @@ const _NetworkPlus = (function () {
         const socketId = nextSocketId;
         const source = response.body;
         const parse = createParser(socketId);
+        let observing = true;
         let reader = null;
         let closed = false;
         let cancelled = false;
@@ -11511,7 +11513,15 @@ const _NetworkPlus = (function () {
             const chunk = result.value;
             // A byte stream refuses an empty chunk; read on so the page's read settles.
             if (!chunk || chunk.byteLength === 0) return readNext(controller);
-            parse(chunk);
+            if (observing) {
+              try {
+                parse(chunk);
+              } catch (_error) {
+                // A recording fault must not reach the page: the stream keeps
+                // flowing, and the row simply receives no further events.
+                observing = false;
+              }
+            }
             controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength).slice());
             return undefined;
           }).catch(fail);
@@ -11545,9 +11555,17 @@ const _NetworkPlus = (function () {
         record({ kind: 'ws-open', socketId });
         return pinSurface(rebuilt, response);
       };
+      // Observation must never turn into a rejection of the page's fetch.
+      const observeSafely = function (response) {
+        try {
+          return observeResponse(response);
+        } catch (_error) {
+          return response;
+        }
+      };
       window.fetch = function fetch(_input) {
         const pending = NativeFetch.apply(this, arguments);
-        return enabled ? pending.then(observeResponse) : pending;
+        return enabled ? pending.then(observeSafely) : pending;
       };
     }
     window.__networkPlusSSE__ = {
