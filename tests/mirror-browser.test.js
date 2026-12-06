@@ -1254,6 +1254,45 @@ browserTest(
 );
 
 browserTest(
+  'failed mirror rows show the failure and ask the host for no body',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable, query: '?view=window&src=7', initScript: VIEWER_STUB,
+    });
+    const failed = (id, status, error) => ({
+      ...wireRow(id),
+      response: { ...wireRow(id).response, status, statusText: status ? 'OK' : '', bodySize: 0,
+        content: { mimeType: 'x-unknown', size: 0 }, _error: error },
+    });
+    const cell = (id) => evaluate(page.cdp, `(() => {
+      const td = document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="status"]');
+      return [td.textContent, td.title, td.closest('tr').classList.contains('request-failed')];
+    })()`);
+    try {
+      await attachScriptedHostPort(page.cdp);
+      await sendSnapshot(page.cdp, [failed(1, 200, 'net::ERR_FAILED'), wireRow(2)], syncControl());
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=status]')?.textContent === 'Failed'")).toBe(true);
+      expect(await cell(1)).toEqual(['Failed', 'net::ERR_FAILED · HTTP 200', true]);
+      expect(await cell(2)).toEqual(['200', '200', false]);
+      // A pending row that fails finishes as a failed row.
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify({ ...wireRow(3), pending: true, time: 0, response: { status: 0, headers: [], content: {} } })} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"] [data-col-id=status]')?.textContent === 'Pending'")).toBe(true);
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify(failed(3, 0, 'net::ERR_ABORTED'))} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"] [data-col-id=status]')?.textContent === 'Canceled'")).toBe(true);
+      await evaluate(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"]').click(); true");
+      expect(await waitForImportResult(page.cdp, "document.querySelector('.details-summary-status')?.textContent === 'Failed · net::ERR_FAILED'")).toBe(true);
+      await evaluate(page.cdp, "document.getElementById('res-tab-body').click(); true");
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#res-body').textContent.includes('The request failed, so there is no response body.')")).toBe(true);
+      await delay(100);
+      expect(await evaluate(page.cdp, "window.__sentToHost.filter((m) => m.type === 'body-request' && m.rowId !== 2).length")).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'the hidden host polls on request only from a connected capable viewer',
   async () => {
     const page = await launchPanelPage({

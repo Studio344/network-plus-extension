@@ -2818,6 +2818,8 @@ const _NetworkPlus = (function () {
     }
   }
 
+  const NET_ERROR_CODE_PATTERN = /^net::ERR_[A-Z0-9_]{1,64}$/;
+
   function sanitizeHar(har, options) {
     const failClosed = () => {
       const counts = mergeSanitizationSummaries(createSanitizationSummary(), { failures: 1 });
@@ -2902,6 +2904,9 @@ const _NetworkPlus = (function () {
           response: {
             status: Number.isFinite(response.status) ? response.status : 0,
             statusText: String(response.statusText || ''),
+            // Only a Chromium network error code; an imported HAR may hold any text.
+            ...(typeof response._error === 'string' && NET_ERROR_CODE_PATTERN.test(response._error)
+              ? { _error: response._error } : {}),
             httpVersion: String(response.httpVersion || ''),
             cookies: responseCookies.value,
             headers: responseHeaders.value,
@@ -4366,6 +4371,8 @@ const _NetworkPlus = (function () {
       headers: normalizeHarHeaders(response.headers),
       content: normalizedContent,
     };
+    const failureReason = getRequestFailureReason(entry);
+    if (failureReason) normalizedResponse._error = failureReason;
     const normalizedRequest = {
       method: normalizeImportString(request.method),
       url: normalizeImportString(request.url),
@@ -4790,7 +4797,9 @@ const _NetworkPlus = (function () {
   }
 
   function canReadResponseBody(row) {
+    // DevTools returns no body for a failed request; a HAR may still have one.
     return !row._pendingRequest && !row._unfinishedResponse && row._responseBodyIssue !== 'navigation' &&
+      !(row.failureReason && !row._originalHarHasBody) &&
       (typeof row._reqObj?.getContent === 'function' ||
         (row._originalHarHasBody && typeof row._readImportedHarEntry === 'function') ||
         (typeof row._mirrorFetchBody === 'function' && row._mirrorBodyConnected?.() !== false));
@@ -5502,7 +5511,7 @@ const _NetworkPlus = (function () {
       const bin = bins[Math.min(bins.length - 1, Math.floor((start - first) / width))];
       bin.count += 1;
       const statusClass = classifyRequestFacet(row);
-      if (statusClass === '4xx' || statusClass === '5xx') bin.errors += 1;
+      if (statusClass === '4xx' || statusClass === '5xx' || isFailedRequestRow(row)) bin.errors += 1;
     }
     const peak = bins.reduce((best, bin) => bin.errors > (best?.errors || 0) ? bin : best, null);
     return { bins, untimed, peak, range, fullRange };
@@ -5525,7 +5534,7 @@ const _NetworkPlus = (function () {
       startsAt: (clippedStart - range.start) / span,
       width: Math.max(0, clippedEnd - clippedStart) / span,
       duration,
-      statusClass: classifyRequestFacet(row),
+      statusClass: isFailedRequestRow(row) ? 'failed' : classifyRequestFacet(row),
     };
   }
 
@@ -9623,6 +9632,18 @@ const _NetworkPlus = (function () {
       en: 'DevTools never finished this response, so its body is not available.',
       ja: 'DevTools がこのレスポンスを完了しなかったため、本文はありません。',
     },
+    statusFailed: {
+      en: 'Failed',
+      ja: '失敗',
+    },
+    statusCanceled: {
+      en: 'Canceled',
+      ja: 'キャンセル',
+    },
+    statusFailedResponse: {
+      en: 'The request failed, so there is no response body.',
+      ja: 'リクエストが失敗したため、レスポンス本文はありません。',
+    },
     statusCapturing: {
       en: 'Capturing...',
       ja: 'キャプチャ中...',
@@ -9954,6 +9975,7 @@ const _NetworkPlus = (function () {
     [UI_TEXT.statusPendingResponse.en, 'statusPendingResponse'],
     [UI_TEXT.statusReceivingResponse.en, 'statusReceivingResponse'],
     [UI_TEXT.statusUnfinishedResponse.en, 'statusUnfinishedResponse'],
+    [UI_TEXT.statusFailedResponse.en, 'statusFailedResponse'],
     [UI_TEXT.importReasonSessionDisconnected.en, 'importReasonSessionDisconnected'],
     [UI_TEXT.importReasonSessionDisconnectedBeforeResponse.en, 'importReasonSessionDisconnectedBeforeResponse'],
   ]);
@@ -10606,9 +10628,11 @@ const _NetworkPlus = (function () {
     state.filteredRows = state.requestScopeRows ? scopeRows.filter(matchesRequestFacets) : scopeRows;
   }
 
-  // A response that is still arriving already has its status code.
+  // A response that is still arriving already has its status code. A failed
+  // request is Other even when a CORS block kept the server's status code.
   function classifyRequestFacet(row) {
-    return row._pendingRequest === true && !row._receivingResponse ? 'pending' : classifyStatusClass(row.status);
+    if (row._pendingRequest === true && !row._receivingResponse) return 'pending';
+    return isFailedRequestRow(row) ? 'other' : classifyStatusClass(row.status);
   }
 
   function hasRequestFacets() {
@@ -10825,6 +10849,30 @@ const _NetworkPlus = (function () {
     return describeEntry(parsed);
   }
 
+  // DevTools keeps the network error of a failed request, such as
+  // net::ERR_CONNECTION_REFUSED, in response._error. A CORS block keeps the
+  // status code the server sent, so only the error says that it failed.
+  const REQUEST_FAILURE_REASON_MAX_CHARS = 200;
+
+  function getRequestFailureReason(req) {
+    const error = req && req.response && req.response._error;
+    return typeof error === 'string' ? error.trim().slice(0, REQUEST_FAILURE_REASON_MAX_CHARS) : '';
+  }
+
+  function isFailedRequestRow(row) {
+    return Boolean(row.failureReason) && !row._pendingRequest;
+  }
+
+  function getRequestFailureLabelKey(row) {
+    return row.failureReason === 'net::ERR_ABORTED' ? 'statusCanceled' : 'statusFailed';
+  }
+
+  // The error, and the status code a CORS block kept, for titles and details.
+  function describeRequestFailure(row) {
+    const status = Number(row.status);
+    return row.failureReason + (Number.isInteger(status) && status > 0 ? ' · HTTP ' + status : '');
+  }
+
   function buildRowFromRequest(req, assignedId) {
     const isoStr = (req && req.startedDateTime) || '';
     const durationMs = req && Number.isFinite(req.time) ? req.time : 0;
@@ -10840,6 +10888,8 @@ const _NetworkPlus = (function () {
       embeddedContent && typeof embeddedContent.text === 'string' ? embeddedContent.text : null;
     const embeddedResponseEncoding =
       embeddedResponseContent !== null && embeddedContent.encoding === 'base64' ? 'base64' : '';
+    const failureReason = getRequestFailureReason(req);
+    const failedWithoutBody = Boolean(failureReason) && embeddedResponseContent === null;
     const requestBodySize = req && req.request ? req.request.bodySize : undefined;
     const responseBodySize = req && req.response ? req.response.bodySize : undefined;
     const requestPostData = req && req.request && req.request.postData;
@@ -10899,8 +10949,9 @@ const _NetworkPlus = (function () {
       responseContentEncoding: embeddedResponseEncoding,
       responseContentText: null,
       responseContentBytes: 0,
-      responseContentState: embeddedResponseContent === null ? 'not-loaded' : 'pending-admission',
-      responseContentReason: '',
+      responseContentState: failedWithoutBody ? 'unavailable' : embeddedResponseContent === null ? 'not-loaded' : 'pending-admission',
+      responseContentReason: failedWithoutBody ? UI_TEXT.statusFailedResponse.en : '',
+      failureReason,
       _responseContentPromise: null,
       _responsePayloadPromise: null,
       responseContentError: null,
@@ -10990,6 +11041,7 @@ const _NetworkPlus = (function () {
       response: {
         status: row.status,
         statusText: row.statusText,
+        ...(row.failureReason ? { _error: row.failureReason } : {}),
         httpVersion: row.protocol,
         headers: Array.isArray(row.responseHeaders) ? row.responseHeaders : [],
         bodySize: Number.isFinite(row.responseBodySize) ? row.responseBodySize : row.size,
@@ -14681,6 +14733,7 @@ const _NetworkPlus = (function () {
     // Status code row class
     const statusClass = classifyRequestFacet(row);
     if (statusClass !== 'other') tr.classList.add('status-' + statusClass);
+    if (isFailedRequestRow(row)) tr.classList.add('request-failed');
 
     const visibleCols = getEffectiveVisibleColumns();
     for (const c of visibleCols) {
@@ -14722,6 +14775,11 @@ const _NetworkPlus = (function () {
       } else if (c.id === 'status' && row._pendingRequest) {
         td.setAttribute('data-i18n', 'statusPendingRequest');
         td.textContent = uiText('statusPendingRequest');
+      } else if (c.id === 'status' && isFailedRequestRow(row)) {
+        const labelKey = getRequestFailureLabelKey(row);
+        td.setAttribute('data-i18n', labelKey);
+        td.textContent = uiText(labelKey);
+        td.title = describeRequestFailure(row);
       } else if (c.id === 'status' && (isLiveStreamRow(row) || row._mirrorStreamRevision != null)) {
         td.textContent = row.statusText;
       } else if (c.id === 'waterfall') {
@@ -17733,7 +17791,8 @@ const _NetworkPlus = (function () {
         const measured = duration !== null;
         const timing = measured ? formatTimingDuration(duration) :
           uiText(row._pendingRequest ? 'analysisPending' : 'overviewUnknownDuration');
-        const statusCode = statusClass === 'pending' || statusClass === 'other' ? '' : String(row.status);
+        const statusCode = statusClass === 'failed' ? uiText(getRequestFailureLabelKey(row)) :
+          statusClass === 'pending' || statusClass === 'other' ? '' : String(row.status);
         name.textContent = row.path || row.url;
         status.textContent = statusCode;
         status.hidden = !statusCode;
@@ -18840,6 +18899,12 @@ const _NetworkPlus = (function () {
       );
     } else if (row._pendingRequest) {
       addItem(uiText('statusPendingRequest'), 'details-summary-status details-summary-status--pending');
+    } else if (isFailedRequestRow(row)) {
+      addItem(
+        uiText(getRequestFailureLabelKey(row)) + ' · ' + row.failureReason,
+        'details-summary-status details-summary-status--5xx',
+        describeRequestFailure(row),
+      );
     } else if (isLiveStreamRow(row) || row._mirrorStreamRevision != null) {
       addItem(row.statusText, 'details-summary-status details-summary-status--other');
     } else if (plan.status) {
@@ -21155,7 +21220,10 @@ const _NetworkPlus = (function () {
         value: [row.status, row.statusText, '· ' + uiText('statusReceivingShort')].filter(Boolean).join(' '),
       });
     } else if (row._pendingRequest) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: uiText('statusPendingResponse') });
-    else if (!summaryPlan.status) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: row.status + ' ' + (row.statusText || '') });
+    else if (isFailedRequestRow(row)) {
+      // The summary names the failure; keep a status code a CORS block left.
+      if (summaryPlan.status) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: summaryPlan.status.text });
+    } else if (!summaryPlan.status) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: row.status + ' ' + (row.statusText || '') });
     if (!summaryPlan.protocol) resInfoItems.push({ key: uiText('detailsInfoProtocol'), value: row.protocol || '' });
     if (!summaryPlan.size) resInfoItems.push({ key: uiText('detailsInfoSize'), value: fmtBytes(row.size) });
     if (!summaryPlan.duration) resInfoItems.push({ key: uiText('detailsInfoDuration'), value: fmtTime(row.duration) });
@@ -21633,6 +21701,7 @@ const _NetworkPlus = (function () {
         response: {
           status: r.status || 0,
           statusText: r.statusText || '',
+          ...(r.failureReason ? { _error: r.failureReason } : {}),
           httpVersion,
           cookies: [],
           headers: resHeaders,
@@ -24520,11 +24589,15 @@ const _NetworkPlus = (function () {
             }
           }
           const availability = classifyImportedResponseContent(entry);
-          if (availability.state === 'empty') {
+          const parserOmitted = entry.response.content._networkPlus?.reason === HAR_OVERSIZED_BODY_REASON;
+          // A failed request without a body keeps the failure as its reason.
+          if (row.failureReason && availability.state !== 'embedded' && !parserOmitted) {
+            row.responseContentState = 'unavailable';
+            row.responseContentReason = UI_TEXT.statusFailedResponse.en;
+          } else if (availability.state === 'empty') {
             row.responseContent = '';
             row.responseContentState = 'pending-admission';
           } else if (availability.state === 'unavailable') {
-            const parserOmitted = entry.response.content._networkPlus?.reason === HAR_OVERSIZED_BODY_REASON;
             row.responseContentState = parserOmitted ? 'omitted' : 'unavailable';
             row.responseContentReason = availability.reason;
             if (parserOmitted) omittedBodies += 1;

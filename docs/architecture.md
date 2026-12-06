@@ -49,6 +49,10 @@ Each key that already has a row or a finished event stays accounted until it lea
 
 DevTools loads the panel only when its tab is first shown, so requests that finished earlier never reach the finished event. The first sample adds the requests DevTools had already recorded, once, and the status bar says how many. WebSockets, event streams and requests still awaiting a response are left out. A seeded request that was still receiving its body is completed in the same row when its finished event arrives.
 
+## Failed requests
+
+DevTools records the network error of a failed request, such as `net::ERR_CONNECTION_REFUSED`, in `response._error`. Such a row shows **Failed**, or **Canceled** for `net::ERR_ABORTED`. It is colored as an error, filtered under **Other**, and counted in the overview's errors. A CORS block keeps the status code the server sent. The cell title and the details show that code beside the error. DevTools returns no body for a failed request, so none is read, and the body says that the request failed. HAR export and import and the pop-out keep the error. Sanitized HAR keeps it only when it is a `net::ERR_*` code.
+
 ## Pop-out mirror
 
 - The 🪟 button opens `panel.html?view=window&src=<tabId>` as a normal browser tab. The DevTools panel (host) connects to it over a `chrome.runtime` port named `networkplus-mirror:<tabId>`; the tab (viewer) only listens.

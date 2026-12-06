@@ -1222,6 +1222,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'failed requests show Failed or Canceled, count as Other, and explain the missing body',
+    },
+    {
+      skipped: true,
       title: 'Pause or Clear before the first sample answers keeps earlier requests out',
     },
     {

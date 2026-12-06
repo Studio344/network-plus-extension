@@ -8027,7 +8027,7 @@ browserTest(
         ['3', '/download', '200'],
         ['4', '/twice', '200'],
         ['5', '/twice', '200'],
-        ['6', '/refused', '0'],
+        ['6', '/refused', 'Failed'],
       ]);
       expect(result.waiting).toEqual([['7', '/waiting', 'Pending']]);
       expect(result.status).toContain('6 requests');
@@ -8037,6 +8037,108 @@ browserTest(
         [expect.any(String), '/later', '204'],
       ]);
       expect(result.durations).toEqual(['40 ms', '900 ms']);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'failed requests show Failed or Canceled, count as Other, and explain the missing body',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        window.__failedReads = 0;
+        const emit = (path, status, statusText, error) => window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 3,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status, statusText, headers: [], content: { size: 0, mimeType: 'x-unknown' }, _error: error },
+          timings: {},
+          getContent: (callback) => {
+            if (error) window.__failedReads += 1;
+            callback(error ? null : 'down', '');
+          },
+        });
+        emit('/refused', 0, '', 'net::ERR_CONNECTION_REFUSED');
+        emit('/cors', 200, 'OK', 'net::ERR_FAILED');
+        emit('/aborted', 0, '', 'net::ERR_ABORTED');
+        emit('/unavailable', 503, 'Service Unavailable', null);
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const find = (path) => rows().find((row) => row.querySelector('[data-col-id="path"]').title === path);
+        await waitFor(() => rows().length === 4, 3000);
+        const cells = () => rows().map((row) => {
+          const cell = row.querySelector('[data-col-id="status"]');
+          return [row.querySelector('[data-col-id="path"]').title, cell.textContent, cell.title, row.classList.contains('request-failed')];
+        });
+        const color = (path) => getComputedStyle(find(path).querySelector('[data-col-id="status"]')).color;
+        const english = cells();
+        const colors = { refused: color('/refused'), aborted: color('/aborted'), unavailable: color('/unavailable') };
+        const counts = Object.fromEntries([...document.querySelectorAll('[data-status-facet]')].map((button) =>
+          [button.dataset.statusFacet, Number(button.querySelector('.analysis-count').textContent)]));
+        const details = async (path, text) => {
+          find(path).click();
+          document.getElementById('res-tab-body').click();
+          await waitFor(() => document.getElementById('res-body').textContent.includes(text), 3000);
+          const strip = document.getElementById('detailsSummary');
+          return {
+            status: [...strip.children].filter((item) => item.classList.contains('details-summary-status'))
+              .map((item) => [item.textContent, item.title, item.classList.contains('details-summary-status--5xx')]),
+            infoStatus: [...document.querySelectorAll('#res-headers .kv .key')]
+              .filter((key) => key.textContent === 'Status').map((key) => key.nextElementSibling.textContent),
+            body: document.getElementById('res-body').textContent.includes(text),
+          };
+        };
+        const cors = await details('/cors', 'The request failed, so there is no response body.');
+        const refused = await details('/refused', 'The request failed, so there is no response body.');
+        document.querySelector('[data-status-facet="other"]').click();
+        const other = rows().map((row) => row.querySelector('[data-col-id="path"]').title);
+        document.querySelector('[data-status-facet="all"]').click();
+        const language = document.getElementById('langSelect');
+        language.value = 'ja';
+        language.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        const japanese = cells().map(([path, text]) => [path, text]);
+        const aborted = await details('/aborted', 'リクエストが失敗したため、レスポンス本文はありません。');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return { english, colors, counts, cors, refused, other, japanese, aborted, failedReads: window.__failedReads };
+      })()`, true);
+      expect(result.english).toEqual([
+        ['/refused', 'Failed', 'net::ERR_CONNECTION_REFUSED', true],
+        ['/cors', 'Failed', 'net::ERR_FAILED · HTTP 200', true],
+        ['/aborted', 'Canceled', 'net::ERR_ABORTED', true],
+        ['/unavailable', '503', '503', false],
+      ]);
+      expect(result.colors.refused).toBe(result.colors.unavailable);
+      expect(result.colors.aborted).toBe(result.colors.unavailable);
+      expect(result.counts).toEqual({ all: 4, '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 1, other: 3, pending: 0 });
+      expect(result.cors).toEqual({
+        status: [['Failed · net::ERR_FAILED', 'net::ERR_FAILED · HTTP 200', true]],
+        infoStatus: ['200 OK'],
+        body: true,
+      });
+      expect(result.refused).toEqual({
+        status: [['Failed · net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_REFUSED', true]],
+        infoStatus: [],
+        body: true,
+      });
+      expect(result.other).toEqual(['/refused', '/cors', '/aborted']);
+      expect(result.japanese).toEqual([
+        ['/refused', '失敗'],
+        ['/cors', '失敗'],
+        ['/aborted', 'キャンセル'],
+        ['/unavailable', '503'],
+      ]);
+      expect(result.aborted.status).toEqual([['キャンセル · net::ERR_ABORTED', 'net::ERR_ABORTED', true]]);
+      expect(result.aborted.body).toBe(true);
+      // DevTools has no body for a failed request, so none is read.
+      expect(result.failedReads).toBe(0);
     } finally {
       await page.close();
     }
