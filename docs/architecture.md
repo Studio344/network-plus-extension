@@ -43,7 +43,9 @@ These are limits on request rows, import staging, and the shared response-body c
 
 ## Pending requests
 
-While recording with the DevTools panel visible or a compatible pop-out connected, the host samples the DevTools HAR for requests awaiting a response. A uniquely matched completion updates the same row by start time, method and URL. The finished event remains authoritative. Very short requests can finish between samples.
+While recording with the DevTools panel visible or a compatible pop-out connected, the host samples the DevTools HAR every second. A request awaiting a response shows **Pending**. Once its response headers arrive, the row shows the status code and refreshes its duration and size until the finished event, repainting only that row. A fetch whose body the page never reads is never finished by DevTools, so it stays in this receiving state and its body says why. A uniquely matched completion updates the same row by start time, method and URL. The finished event remains authoritative. Very short requests can finish between samples. Event streams are left to stream capture.
+
+Each key that already has a row or a finished event stays accounted until it leaves the HAR, so finished, evicted or cleared requests never return as receiving rows. Responses that arrived while recording was paused or replaced by the sample, or that started before Clear, are not added. Navigation keeps a receiving row as a finished one.
 
 DevTools loads the panel only when its tab is first shown, so requests that finished earlier never reach the finished event. The first sample adds the requests DevTools had already recorded, once, and the status bar says how many. WebSockets, event streams and requests still awaiting a response are left out. A seeded request that was still receiving its body is completed in the same row when its finished event arrives.
 
