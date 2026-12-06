@@ -8323,6 +8323,24 @@ browserTest(
         await poll();
         return { both, survivor: find('/twin').length };
       })()`, true);
+      const settled = await evaluate(page.cdp, `(async () => {${helpers}
+        // An error response that is still arriving is colored by its code.
+        const errorStarted = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [{ ...window.__entry('/error', 4, errorStarted),
+          response: { status: 503, statusText: 'Service Unavailable', headers: [], content: { size: 2, mimeType: 'text/plain' } } }];
+        await waitFor(() => find('/error').length === 1, 4000);
+        const errorClass = find('/error')[0].className;
+        // A second entry with the same key settles the row, and neither
+        // finished event is attached to it.
+        const started = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [window.__entry('/solo', 8, started)];
+        await waitFor(() => find('/solo').length === 1, 4000);
+        window.__harEntries = [window.__entry('/solo', 8, started), window.__entry('/solo', 9, started)];
+        await waitFor(() => state('/solo').length === 1 && !state('/solo')[0][2], 4000);
+        window.__networkPlusLiveListener(window.__entry('/solo', 99, started));
+        await poll(1);
+        return { errorClass, solo: state('/solo').map((row) => row.slice(1)) };
+      })()`, true);
       expect(undo.before).toEqual([['1', '200', true, '10 ms']]);
       expect(undo.whileCleared).toEqual([]);
       expect(undo.restored).toEqual([['1', '200', true, '40 ms']]);
@@ -8331,6 +8349,9 @@ browserTest(
       expect(dropped.settled).toEqual([['2', '200', false, '20 ms']]);
       expect(dropped.finished).toEqual([['2', '200', false, '60 ms']]);
       expect(ambiguous).toEqual({ both: 0, survivor: 0 });
+      expect(settled.errorClass).toContain('status-5xx');
+      expect(settled.errorClass).not.toContain('status-pending');
+      expect(settled.solo).toEqual([['200', false, '8 ms']]);
     } finally {
       await page.close();
     }

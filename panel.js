@@ -4790,7 +4790,7 @@ const _NetworkPlus = (function () {
   }
 
   function canReadResponseBody(row) {
-    return !row._pendingRequest && row._responseBodyIssue !== 'navigation' &&
+    return !row._pendingRequest && !row._unfinishedResponse && row._responseBodyIssue !== 'navigation' &&
       (typeof row._reqObj?.getContent === 'function' ||
         (row._originalHarHasBody && typeof row._readImportedHarEntry === 'function') ||
         (typeof row._mirrorFetchBody === 'function' && row._mirrorBodyConnected?.() !== false));
@@ -5501,8 +5501,8 @@ const _NetworkPlus = (function () {
       if (start === null || start < first || start >= end) continue;
       const bin = bins[Math.min(bins.length - 1, Math.floor((start - first) / width))];
       bin.count += 1;
-      const statusClass = classifyStatusClass(row.status);
-      if (!row._pendingRequest && (statusClass === '4xx' || statusClass === '5xx')) bin.errors += 1;
+      const statusClass = classifyRequestFacet(row);
+      if (statusClass === '4xx' || statusClass === '5xx') bin.errors += 1;
     }
     const peak = bins.reduce((best, bin) => bin.errors > (best?.errors || 0) ? bin : best, null);
     return { bins, untimed, peak, range, fullRange };
@@ -5525,7 +5525,7 @@ const _NetworkPlus = (function () {
       startsAt: (clippedStart - range.start) / span,
       width: Math.max(0, clippedEnd - clippedStart) / span,
       duration,
-      statusClass: row._pendingRequest ? 'pending' : classifyStatusClass(row.status),
+      statusClass: classifyRequestFacet(row),
     };
   }
 
@@ -10606,8 +10606,9 @@ const _NetworkPlus = (function () {
     state.filteredRows = state.requestScopeRows ? scopeRows.filter(matchesRequestFacets) : scopeRows;
   }
 
+  // A response that is still arriving already has its status code.
   function classifyRequestFacet(row) {
-    return row._pendingRequest === true ? 'pending' : classifyStatusClass(row.status);
+    return row._pendingRequest === true && !row._receivingResponse ? 'pending' : classifyStatusClass(row.status);
   }
 
   function hasRequestFacets() {
@@ -10969,6 +10970,7 @@ const _NetworkPlus = (function () {
       } } : {}),
       ...(row._pendingRequest ? { pending: true } : {}),
       ...(row._pendingRequest && row._receivingResponse ? { receiving: true } : {}),
+      ...(row._unfinishedResponse ? { unfinished: true } : {}),
       ...(row._overviewUnknownStart ? { overviewUnknownStart: true } : {}),
       ...(row._overviewUnknownDuration ? { overviewUnknownDuration: true } : {}),
       ...(row._wsArchive ? { wsArchive: true } : {}),
@@ -14677,7 +14679,7 @@ const _NetworkPlus = (function () {
     const methodClass = methodClassToken(row.method);
     if (methodClass) tr.classList.add(methodClass);
     // Status code row class
-    const statusClass = row._pendingRequest ? 'pending' : classifyStatusClass(row.status);
+    const statusClass = classifyRequestFacet(row);
     if (statusClass !== 'other') tr.classList.add('status-' + statusClass);
 
     const visibleCols = getEffectiveVisibleColumns();
@@ -24952,7 +24954,7 @@ const _NetworkPlus = (function () {
           if (state.activeRows.has(row) && (!observed.has(key) || observed.get(key) === null)) {
             pendingByKey.delete(key);
             if (row._receivingResponse) {
-              settleReceivingRow(key, row);
+              settleReceivingRow(key, row, observed.get(key) === null);
               continue;
             }
             removePendingRow(row);
@@ -25008,14 +25010,16 @@ const _NetworkPlus = (function () {
       };
       // A response that had arrived stays like a finished row when DevTools
       // drops its entry or the page navigates. A late finish completes it.
-      const settleReceivingRow = (key, row) => {
+      const settleReceivingRow = (key, row, ambiguous = false) => {
         Object.assign(row, {
           _pendingRequest: false,
           _receivingResponse: false,
+          _unfinishedResponse: true,
           responseContentState: 'unavailable',
           responseContentReason: UI_TEXT.statusUnfinishedResponse.en,
         });
-        seededByKey.set(key, row);
+        // A key shared by several entries never attaches another response.
+        seededByKey.set(key, ambiguous ? null : row);
         completedRows.add(row);
         notifyMirrorRowCaptured(row, true);
       };
@@ -25122,7 +25126,7 @@ const _NetworkPlus = (function () {
         // Only newly encountered requests are suppressed while paused.
         if (provisional && isCurrentPending(provisional)) {
           const replacement = buildRowFromRequest(request, provisional.id);
-          Object.assign(provisional, replacement, { _pendingRequest: false, _receivingResponse: false });
+          Object.assign(provisional, replacement, { _pendingRequest: false, _receivingResponse: false, _unfinishedResponse: false });
           if (state.activeRows.has(provisional) || pendingLiveRows.includes(provisional)) {
             completedRows.add(provisional);
             repaintCompletedRows();
@@ -25304,6 +25308,11 @@ const _NetworkPlus = (function () {
           row.responseContentReason = row._receivingResponse
             ? UI_TEXT.statusReceivingResponse.en : UI_TEXT.statusPendingResponse.en;
         }
+        row._unfinishedResponse = !row._pendingRequest && wireRow.unfinished === true;
+        if (row._unfinishedResponse) {
+          row.responseContentState = 'unavailable';
+          row.responseContentReason = UI_TEXT.statusUnfinishedResponse.en;
+        }
         row._mirrorBodyConnected = () => activeMirrorPort !== null;
         row._mirrorFetchBody = () =>
           new Promise((resolve, reject) => {
@@ -25370,7 +25379,9 @@ const _NetworkPlus = (function () {
       const mirrorChangedRows = new Set();
       let mirrorUpdateFrame = false;
       const updateExistingMirrorRow = (row, wireRow, session) => {
-        if (row._pendingRequest && wireRow.pending !== true) {
+        // A finished or settled push replaces a pending row, and a finished
+        // push replaces a settled one.
+        if (wireRow.pending !== true && (row._pendingRequest || (row._unfinishedResponse && wireRow.unfinished !== true))) {
           Object.assign(row, buildViewerRowFromWire(wireRow, session));
           return true;
         }

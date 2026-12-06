@@ -1236,6 +1236,16 @@ browserTest(
       await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify({ ...wireRow(1), time: 1500 })} }); true`);
       expect(await waitForImportResult(page.cdp, "!document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=status]').title.includes('still arriving')")).toBe(true);
       expect(await state(1)).toEqual(['200', false, '1.50 s']);
+      // A row DevTools never finished explains its body and asks for none.
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify({ ...wireRow(3), unfinished: true })} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"]') !== null")).toBe(true);
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify(receiving(3, 50))} }); true`);
+      await evaluate(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"]').click(); true");
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#res-body').textContent.includes('DevTools never finished this response')")).toBe(true);
+      expect(await state(3)).toEqual(['200', false, '120 ms']);
+      expect(await evaluate(page.cdp, "window.__sentToHost.filter((m) => m.type === 'body-request' && m.rowId === 3).length")).toBe(0);
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify({ ...wireRow(3), time: 300 })} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"] [data-col-id=duration]')?.textContent === '300 ms'")).toBe(true);
     } finally {
       await page.close();
     }
@@ -1328,7 +1338,7 @@ browserTest(
     });
     const drive = (message) => evaluate(page.cdp, `window.__hostPortListener(${JSON.stringify(message)}); true`);
     const pushed = () => evaluate(page.cdp, `window.__fromHost.filter((m) => m.type === 'row')
-      .map((m) => [m.row.id, m.row.pending === true, m.row.receiving === true, m.row.time])`);
+      .map((m) => [m.row.id, m.row.pending === true, m.row.receiving === true, m.row.unfinished === true, m.row.time])`);
     try {
       expect(await waitForImportResult(page.cdp, "document.querySelector('#wsCaptureBtn:not([hidden])[aria-pressed=false]') !== null")).toBe(true);
       await drive({ type: 'hello', protocolVersion: 2, pendingRows: true });
@@ -1348,7 +1358,7 @@ browserTest(
       expect(await waitForImportResult(page.cdp, "window.__fromHost.some((m) => m.type === 'row' && m.row.time === 400)")).toBe(true);
       await evaluate(page.cdp, 'window.__harEntries = []; true');
       expect(await waitForImportResult(page.cdp, "window.__fromHost.filter((m) => m.type === 'row').at(-1).row.pending !== true")).toBe(true);
-      expect(await pushed()).toEqual([[1, true, true, 5], [1, true, true, 400], [1, false, false, 400]]);
+      expect(await pushed()).toEqual([[1, true, true, false, 5], [1, true, true, false, 400], [1, false, false, true, 400]]);
     } finally {
       await page.close();
     }
