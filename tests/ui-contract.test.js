@@ -4111,6 +4111,40 @@ describe('method badge contracts', () => {
   });
 });
 
+describe('responses served without the network', () => {
+  const dictionaryStart = js.indexOf('const UI_TEXT = {');
+  const dictionary = js.slice(dictionaryStart, js.indexOf('\n  };', dictionaryStart));
+  const entry = (key) => {
+    const match = dictionary.match(new RegExp('^ {4}' + key + ": \\{\\n {6}en: '([^']*)',\\n {6}ja: '([^']*)',\\n {4}\\},", 'm'));
+    expect(match).not.toBeNull();
+    return { en: match[1], ja: match[2] };
+  };
+
+  test('the Size cell shows a short translated tag with a translated tooltip', () => {
+    expect(js).toContain("} else if (c.id === 'size' && normalizeServedFrom(row.servedFrom)) {");
+    expect(js).toContain("tag.className = 'served-from-tag';");
+    expect(js).toContain("tag.setAttribute('data-i18n', keys.tag);");
+    expect(js).toContain("td.setAttribute('data-i18n-title', keys.title);");
+    // The tag must fit the 72px Size column; the label and tooltip spell it out.
+    for (const source of ['Memory', 'Disk', 'ServiceWorker']) {
+      for (const text of Object.values(entry('sizeServedFrom' + source + 'Tag'))) expect(text.length).toBeLessThanOrEqual(6);
+      expect(entry('sizeServedFrom' + source).en).toMatch(/cache|service worker/);
+      expect(entry('sizeServedFrom' + source + 'Title').ja).toMatch(/。$/);
+    }
+    expect(css).toContain('.served-from-tag{display:inline-block;max-width:100%;box-sizing:border-box;overflow:hidden;');
+    expect(css).not.toMatch(/\.served-from-tag\{[^}]*background/);
+  });
+
+  test('the details summary names the source and the status bar counts only transferred bytes', () => {
+    expect(js).toContain("addItem(uiText(keys.label), 'details-summary-served-from', uiText(keys.title));");
+    expect(js).toContain('state.visibleBytes += rowsToShow.reduce((total, row) => total + getTransferredBytes(row), 0);');
+    expect(js).toContain('const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);');
+    expect(js).toContain('for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);');
+    expect(js).not.toContain('total + (row.size || 0)');
+    expect(js).toContain("{ name: 'Size',     valueA: formatRowSizeText(rowA), valueB: formatRowSizeText(rowB),");
+  });
+});
+
 describe('stream capture contracts (WebSocket + SSE)', () => {
   test('WS conversations round-trip through HAR with honest losses and sanitized omission', () => {
     expect(js).toContain('function recordWsFrame(row, frame) {');

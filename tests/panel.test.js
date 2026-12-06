@@ -5578,6 +5578,79 @@ describe('status class statistics', () => {
     });
   });
 
+  describe('responses served without the network', () => {
+    // Chrome 158 HAR: a disk-cache hit has _fromCache 'disk' and bodySize 0, a
+    // reload's memory-cache hit _fromCache 'memory', and a service worker's
+    // answer response._fetchedViaServiceWorker true with bodySize -1.
+    const servedEntry = (extra = {}, response = {}) => ({
+      startedDateTime: '2026-01-01T00:00:00.000Z',
+      time: 1,
+      ...extra,
+      request: { method: 'GET', url: 'https://example.test/cached?q=1', headers: [] },
+      response: { status: 200, statusText: 'OK', headers: [], bodySize: 0, content: { mimeType: 'application/json', size: 15 }, ...response },
+    });
+
+    test('reads where Chrome says the response came from, in the DevTools order', () => {
+      expect(np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1)).toMatchObject({ servedFrom: 'disk', size: 15 });
+      expect(np.buildRowFromRequest(servedEntry({ _fromCache: 'memory' }), 2).servedFrom).toBe('memory');
+      expect(np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 3).servedFrom)
+        .toBe('service-worker');
+      expect(np.getRequestServedFrom(servedEntry({ _fromCache: 'memory' }, { _fetchedViaServiceWorker: true }))).toBe('memory');
+      expect(np.getRequestServedFrom(servedEntry({ _fromCache: 'disk' }, { _fetchedViaServiceWorker: true }))).toBe('service-worker');
+      expect(np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 4)).toMatchObject({ servedFrom: '', size: 25 });
+      for (const extra of [{ _fromCache: 'Disk' }, { _fromCache: true }, { _fromCache: 'prefetch' }]) {
+        expect(np.getRequestServedFrom(servedEntry(extra))).toBe('');
+      }
+      expect(np.getRequestServedFrom(servedEntry({}, { _fetchedViaServiceWorker: 'true' }))).toBe('');
+      expect(np.getRequestServedFrom(null)).toBe('');
+    });
+
+    test('names the source in copies and leaves it out of the transferred bytes', () => {
+      const disk = np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1);
+      const worker = np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 2);
+      const network = np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 3);
+      expect(np.formatRowSizeText(disk)).toBe('15 B (disk cache)');
+      expect(np.formatRowSizeText({ ...disk, servedFrom: 'memory' })).toBe('15 B (memory cache)');
+      expect(np.formatRowSizeText(worker)).toBe('15 B (service worker)');
+      expect(np.formatRowSizeText(network)).toBe('25 B');
+      expect(np.formatRowSizeText({ ...network, servedFrom: 'elsewhere' })).toBe('25 B');
+      expect(np.buildClipboardPayload('summary', disk).text).toContain('Size: 15 B (disk cache)');
+      expect(np.buildClipboardPayload('summary', network).text).toContain('Size: 25 B');
+      expect(np.buildClipboardPayload('markdown', worker).text).toContain('| Size | 15 B (service worker) |');
+      expect(np.formatRowsMarkdownTable([disk, network])).toContain('| 15 B (disk cache) |');
+      expect([disk, worker, network].map(np.getTransferredBytes)).toEqual([0, 0, 25]);
+      expect(np.planDetailsSummary(disk)).toMatchObject({ size: '15 B', servedFrom: 'disk' });
+      expect(np.planDetailsSummary(network).servedFrom).toBe('');
+    });
+
+    test('carries the source through export, import, sanitizing and the pop-out', () => {
+      const rows = [
+        np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1),
+        np.buildRowFromRequest(servedEntry({ _fromCache: 'memory' }), 2),
+        np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 3),
+        np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 4),
+      ];
+      const har = np.buildHarLogFromRows(rows);
+      const pick = (entry) => [entry._fromCache, entry.response._fetchedViaServiceWorker];
+      expect(har.log.entries.map(pick)).toEqual([['disk', undefined], ['memory', undefined], [undefined, true], [undefined, undefined]]);
+      expect(har.log.entries[3]).not.toHaveProperty('_fromCache');
+      expect(har.log.entries[3].response).not.toHaveProperty('_fetchedViaServiceWorker');
+      const imported = har.log.entries.map((entry, index) => np.buildRowFromRequest(np.normalizeHarEntry(entry), 10 + index));
+      expect(imported.map((row) => row.servedFrom)).toEqual(['disk', 'memory', 'service-worker', '']);
+      expect(np.sanitizeHar(har).log.entries.map(pick)).toEqual(har.log.entries.map(pick));
+      // Sanitized output keeps only Chrome's own values.
+      const odd = np.sanitizeHar({ log: { entries: [{ ...har.log.entries[0], _fromCache: 'token=abc',
+        response: { ...har.log.entries[0].response, _fetchedViaServiceWorker: 'yes' } }] } });
+      expect(odd.log.entries[0]).not.toHaveProperty('_fromCache');
+      expect(odd.log.entries[0].response).not.toHaveProperty('_fetchedViaServiceWorker');
+      expect(np.normalizeHarEntry({ ...har.log.entries[0], _fromCache: 'token=abc' })).not.toHaveProperty('_fromCache');
+      const mirrored = rows.map((row) => np.buildRowFromRequest(np.buildMirrorEntryFromWire(np.serializeRowForMirror(row)), row.id));
+      expect(mirrored.map((row) => row.servedFrom)).toEqual(['disk', 'memory', 'service-worker', '']);
+      expect(np.serializeRowForMirror(rows[3])).not.toHaveProperty('_fromCache');
+      expect(np.serializeRowForMirror(rows[3]).response).not.toHaveProperty('_fetchedViaServiceWorker');
+    });
+  });
+
   test.each([
     [599, ['status-5xx']],
     [600, []],
@@ -11290,6 +11363,7 @@ describe('planDetailsSummary', () => {
       status: { code: 503, text: '503 Service Unavailable', statusClass: '5xx' },
       contentType: 'application/json',
       size: '1.5 KB',
+      servedFrom: '',
       duration: '2.45 s',
       protocol: 'HTTP/2',
       operation: '',
@@ -11345,6 +11419,7 @@ describe('planDetailsSummary', () => {
       status: null,
       contentType: '',
       size: '',
+      servedFrom: '',
       duration: '',
       protocol: '',
       operation: 'GetViewer',
