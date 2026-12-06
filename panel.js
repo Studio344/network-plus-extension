@@ -9619,6 +9619,10 @@ const _NetworkPlus = (function () {
       en: 'The response is still arriving. DevTools never finishes a response whose body the page does not read.',
       ja: 'レスポンスを受信中です。ページが本文を読まないレスポンスは、DevTools 上で完了しません。',
     },
+    statusUnfinishedResponse: {
+      en: 'DevTools never finished this response, so its body is not available.',
+      ja: 'DevTools がこのレスポンスを完了しなかったため、本文はありません。',
+    },
     statusCapturing: {
       en: 'Capturing...',
       ja: 'キャプチャ中...',
@@ -9949,6 +9953,7 @@ const _NetworkPlus = (function () {
     [BODY_UNAVAILABLE_REASON, 'reasonBodyUnavailable'],
     [UI_TEXT.statusPendingResponse.en, 'statusPendingResponse'],
     [UI_TEXT.statusReceivingResponse.en, 'statusReceivingResponse'],
+    [UI_TEXT.statusUnfinishedResponse.en, 'statusUnfinishedResponse'],
     [UI_TEXT.importReasonSessionDisconnected.en, 'importReasonSessionDisconnected'],
     [UI_TEXT.importReasonSessionDisconnectedBeforeResponse.en, 'importReasonSessionDisconnectedBeforeResponse'],
   ]);
@@ -10963,6 +10968,7 @@ const _NetworkPlus = (function () {
         ...(row.responseContentState === 'omitted' ? { omitted: true } : {}),
       } } : {}),
       ...(row._pendingRequest ? { pending: true } : {}),
+      ...(row._pendingRequest && row._receivingResponse ? { receiving: true } : {}),
       ...(row._overviewUnknownStart ? { overviewUnknownStart: true } : {}),
       ...(row._overviewUnknownDuration ? { overviewUnknownDuration: true } : {}),
       ...(row._wsArchive ? { wsArchive: true } : {}),
@@ -24945,6 +24951,10 @@ const _NetworkPlus = (function () {
           }
           if (state.activeRows.has(row) && (!observed.has(key) || observed.get(key) === null)) {
             pendingByKey.delete(key);
+            if (row._receivingResponse) {
+              settleReceivingRow(key, row);
+              continue;
+            }
             removePendingRow(row);
             removed = true;
           }
@@ -24964,16 +24974,20 @@ const _NetworkPlus = (function () {
         }
         const refreshed = [];
         for (const [key, entry] of receiving) {
-          if (observed.get(key) === null) continue;
+          if (observed.get(key) === null) {
+            accountedKeys.add(key);
+            continue;
+          }
           const row = pendingByKey.get(key);
           if (row) {
             if (!isCurrentPending(row)) continue;
             const headersArrived = !row._receivingResponse;
             if (!refreshReceivingRow(row, entry)) continue;
-            if (headersArrived) {
-              completedRows.add(row);
-              notifyMirrorRowCaptured(row, true);
-            } else if (state.activeRows.has(row)) refreshed.push(row);
+            const shown = state.activeRows.has(row);
+            if (headersArrived) completedRows.add(row);
+            else if (shown) refreshed.push(row);
+            // Rows held for Undo after Clear stay out of the pop-out.
+            if (shown || pendingLiveRows.includes(row)) notifyMirrorRowCaptured(row, headersArrived);
             continue;
           }
           if (accountedKeys.has(key) || seededByKey.has(key)) continue;
@@ -24991,6 +25005,19 @@ const _NetworkPlus = (function () {
         if (completedRows.size > 0) repaintCompletedRows();
         // A growing duration or size repaints only its own row.
         else if (refreshed.length > 0) replaceRenderedRowStates(refreshed);
+      };
+      // A response that had arrived stays like a finished row when DevTools
+      // drops its entry or the page navigates. A late finish completes it.
+      const settleReceivingRow = (key, row) => {
+        Object.assign(row, {
+          _pendingRequest: false,
+          _receivingResponse: false,
+          responseContentState: 'unavailable',
+          responseContentReason: UI_TEXT.statusUnfinishedResponse.en,
+        });
+        seededByKey.set(key, row);
+        completedRows.add(row);
+        notifyMirrorRowCaptured(row, true);
       };
       const refreshReceivingRow = (row, entry) => {
         const before = row._receivingResponse ? [row.status, row.size, row.duration].join() : null;
@@ -25139,11 +25166,7 @@ const _NetworkPlus = (function () {
             if (!state.activeRows.has(row) && !pendingLiveRows.includes(row)) continue;
             pendingByKey.delete(key);
             if (row._receivingResponse) {
-              // A response that had arrived stays, like finished rows; a late
-              // finish for it still completes it in place.
-              Object.assign(row, { _pendingRequest: false, _receivingResponse: false, responseContentState: 'not-loaded', responseContentReason: '' });
-              seededByKey.set(key, row);
-              completedRows.add(row);
+              settleReceivingRow(key, row);
               continue;
             }
             removePendingRow(row);
@@ -25274,10 +25297,12 @@ const _NetworkPlus = (function () {
           }
         }
         row._pendingRequest = wireRow.pending === true;
+        row._receivingResponse = row._pendingRequest && wireRow.receiving === true;
         if (Number.isSafeInteger(wireRow.streamRevision)) row._mirrorStreamRevision = wireRow.streamRevision;
         if (row._pendingRequest) {
           row.responseContentState = 'unavailable';
-          row.responseContentReason = UI_TEXT.statusPendingResponse.en;
+          row.responseContentReason = row._receivingResponse
+            ? UI_TEXT.statusReceivingResponse.en : UI_TEXT.statusPendingResponse.en;
         }
         row._mirrorBodyConnected = () => activeMirrorPort !== null;
         row._mirrorFetchBody = () =>
@@ -25348,6 +25373,14 @@ const _NetworkPlus = (function () {
         if (row._pendingRequest && wireRow.pending !== true) {
           Object.assign(row, buildViewerRowFromWire(wireRow, session));
           return true;
+        }
+        // A response that is still arriving refreshes its status, size and
+        // duration. A delayed push never turns it back into a Pending row.
+        if (row._pendingRequest && wireRow.receiving === true) {
+          const next = buildViewerRowFromWire(wireRow, session);
+          const changed = !row._receivingResponse || ['status', 'size', 'duration'].some((key) => row[key] !== next[key]);
+          if (changed) Object.assign(row, next);
+          return changed;
         }
         if (row._mirrorStreamRevision == null || !Number.isSafeInteger(wireRow.streamRevision) ||
             wireRow.streamRevision <= row._mirrorStreamRevision) return false;

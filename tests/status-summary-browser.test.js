@@ -8245,6 +8245,100 @@ browserTest(
 );
 
 browserTest(
+  'receiving rows survive Clear and Undo, settle when DevTools drops them, and skip ambiguous keys',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+        window.__entry = (path, time, startedDateTime) => ({
+          startedDateTime, time,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status: 200, statusText: 'OK', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {},
+        });
+      `,
+    });
+    const helpers = `${WAIT_FOR_IN_PAGE}
+      const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const find = (path) => rows().filter((row) => row.querySelector('[data-col-id="path"]').title === path);
+      const state = (path) => find(path).map((row) => {
+        const cell = (id) => row.querySelector('[data-col-id="' + id + '"]');
+        return [row.dataset.rowId, cell('status').textContent, cell('status').title.includes('still arriving'), cell('duration').textContent];
+      });
+      const poll = async (count = 2) => {
+        const target = window.__harPolls + count;
+        await waitFor(() => window.__harPolls >= target, 6000);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      };`;
+    try {
+      const undo = await evaluate(page.cdp, `(async () => {${helpers}
+        await poll(1);
+        const started = new Date(Date.now() + 5).toISOString();
+        const held = (time) => window.__entry('/held', time, started);
+        window.__harEntries = [held(10)];
+        await waitFor(() => find('/held').length === 1, 4000);
+        const before = state('/held');
+        document.getElementById('clearBtn').click();
+        window.__harEntries = [held(40)];
+        await poll();
+        const whileCleared = state('/held');
+        document.getElementById('undoClearBtn').click();
+        await poll(1);
+        const restored = state('/held');
+        window.__networkPlusLiveListener(held(70));
+        await waitFor(() => state('/held').length === 1 && !state('/held')[0][2], 4000);
+        await poll(1);
+        return { before, whileCleared, restored, finished: state('/held') };
+      })()`, true);
+      const dropped = await evaluate(page.cdp, `(async () => {${helpers}
+        const started = new Date(Date.now() + 5).toISOString();
+        const entry = window.__entry('/dropped', 20, started);
+        window.__harEntries = [entry];
+        await waitFor(() => find('/dropped').length === 1, 4000);
+        const before = state('/dropped');
+        // DevTools' own Clear drops the entry from the HAR.
+        window.__harEntries = [];
+        await waitFor(() => state('/dropped').length === 1 && !state('/dropped')[0][2], 4000);
+        const settled = state('/dropped');
+        find('/dropped')[0].click();
+        document.getElementById('res-tab-body').click();
+        await waitFor(() => document.getElementById('res-body').textContent.includes('DevTools never finished this response'), 4000);
+        window.__networkPlusLiveListener({ ...entry, time: 60 });
+        await waitFor(() => state('/dropped')[0][3] === '60 ms', 4000);
+        await poll();
+        return { before, settled, finished: state('/dropped') };
+      })()`, true);
+      const ambiguous = await evaluate(page.cdp, `(async () => {${helpers}
+        const started = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [window.__entry('/twin', 5, started), window.__entry('/twin', 6, started)];
+        await poll();
+        const both = find('/twin').length;
+        window.__harEntries = [window.__entry('/twin', 7, started)];
+        await poll();
+        return { both, survivor: find('/twin').length };
+      })()`, true);
+      expect(undo.before).toEqual([['1', '200', true, '10 ms']]);
+      expect(undo.whileCleared).toEqual([]);
+      expect(undo.restored).toEqual([['1', '200', true, '40 ms']]);
+      expect(undo.finished).toEqual([['1', '200', false, '70 ms']]);
+      expect(dropped.before).toEqual([['2', '200', true, '20 ms']]);
+      expect(dropped.settled).toEqual([['2', '200', false, '20 ms']]);
+      expect(dropped.finished).toEqual([['2', '200', false, '60 ms']]);
+      expect(ambiguous).toEqual({ both: 0, survivor: 0 });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'the stored language applies quietly on load and a change in Settings is announced',
   async () => {
     const page = await launchPanelPage({

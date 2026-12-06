@@ -1234,6 +1234,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'receiving rows survive Clear and Undo, settle when DevTools drops them, and skip ambiguous keys',
+    },
+    {
+      skipped: true,
       title: 'the stored language applies quietly on load and a change in Settings is announced',
     },
     {
