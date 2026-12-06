@@ -4,6 +4,8 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- 🐛 **Requests before opening** — Show the requests DevTools recorded before the Network+ tab was first opened.
+- 🐛 **Startup status** — Stop announcing the stored language each time the panel opens.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.

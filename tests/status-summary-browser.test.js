@@ -7959,6 +7959,174 @@ browserTest(
 );
 
 browserTest(
+  'requests DevTools finished before the panel opened are seeded once and finish in place',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        const startedAt = Date.now() - 5000;
+        const at = (offset) => new Date(startedAt + offset).toISOString();
+        const entry = (offset, url, status, extra) => ({
+          startedDateTime: at(offset), time: status ? 40 : 0,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: status ? 'OK' : '', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {}, ...extra,
+        });
+        window.__streaming = entry(300, 'https://example.test/download', 200);
+        window.__harEntries = [
+          entry(0, 'https://example.test/', 200),
+          entry(100, 'https://example.test/app.js', 200),
+          entry(200, 'https://example.test/waiting', 0),
+          window.__streaming,
+          entry(400, 'wss://example.test/socket', 101),
+          { ...entry(500, 'https://example.test/events', 200),
+            response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/event-stream' } } },
+          entry(600, 'https://example.test/twice', 200),
+          entry(600, 'https://example.test/twice', 200),
+          { ...entry(700, 'https://example.test/refused', 0), time: 1, response: { status: 0, headers: [], content: {}, _error: 'net::ERR_CONNECTION_REFUSED' } },
+        ];
+        window.__harPolls = 0;
+        // DevTools answers getHAR asynchronously, after init has finished.
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const values = () => rows().map((row) => [
+          row.dataset.rowId,
+          row.querySelector('[data-col-id="path"]').title,
+          row.querySelector('[data-col-id="status"]').textContent,
+        ]);
+        const duration = (id) => document.querySelector('#tbody tr[data-row-id="' + id + '"] [data-col-id="duration"]').textContent;
+        await waitFor(() => rows().length >= 7, 3000);
+        const seededDuration = duration('3');
+        const seeded = values().filter(([, path]) => path !== '/waiting');
+        const waiting = values().filter(([, path]) => path === '/waiting');
+        const status = document.querySelector('#statusText').textContent;
+        const polls = window.__harPolls;
+        await waitFor(() => window.__harPolls >= polls + 2, 3000);
+        const afterPolls = values();
+        window.__networkPlusLiveListener({ ...window.__streaming, time: 900,
+          response: { ...window.__streaming.response, content: { size: 9, mimeType: 'text/plain' } } });
+        window.__networkPlusLiveListener({ ...window.__harEntries[6], time: 80 });
+        window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 12,
+          request: { method: 'GET', url: 'https://example.test/later', headers: [] },
+          response: { status: 204, headers: [], content: { size: 0 } }, timings: {},
+        });
+        await waitFor(() => rows().length === afterPolls.length + 1 && duration('3') !== seededDuration, 3000);
+        return { seeded, waiting, status, afterPolls, finished: values(), durations: [seededDuration, duration('3')] };
+      })()`, true);
+      expect(result.seeded).toEqual([
+        ['1', '/', '200'],
+        ['2', '/app.js', '200'],
+        ['3', '/download', '200'],
+        ['4', '/twice', '200'],
+        ['5', '/twice', '200'],
+        ['6', '/refused', '0'],
+      ]);
+      expect(result.waiting).toEqual([['7', '/waiting', 'Pending']]);
+      expect(result.status).toContain('6 requests');
+      expect(result.afterPolls.filter(([, path]) => path !== '/waiting')).toEqual(result.seeded);
+      expect(result.finished.filter(([, path]) => path !== '/waiting')).toEqual([
+        ...result.seeded,
+        [expect.any(String), '/later', '204'],
+      ]);
+      expect(result.durations).toEqual(['40 ms', '900 ms']);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'Pause or Clear before the first sample answers keeps earlier requests out',
+  async () => {
+    const outcomes = {};
+    for (const action of ['pauseBtn', 'clearBtn']) {
+      const page = await launchPanelPage({
+        executable: browserExecutable,
+        initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+          window.__harEntries = ['/', '/app.js'].map((path, index) => ({
+            startedDateTime: new Date(Date.now() - 5000 + index * 100).toISOString(), time: 40,
+            request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+            response: { status: 200, headers: [], content: { size: 2, mimeType: 'text/plain' } },
+            timings: {},
+          }));
+          // Hold every answer until the test releases it.
+          window.__harCallbacks = [];
+          chrome.devtools.network.getHAR = (callback) => { window.__harCallbacks.push(callback); };
+          window.__releaseHar = () => {
+            const callbacks = window.__harCallbacks.splice(0);
+            for (const callback of callbacks) callback({ entries: window.__harEntries });
+            return callbacks.length;
+          };
+        `,
+      });
+      try {
+        outcomes[action] = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+          const rows = () => document.querySelectorAll('#tbody tr[data-row-id]').length;
+          await waitFor(() => window.__harCallbacks.length === 1, 3000);
+          document.getElementById(${JSON.stringify(action)}).click();
+          const released = window.__releaseHar();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const afterFirst = rows();
+          if (${JSON.stringify(action)} === 'pauseBtn') document.getElementById('pauseBtn').click();
+          await waitFor(() => window.__harCallbacks.length > 0, 3000);
+          const later = window.__releaseHar();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          return { released, afterFirst, later, afterLater: rows() };
+        })()`, true);
+      } finally {
+        await page.close();
+      }
+    }
+    expect(outcomes).toEqual({
+      pauseBtn: { released: 1, afterFirst: 0, later: 1, afterLater: 0 },
+      clearBtn: { released: 1, afterFirst: 0, later: 1, afterLater: 0 },
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the stored language applies quietly on load and a change in Settings is announced',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        // chrome.storage answers after init, as it does in DevTools.
+        chrome.storage.local.get = (_keys, callback) => {
+          setTimeout(() => callback({ 'networkPlus.lang': 'ja' }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const onLoad = document.querySelector('#statusText').textContent;
+        const select = document.getElementById('langSelect');
+        select.value = 'en';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'en', 3000);
+        return { onLoad, onChange: document.querySelector('#statusText').textContent };
+      })()`, true);
+      expect(result.onLoad).not.toContain('言語を');
+      expect(result.onChange).toBe('Language set to en.');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'the details header names the request in parts and the summary strip survives tab changes',
   async () => {
     const page = await launchPanelPage({

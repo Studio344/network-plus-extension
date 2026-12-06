@@ -1218,6 +1218,18 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'requests DevTools finished before the panel opened are seeded once and finish in place',
+    },
+    {
+      skipped: true,
+      title: 'Pause or Clear before the first sample answers keeps earlier requests out',
+    },
+    {
+      skipped: true,
+      title: 'the stored language applies quietly on load and a change in Settings is announced',
+    },
+    {
+      skipped: true,
       title: 'the details header names the request in parts and the summary strip survives tab changes',
     },
     {
