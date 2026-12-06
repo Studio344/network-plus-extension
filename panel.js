@@ -20614,7 +20614,7 @@ const _NetworkPlus = (function () {
     const mirrorLimit = typeof row._mirrorFetchBody === 'function' &&
       (display.label === 'omitted' || /per-body cache limit/.test(display.reason));
     const canSearch = typeof row._reqObj?.getContent === 'function' || canSaveImported || row._responseSearchSource?.id;
-    const canSearchViaMirror = !row._pendingRequest && row._mirrorSearchResponse;
+    const canSearchViaMirror = !row._pendingRequest && !row._unfinishedResponse && row._mirrorSearchResponse;
     if (canSearch || mirrorLimit || canSearchViaMirror) {
       for (const pane of [$('#res-body'), $('#res-raw')]) {
         const message = canSaveImported ? 'largePayloadImported' : canSaveLive ? 'largePayloadLive' : 'largePayloadMirror';
@@ -24943,7 +24943,8 @@ const _NetworkPlus = (function () {
           }
         }
         for (const [key, row] of seededByKey) {
-          if (row && !isCurrentPending(row)) seededByKey.delete(key);
+          // A shared key is forgotten once it leaves the HAR.
+          if (row ? !isCurrentPending(row) : !present.has(key)) seededByKey.delete(key);
         }
         let removed = false;
         for (const [key, row] of pendingByKey) {
