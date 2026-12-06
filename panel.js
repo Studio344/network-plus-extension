@@ -4917,11 +4917,15 @@ const _NetworkPlus = (function () {
     return requestsByUrl;
   }
 
-  function namesNavigatedRequest(row, requestsByUrl) {
+  function canReadBackNavigatedBody(row) {
     if (!row || row._retentionDisposed || row._reqObj !== null || row.responseContentState !== 'unavailable') return false;
     if (row.responseContentReason !== NAVIGATION_BODY_UNAVAILABLE_REASON) return false;
     const size = row.responseContentSize;
-    if (!Number.isFinite(size) || size <= 0 || size > MAX_RESPONSE_BODY_BYTES) return false;
+    return Number.isFinite(size) && size > 0 && size <= MAX_RESPONSE_BODY_BYTES;
+  }
+
+  function namesNavigatedRequest(row, requestsByUrl) {
+    if (!canReadBackNavigatedBody(row)) return false;
     const entry = requestsByUrl.get(row.url);
     return !!entry && entry.request.method === row.method && entry.startedDateTime === row.startedDateTime;
   }
@@ -25551,6 +25555,7 @@ const _NetworkPlus = (function () {
         const readBackNavigatedBodies = async (rows, reportedGeneration) => {
           const inspectedWindow = chrome.devtools.inspectedWindow;
           if (typeof network.getHAR !== 'function' || typeof inspectedWindow?.getResources !== 'function') return;
+          if (!rows.some(canReadBackNavigatedBody)) return;
           const listed = await readFromDevtools((done) => inspectedWindow.getResources(done));
           const resourcesByUrl = new Map();
           for (const resource of Array.isArray(listed?.[0]) ? listed[0] : []) {

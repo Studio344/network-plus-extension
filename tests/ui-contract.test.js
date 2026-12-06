@@ -3834,6 +3834,10 @@ describe('navigation persistence contracts', () => {
     expect(afterAt).toBeGreaterThan(bodyAt);
     expect(restoreAt).toBeGreaterThan(afterAt);
     expect(navBlock).not.toContain('cutoff !== pendingCaptureCutoff');
+    // Rows that can never be read back cost no DevTools call, which matters
+    // for reads that fail one by one after the URL change.
+    expect(navBlock).toContain('if (!rows.some(canReadBackNavigatedBody)) return;');
+    expect(navBlock).toContain('readBackNavigatedBodies(rows, null);');
     // The status line counts bodies actually read back, and never replaces a
     // newer status.
     expect(navBlock).toContain('if (restored.length > 0 && statusGeneration === generation) {');
