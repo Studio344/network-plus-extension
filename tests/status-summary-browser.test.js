@@ -7549,12 +7549,25 @@ browserTest(
         window.spaStaleReads = 0;
         window.spaHar = [];
         window.spaResources = [];
+        window.spaResourceAnswers = [];
         chrome.devtools.network.onNavigated = {
           addListener(listener) { window.spaNavigationListeners.push(listener); },
         };
         chrome.devtools.network.getHAR = (callback) => setTimeout(() => callback({ entries: window.spaHar }), 0);
         chrome.devtools.inspectedWindow = {
-          getResources: (callback) => setTimeout(() => callback(window.spaResources), 0),
+          getResources: (callback) => window.spaResourceAnswers.push(() => callback(window.spaResources)),
+        };
+        window.spaEntry = (path, offset) => ({
+          startedDateTime: new Date(1704067200000 + offset).toISOString(),
+          time: 10,
+          request: { method: 'GET', url: 'https://example.test/spa/' + path, headers: [] },
+          response: { status: 200, headers: [], bodySize: 9, content: { size: 9, mimeType: 'text/plain' } },
+          timings: { wait: 10 },
+        });
+        // DevTools no longer knows these request ids after the URL change.
+        window.spaStale = (callback) => {
+          window.spaStaleReads += 1;
+          callback(null, '');
         };
       `,
     });
@@ -7567,44 +7580,69 @@ browserTest(
       }
       return false;
     };
-    const bodyOf = async (id) => {
-      await evaluate(cdp, `document.getElementById('request-row-${id}').click();
-        document.getElementById('res-tab-body').click();`);
-      await waitForState(`!/Loading|Retrieving/i.test(document.getElementById('res-body').textContent)`);
-      return evaluate(cdp, "document.getElementById('res-body').textContent");
-    };
+    const statusIs = (text) => waitForState(`document.getElementById('statusText').textContent === ${JSON.stringify(text)}`);
+    const showBody = (id) => evaluate(cdp, `document.getElementById('request-row-${id}').click();
+      document.getElementById('res-tab-body').click();`);
+    const bodyShows = (text) => waitForState(`document.getElementById('res-body').textContent.includes(${JSON.stringify(text)})`);
+    const answerResources = () => evaluate(cdp, 'window.spaResourceAnswers.splice(0).forEach((answer) => answer())');
     try {
       await waitForLiveNetworkListener(cdp);
       await evaluate(cdp, `(() => {
-        const entry = (path, offset) => ({
-          startedDateTime: new Date(1704067200000 + offset).toISOString(),
-          time: 10,
-          request: { method: 'GET', url: 'https://example.test/spa/' + path, headers: [] },
-          response: { status: 200, headers: [], bodySize: 9, content: { size: 9, mimeType: 'text/plain' } },
-          timings: { wait: 10 },
-        });
-        // DevTools no longer knows these request ids after the URL change.
-        const stale = (callback) => {
-          window.spaStaleReads += 1;
-          callback(null, '');
-        };
-        // A URL fetched twice cannot name which request DevTools' resource holds.
-        const requests = [entry('named', 0), entry('repeated', 1), entry('repeated', 2)];
-        window.spaHar = requests;
+        // A URL fetched twice cannot name which request DevTools' resource
+        // holds, and neither can one the page fetches again while its body
+        // is read back.
+        const requests = [spaEntry('named', 0), spaEntry('repeated', 1), spaEntry('repeated', 2), spaEntry('reused', 3)];
+        window.spaHar = requests.slice();
         window.spaResources = [
           { url: requests[0].request.url, type: 'fetch', getContent: (callback) => callback('read back', '') },
           { url: requests[1].request.url, type: 'fetch', getContent: (callback) => callback('ambiguous', '') },
+          {
+            url: requests[3].request.url,
+            type: 'fetch',
+            getContent(callback) {
+              const again = spaEntry('reused', 4);
+              window.spaHar.push(again);
+              window.__networkPlusLiveListener({ ...again, getContent: (read) => read('new reuse', '') });
+              callback('old reuse', '');
+            },
+          },
         ];
-        for (const request of requests) window.__networkPlusLiveListener({ ...request, getContent: stale });
+        for (const request of requests) window.__networkPlusLiveListener({ ...request, getContent: spaStale });
         window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/next'));
       })()`);
-      expect(await waitForState(
-        "document.getElementById('statusText').textContent === 'Page navigated; kept 3 requests; 2 response bodies were not retrieved in time.'",
-      )).toBe(true);
-      expect(await waitForState("document.querySelectorAll('#tbody tr[data-row-id]').length === 3")).toBe(true);
-      expect(await bodyOf(1)).toContain('read back');
-      expect(await bodyOf(2)).toContain('navigated away');
-      expect(await bodyOf(3)).toContain('navigated away');
+      expect(await statusIs('Page navigated; kept 4 requests; 4 response bodies were not retrieved in time.')).toBe(true);
+      expect(await waitForState("document.querySelectorAll('#tbody tr[data-row-id]').length === 4")).toBe(true);
+      await showBody(1);
+      expect(await bodyShows('navigated away')).toBe(true);
+      // The selected request shows its body once DevTools answers, without
+      // another click.
+      await answerResources();
+      expect(await bodyShows('read back')).toBe(true);
+      expect(await statusIs('Page navigated; kept 5 requests; 3 response bodies were not retrieved in time.')).toBe(true);
+      for (const id of [2, 3, 4]) {
+        await showBody(id);
+        expect(await bodyShows('navigated away')).toBe(true);
+      }
+      await showBody(5);
+      expect(await bodyShows('new reuse')).toBe(true);
+
+      // A status shown after the navigation stays; the body still comes back.
+      await evaluate(cdp, `(() => {
+        const later = spaEntry('later', 5);
+        window.spaHar.push(later);
+        window.spaResources.push({ url: later.request.url, type: 'fetch', getContent: (callback) => callback('later ok!', '') });
+        window.__networkPlusLiveListener({ ...later, getContent: spaStale });
+        window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/later'));
+      })()`);
+      expect(await statusIs('Page navigated; kept 6 requests; 1 response bodies were not retrieved in time.')).toBe(true);
+      expect(await waitForState("document.getElementById('request-row-6') !== null")).toBe(true);
+      await evaluate(cdp, "document.getElementById('pauseBtn').click()");
+      expect(await statusIs('Paused')).toBe(true);
+      await showBody(6);
+      expect(await bodyShows('navigated away')).toBe(true);
+      await answerResources();
+      expect(await bodyShows('later ok!')).toBe(true);
+      expect(await evaluate(cdp, "document.getElementById('statusText').textContent")).toBe('Paused');
       expect(await evaluate(cdp, 'window.spaStaleReads')).toBe(0);
     } finally {
       await page.close();

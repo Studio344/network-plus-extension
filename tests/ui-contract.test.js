@@ -3821,12 +3821,23 @@ describe('navigation persistence contracts', () => {
     expect(navBlock).toContain("'Page navigated; kept '");
     expect(navBlock).toContain("' response bodies were not retrieved in time.'");
     // DevTools forgets request ids on any URL change, pushState included;
-    // bodies it still holds are read back, and only until the next
-    // navigation or Clear moves the cutoff.
-    expect(navBlock).toContain('if (navigatedBodyRows.length > 0) readBackNavigatedBodies(navigatedBodyRows);');
-    expect(navBlock).toContain('const recovered = recoverNavigatedResponseBodies(rows, log?.entries, resources);');
-    expect(navBlock.split('cutoff !== pendingCaptureCutoff').length - 1).toBe(2);
-    expect(navBlock).toContain('reportNavigation(rows.length - recovered.length);');
+    // bodies it still holds are read back. The HAR is read again after each
+    // batch of bodies, so a same-URL request that started meanwhile drops
+    // the body; Clear does not end the read-back of rows Undo can restore.
+    expect(navBlock).toContain('if (navigatedBodyRows.length > 0) readBackNavigatedBodies(navigatedBodyRows, statusGeneration);');
+    const planAt = navBlock.indexOf('const planned = planNavigatedBodyReads(rows, before?.[0]?.entries)');
+    const bodyAt = navBlock.indexOf('readFromDevtools((done) => resourcesByUrl.get(row.url).getContent(done))');
+    const afterAt = navBlock.indexOf('const after = await readFromDevtools((done) => network.getHAR(done));');
+    const restoreAt = navBlock.indexOf('const restored = restoreNavigatedBodies(batch, bodies, after[0]?.entries);');
+    expect(planAt).toBeGreaterThan(-1);
+    expect(bodyAt).toBeGreaterThan(planAt);
+    expect(afterAt).toBeGreaterThan(bodyAt);
+    expect(restoreAt).toBeGreaterThan(afterAt);
+    expect(navBlock).not.toContain('cutoff !== pendingCaptureCutoff');
+    // The status line counts bodies actually read back, and never replaces a
+    // newer status.
+    expect(navBlock).toContain('if (restored.length > 0 && statusGeneration === generation) {');
+    expect(navBlock).toContain('reportNavigation(rows.length - restoredCount);');
     // The listener may mark bodies, but must never drop rows.
     for (const forbidden of [
       'removeRowsFromState(',
