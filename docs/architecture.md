@@ -54,6 +54,12 @@ DevTools loads the panel only when its tab is first shown, so requests that fini
 
 DevTools records the network error of a failed request, such as `net::ERR_CONNECTION_REFUSED`, in `response._error`. Such a row shows **Failed**, or **Canceled** for `net::ERR_ABORTED`. It is colored as an error, filtered under **Other**, and counted as an error in the overview and the hosts summary. Copies and the comparison name the failure, and request search matches the error. The CSV copy keeps only the numeric status. A CORS block keeps the status code the server sent. The cell title and the details show that code beside the error. DevTools returns no body for a failed request, so none is read, and the body says that the request failed. HAR export and import and the pop-out keep the error. Sanitized HAR keeps it only when it is a `net::ERR_*` code.
 
+## Navigation
+
+A navigation never clears the table. DevTools forgets every request it has handed to extensions whenever the inspected URL changes, including a `history.pushState`, `replaceState` or fragment change that keeps the page, and the requests of a new document that finished before DevTools reported the navigation. `getContent()` then returns nothing for them, so a body Network+ had not read yet is marked as navigated away and counted in the status bar.
+
+Network+ then reads the HAR and the page resources DevTools still holds. A marked body is read back from the resource of its URL only when the HAR lists one request for that URL, with the row's method and start time, and the body has the size DevTools recorded for the row. A URL requested more than once, a body of another size, or a request DevTools cleared with the previous document stays unavailable, and the status bar counts only those. The pop-out reads the same bodies through the host.
+
 ## Pop-out mirror
 
 - The 🪟 button opens `panel.html?view=window&src=<tabId>` as a normal browser tab. The DevTools panel (host) connects to it over a `chrome.runtime` port named `networkplus-mirror:<tabId>`; the tab (viewer) only listens.

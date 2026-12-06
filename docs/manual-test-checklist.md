@@ -108,6 +108,7 @@ Automated coverage lives in [tests/](../tests); see the test table in the [READM
 - [ ] Navigating the inspected page never clears the table; the status reports `Page navigated; kept N requests` with the pre-navigation rows intact.
 - [ ] A body opened (or prefetched) before the navigation stays readable afterwards.
 - [ ] A body that was not retrieved in time shows `The inspected page navigated away before this response body was retrieved.` in the Body tab immediately — no 10-second timeout — and the status counts those bodies. The same reason reaches a connected mirror tab.
+- [ ] On a page that calls `history.pushState` right after a burst of `fetch()` requests, and on a page that calls `history.replaceState` right after it loads, every body stays readable in the panel and the pop-out, and the status ends with `Page navigated; kept N requests.` A cross-document navigation still marks the previous page's unread bodies.
 - [ ] SPA route changes (history.pushState) mark nothing: bodies stay fetchable.
 
 ## Export scope, operation labels, and stream capture

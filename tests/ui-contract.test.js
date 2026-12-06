@@ -3820,6 +3820,13 @@ describe('navigation persistence contracts', () => {
     expect(navBlock).toContain('pendingLiveRows.concat(state.rows, heldSnapshotRows)');
     expect(navBlock).toContain("'Page navigated; kept '");
     expect(navBlock).toContain("' response bodies were not retrieved in time.'");
+    // DevTools forgets request ids on any URL change, pushState included;
+    // bodies it still holds are read back, and only until the next
+    // navigation or Clear moves the cutoff.
+    expect(navBlock).toContain('if (navigatedBodyRows.length > 0) readBackNavigatedBodies(navigatedBodyRows);');
+    expect(navBlock).toContain('const recovered = recoverNavigatedResponseBodies(rows, log?.entries, resources);');
+    expect(navBlock.split('cutoff !== pendingCaptureCutoff').length - 1).toBe(2);
+    expect(navBlock).toContain('reportNavigation(rows.length - recovered.length);');
     // The listener may mark bodies, but must never drop rows.
     for (const forbidden of [
       'removeRowsFromState(',

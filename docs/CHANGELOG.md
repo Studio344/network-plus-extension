@@ -9,6 +9,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Unfinished responses** — List responses DevTools has not finished, including fetches whose body the page never reads, and finish them in place.
 - 🐛 **Failed requests** — Show refused, CORS-blocked and canceled requests as Failed or Canceled with their network error, not as status 0 or 200.
 - ⚡ **Search while streaming** — Keep the panel responsive with a search keyword active as traffic and response bodies arrive.
+- 🐛 **Bodies after URL changes** — Keep response bodies readable when a page changes its URL with pushState or opens a new page before DevTools reports it.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.

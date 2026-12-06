@@ -8542,6 +8542,99 @@ describe('navigation body persistence', () => {
       'The inspected page navigated away before this response body was retrieved.',
     );
   });
+
+  const navigatedEntry = (url, overrides = {}) => ({
+    startedDateTime: '2026-12-06T01:02:03.004Z',
+    time: 10,
+    request: { method: 'GET', url, headers: [] },
+    response: { status: 200, statusText: 'OK', headers: [], bodySize: 5, content: { mimeType: 'text/plain', size: 5 } },
+    timings: {},
+    ...overrides,
+  });
+  const navigatedRow = (url, id, overrides) => {
+    const row = np.buildRowFromRequest({ ...navigatedEntry(url, overrides), getContent: () => {} }, id);
+    np.markUnfetchedRowsForNavigation([row]);
+    return row;
+  };
+  const pageResource = (url, content, encoding = '') => ({
+    url,
+    type: 'fetch',
+    getContent: (callback) => callback(content, encoding),
+  });
+
+  test('reads back a navigated body only when the capture names its request unambiguously', async () => {
+    const base = 'https://example.test/spa/';
+    const named = navigatedRow(base + 'named', 1);
+    const repeated = navigatedRow(base + 'repeated', 2);
+    const otherStart = navigatedRow(base + 'other-start', 3);
+    const otherMethod = navigatedRow(base + 'other-method', 4);
+    const noResource = navigatedRow(base + 'no-resource', 5);
+    const empty = navigatedRow(base + 'empty', 6, {
+      response: { status: 204, statusText: 'No Content', headers: [], bodySize: 0, content: { mimeType: 'text/plain', size: 0 } },
+    });
+    const twoResources = navigatedRow(base + 'two-resources', 7);
+    const loading = np.buildRowFromRequest({ ...navigatedEntry(base + 'loading'), getContent: () => {} }, 8);
+    loading.responseContentState = 'loading';
+    const rows = [named, repeated, otherStart, otherMethod, noResource, empty, twoResources, loading];
+    const entries = [
+      navigatedEntry(base + 'named'),
+      navigatedEntry(base + 'repeated'),
+      navigatedEntry(base + 'repeated', { startedDateTime: '2026-12-06T01:02:04.000Z' }),
+      navigatedEntry(base + 'other-start', { startedDateTime: '2026-12-06T01:02:05.000Z' }),
+      navigatedEntry(base + 'other-method', { request: { method: 'POST', url: base + 'other-method', headers: [] } }),
+      navigatedEntry(base + 'no-resource'),
+      navigatedEntry(base + 'empty'),
+      navigatedEntry(base + 'two-resources'),
+      navigatedEntry(base + 'loading'),
+    ];
+    const resources = [
+      'named', 'repeated', 'other-start', 'other-method', 'empty', 'two-resources', 'two-resources', 'loading',
+    ].map((path) => pageResource(base + path, 'hello'));
+
+    expect(np.recoverNavigatedResponseBodies(rows, entries, resources)).toEqual([named]);
+    expect(named.responseContentState).toBe('not-loaded');
+    expect(named.responseContentReason).toBe('');
+    for (const row of [repeated, otherStart, otherMethod, noResource, empty, twoResources]) {
+      expect(row.responseContentState).toBe('unavailable');
+      expect(row.responseContentReason).toBe(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+      expect(row._reqObj).toBeNull();
+    }
+    expect(loading.responseContentState).toBe('loading');
+    await expect(np.cacheResponseContent(named)).resolves.toBe(named);
+    expect(named.responseContent).toBe('hello');
+    // A row is read back once; later calls leave it alone.
+    expect(np.recoverNavigatedResponseBodies(rows, entries, resources)).toEqual([]);
+    expect(np.recoverNavigatedResponseBodies(undefined, undefined, undefined)).toEqual([]);
+  });
+
+  test('a body read back with another size stays a navigation loss', async () => {
+    const url = 'https://example.test/spa/changed';
+    const changed = navigatedRow(url, 11);
+    expect(np.recoverNavigatedResponseBodies([changed], [navigatedEntry(url)], [pageResource(url, 'hello, world')])).toEqual([changed]);
+    await expect(np.cacheResponseContent(changed)).rejects.toThrow(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+    expect(changed.responseContentState).toBe('unavailable');
+    expect(changed._responseBodyIssue).toBe('navigation');
+
+    const imageUrl = 'https://example.test/spa/pixel.png';
+    const imageResponse = {
+      response: { status: 200, statusText: 'OK', headers: [], bodySize: 4, content: { mimeType: 'image/png', size: 4 } },
+    };
+    const image = navigatedRow(imageUrl, 12, imageResponse);
+    expect(np.recoverNavigatedResponseBodies(
+      [image],
+      [navigatedEntry(imageUrl, imageResponse)],
+      [pageResource(imageUrl, 'AAECAw==', 'base64')],
+    )).toEqual([image]);
+    await expect(np.cacheResponseContent(image)).resolves.toBe(image);
+    expect(image.responseContentEncoding).toBe('base64');
+
+    const textUrl = 'https://example.test/spa/kana';
+    const kana = { response: { status: 200, statusText: 'OK', headers: [], bodySize: 6, content: { mimeType: 'text/plain', size: 6 } } };
+    const text = navigatedRow(textUrl, 13, kana);
+    np.recoverNavigatedResponseBodies([text], [navigatedEntry(textUrl, kana)], [pageResource(textUrl, 'かな')]);
+    await expect(np.cacheResponseContent(text)).resolves.toBe(text);
+    expect(text.responseContent).toBe('かな');
+  });
 });
 
 describe('selected-rows export scope', () => {

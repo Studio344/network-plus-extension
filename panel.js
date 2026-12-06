@@ -4894,6 +4894,57 @@ const _NetworkPlus = (function () {
     return true;
   }
 
+  // DevTools forgets every request it has handed to extensions whenever the
+  // inspected URL changes, a history.pushState or a fragment change included,
+  // so getContent() answers null for those requests even while the page and
+  // DevTools still hold their bodies. The page resources DevTools lists can
+  // still serve such a body. A marked row is matched to one only when the
+  // capture names its request unambiguously: the HAR lists one request for
+  // the URL, with the row's method and start time, and the body read back has
+  // the size DevTools recorded for the row. Anything else stays unavailable.
+  function recoverNavigatedResponseBodies(rows, harEntries, resources) {
+    const requestsByUrl = new Map();
+    for (const entry of Array.isArray(harEntries) ? harEntries : []) {
+      const url = entry?.request?.url;
+      if (typeof url !== 'string') continue;
+      requestsByUrl.set(url, requestsByUrl.has(url) ? null : entry);
+    }
+    const resourcesByUrl = new Map();
+    for (const resource of Array.isArray(resources) ? resources : []) {
+      if (typeof resource?.url !== 'string' || typeof resource.getContent !== 'function') continue;
+      resourcesByUrl.set(resource.url, resourcesByUrl.has(resource.url) ? null : resource);
+    }
+    const recovered = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (!row || row._retentionDisposed || row._reqObj !== null || row.responseContentState !== 'unavailable') continue;
+      if (row.responseContentReason !== NAVIGATION_BODY_UNAVAILABLE_REASON) continue;
+      const size = row.responseContentSize;
+      const entry = requestsByUrl.get(row.url);
+      const resource = resourcesByUrl.get(row.url);
+      if (!Number.isFinite(size) || size <= 0 || !entry || !resource) continue;
+      if (entry.request.method !== row.method || entry.startedDateTime !== row.startedDateTime) continue;
+      row._reqObj = {
+        getContent(callback) {
+          resource.getContent((content, encoding) => {
+            callback(measureRecoveredBodyBytes(content, encoding) === size ? content : null, encoding);
+          });
+        },
+      };
+      row.responseContentState = 'not-loaded';
+      row.responseContentReason = '';
+      row.responseContentError = null;
+      recovered.push(row);
+    }
+    return recovered;
+  }
+
+  function measureRecoveredBodyBytes(content, encoding) {
+    if (typeof content !== 'string') return -1;
+    if (encoding !== 'base64') return getUtf8ByteLength(content);
+    const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
+    return Math.floor(content.length / 4) * 3 - padding;
+  }
+
   function getUtf8ByteLength(value) {
     return new TextEncoder().encode(typeof value === 'string' ? value : '').length;
   }
@@ -25442,6 +25493,35 @@ const _NetworkPlus = (function () {
         chrome.devtools.network.onNavigated &&
         typeof chrome.devtools.network.onNavigated.addListener === 'function'
       ) {
+        const reportNavigation = (unreadBodies) => {
+          const retainedCount = state.rows.length + pendingLiveRows.length;
+          if (retainedCount === 0) return;
+          setStatus(
+            'Page navigated; kept ' +
+              formatRequestCount(retainedCount) +
+              (unreadBodies > 0
+                ? '; ' + unreadBodies + ' response bodies were not retrieved in time.'
+                : '.'),
+          );
+        };
+        // A URL change that kept the document, such as history.pushState,
+        // leaves its bodies in DevTools' page resources. Read back the ones the
+        // capture names unambiguously; a new navigation or Clear ends the try.
+        const readBackNavigatedBodies = (rows) => {
+          const inspectedWindow = chrome.devtools.inspectedWindow;
+          if (typeof network.getHAR !== 'function' || typeof inspectedWindow?.getResources !== 'function') return;
+          const cutoff = pendingCaptureCutoff;
+          network.getHAR((log) => {
+            if (chrome.runtime?.lastError || cutoff !== pendingCaptureCutoff) return;
+            inspectedWindow.getResources((resources) => {
+              if (chrome.runtime?.lastError || cutoff !== pendingCaptureCutoff) return;
+              const recovered = recoverNavigatedResponseBodies(rows, log?.entries, resources);
+              if (recovered.length === 0) return;
+              for (const row of recovered) state.automaticResponsePrefetchScheduler?.enqueue(row);
+              reportNavigation(rows.length - recovered.length);
+            });
+          });
+        };
         chrome.devtools.network.onNavigated.addListener(() => {
           // Navigation never clears the table. It only ends the browser's
           // willingness to serve the previous document's response bodies, so
@@ -25469,15 +25549,8 @@ const _NetworkPlus = (function () {
           const navigatedBodyRows = markUnfetchedRowsForNavigation(
             pendingLiveRows.concat(state.rows, heldSnapshotRows),
           );
-          const retainedCount = state.rows.length + pendingLiveRows.length;
-          if (retainedCount === 0) return;
-          setStatus(
-            'Page navigated; kept ' +
-              formatRequestCount(retainedCount) +
-              (navigatedBodyRows.length > 0
-                ? '; ' + navigatedBodyRows.length + ' response bodies were not retrieved in time.'
-                : '.'),
-          );
+          reportNavigation(navigatedBodyRows.length);
+          if (navigatedBodyRows.length > 0) readBackNavigatedBodies(navigatedBodyRows);
         });
       }
       setStatus(uiText('statusCapturing'));
@@ -27409,6 +27482,7 @@ const _NetworkPlus = (function () {
     formatRetentionSummary,
     localizeTimingLimitation,
     markUnfetchedRowsForNavigation,
+    recoverNavigatedResponseBodies,
     planSelectedExportRows,
     extractOperationLabel,
     matchGraphQlOperation,
