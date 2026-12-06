@@ -7914,6 +7914,7 @@ browserTest(
         window.__origin = 1000.25;
         window.__holdOrigin = false;
         window.__heldOrigins = [];
+        window.__failReads = 0;
         window.__holdDrains = false;
         window.__heldDrains = [];
         window.__drains = 0;
@@ -7930,7 +7931,10 @@ browserTest(
               ? callback(undefined, { isException: true, value: 'The inspected page is unavailable' })
               : callback(origin);
             if (window.__holdOrigin) window.__heldOrigins.push(answer);
-            else answer(window.__origin);
+            else if (window.__failReads > 0) {
+              window.__failReads -= 1;
+              answer('error');
+            } else answer(window.__origin);
           } else {
             if (source.includes('function pageWebSocketWrapper')) window.__wrappers.push('ws');
             if (source.includes('function pageEventSourceWrapper')) window.__wrappers.push('sse');
@@ -8075,30 +8079,28 @@ browserTest(
       });
 
       // A failed read, a non-number and a check that never answers each count
-      // as a new document. Before each, a navigation with no open rows tells
-      // the panel which document it is on, so keeping the rows was possible.
+      // as a new document. After the failed read and the timeout, a second
+      // read names the new document, so its rows survive the next URL change.
       expect(await phase(`
         open(2);
         await waitFor(() => states().slice(2).join() === 'Open,Open', 4000);
-        window.__origin = 'error';
+        window.__origin = 2500.5;
+        window.__failReads = 1;
         navigate();
         await waitFor(() => states().slice(2).join() === 'Navigated,Navigated', 3000);
-        return states().slice(2);
-      `)).toEqual(['Navigated', 'Navigated']);
-      expect(await phase(`
-        window.__origin = 2500.5;
-        navigate();
-        await sleep(200);
+        const failed = states().slice(2);
         open(3);
         await waitFor(() => states().slice(4).join() === 'Open,Open', 4000);
         navigate();
         await sleep(300);
-        const sameDocument = states().slice(4);
+        return { failed, next: states().slice(4) };
+      `)).toEqual({ failed: ['Navigated', 'Navigated'], next: ['Open', 'Open'] });
+      expect(await phase(`
         window.__origin = '2500.5';
         navigate();
         await waitFor(() => states().slice(4).join() === 'Navigated,Navigated', 3000);
-        return { sameDocument, text: states().slice(4) };
-      `)).toEqual({ sameDocument: ['Open', 'Open'], text: ['Navigated', 'Navigated'] });
+        return states().slice(4);
+      `)).toEqual(['Navigated', 'Navigated']);
       expect(await phase(`
         window.__origin = 3000.75;
         navigate();
@@ -8114,15 +8116,19 @@ browserTest(
         await waitFor(() => states().slice(6).join() === 'Navigated,Navigated', 4000);
         const timedOut = states().slice(6);
         window.__holdOrigin = false;
-        window.__heldOrigins.splice(0).forEach((answer) => answer(window.__origin));
+        const reads = window.__heldOrigins.splice(0);
+        reads.forEach((answer) => answer(window.__origin));
         await sleep(200);
-        return { timedOut, all: states() };
-      `)).toEqual({ timedOut: ['Navigated', 'Navigated'], all: Array(8).fill('Navigated') });
+        return { timedOut, reads: reads.length, all: states() };
+      `)).toEqual({ timedOut: ['Navigated', 'Navigated'], reads: 2, all: Array(8).fill('Navigated') });
 
-      // The late answer leaves nothing behind: drains resume for new rows.
+      // The late answer leaves nothing behind: drains resume for new rows,
+      // and the second read lets them survive the next URL change.
       expect(await phase(`
         open(5);
         await waitFor(() => states().slice(8).join() === 'Open,Open', 4000);
+        navigate();
+        await sleep(300);
         return { states: states().slice(8), ws: await messages(8), sse: await messages(9) };
       `)).toEqual({ states: ['Open', 'Open'], ws: ['before 5'], sse: ['before 5'] });
     } finally {

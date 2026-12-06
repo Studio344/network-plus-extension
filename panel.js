@@ -25945,6 +25945,7 @@ const _NetworkPlus = (function () {
       // runs, no drain is sent and answers already on their way wait for it.
       let streamDocumentOrigin = null;
       let documentCheck = null;
+      let documentCheckEpoch = 0;
       const readDocumentOrigin = (callback) => {
         // One answer per read, even if the callback itself throws.
         let answered = false;
@@ -25962,9 +25963,17 @@ const _NetworkPlus = (function () {
           answer(null);
         }
       };
-      readDocumentOrigin((origin) => {
-        if (documentCheck === null && streamDocumentOrigin === null) streamDocumentOrigin = origin;
-      });
+      // Learns the document when no check named it: at startup, and after a
+      // check that ended the rows without an answer. This read is sent after
+      // the wrappers, so it reads the page they were put into. A navigation
+      // reported before the answer makes the answer stale.
+      const learnDocumentOrigin = () => {
+        const epoch = documentCheckEpoch;
+        readDocumentOrigin((origin) => {
+          if (epoch === documentCheckEpoch && streamDocumentOrigin === null) streamDocumentOrigin = origin;
+        });
+      };
+      learnDocumentOrigin();
       const ingestWhenDocumentKnown = (events, variant, isCurrent) => {
         if (documentCheck === null) ingestDrainedStream(events, variant);
         else documentCheck.held.push(() => {
@@ -26492,6 +26501,7 @@ const _NetworkPlus = (function () {
           // A later navigation takes over the answers an earlier check held.
           const check = { held: documentCheck ? documentCheck.held : [] };
           documentCheck = check;
+          documentCheckEpoch += 1;
           let decided = false;
           const decide = (origin) => {
             if (decided) return;
@@ -26505,6 +26515,7 @@ const _NetworkPlus = (function () {
             }
             streamDocumentOrigin = origin;
             endStreamDocument();
+            if (origin === null) learnDocumentOrigin();
           };
           const timer = setTimeout(() => decide(null), STREAM_DOCUMENT_CHECK_TIMEOUT_MS);
           readDocumentOrigin(decide);
