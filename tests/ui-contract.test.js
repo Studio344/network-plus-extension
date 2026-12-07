@@ -1335,12 +1335,12 @@ describe('capture retention static contracts', () => {
       expect(start).toBeGreaterThan(-1);
       return css.slice(start, css.indexOf('\n}', start));
     };
-    const short = block('(max-height:840px)');
+    const short = block('(max-height:880px)');
     expect(short).toContain('.settings-form{grid-template:auto minmax(0,1fr)/minmax(0,1fr) auto;');
     expect(short).toContain('max-height:calc(100vh - 18px)');
     expect(short).toContain('.settings-actions{grid-area:1/2}');
     expect(short).toMatch(/\.settings-body\{grid-area:2\/1\/3\/3;[^}]*min-height:0;overflow:auto\}/);
-    const wide = block('(max-height:840px) and (min-width:720px)');
+    const wide = block('(max-height:880px) and (min-width:720px)');
     expect(wide).toContain('#settingsDialog{width:min(1120px,calc(100vw - 16px))}');
     expect(wide).toContain('.settings-body{grid-template-columns:repeat(3,minmax(0,1fr));');
     expect(wide).toContain('.settings-column{display:grid;gap:6px}');
@@ -1348,6 +1348,13 @@ describe('capture retention static contracts', () => {
     // The label column gives way; Save's column fits the button, so it never
     // overflows onto the checkbox label.
     expect(wide).toContain('.retention-section{grid-template-columns:minmax(0,1fr) auto;');
+    // From 1000px wide Density and SSE take a column each; the groups size by their text.
+    const wider = block('(max-height:880px) and (min-width:1000px)');
+    expect(wider).toContain('.settings-body{display:flex;align-items:flex-start;gap:8px}');
+    expect(wider).toContain('.settings-column{flex:1.5 1 0;min-width:0}');
+    expect(wider).toContain('.settings-column:nth-child(2){display:contents}');
+    expect(wider).toContain('.settings-column:nth-child(2)>.settings-section{flex:.9 1 0;min-width:0}');
+    expect(wider).toContain('.settings-column:last-child{flex-grow:1.9}');
     // Every control keeps a 24px target.
     const heights = [...(short + wide).matchAll(/min-height:(\d+)px/g)].map((match) => Number(match[1]));
     expect(heights.length).toBeGreaterThan(0);
