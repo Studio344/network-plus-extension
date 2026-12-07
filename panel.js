@@ -10707,13 +10707,13 @@ const _NetworkPlus = (function () {
 
   // Stacked (narrow) split: the list's share of the column in percent, so a
   // dragged or keyed split follows the panel's height across opens. Only a
-  // value strictly between 0 and 100 is used; the stylesheet's 45/55 and the
-  // panes' minimum heights cover the rest.
+  // whole percent from 1 to 99 (after rounding) is used; the stylesheet's
+  // 45/55 and the panes' minimum heights cover the rest.
   function loadStackedSplitPref() {
     try {
       const raw = localStorage.getItem(STACKED_SPLIT_KEY);
-      const percent = raw == null || raw === '' ? NaN : Number(raw);
-      return Number.isFinite(percent) && percent > 0 && percent < 100 ? Math.round(percent) : null;
+      const percent = raw == null || raw === '' ? NaN : Math.round(Number(raw));
+      return Number.isFinite(percent) && percent >= 1 && percent <= 99 ? percent : null;
     } catch (_e) {
       return null;
     }

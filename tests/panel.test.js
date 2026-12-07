@@ -6550,7 +6550,7 @@ describe('details pane width preference', () => {
 });
 
 describe('stacked split preference', () => {
-  test('round-trips the list share as a whole percent and ignores anything outside 0 to 100', () => {
+  test('round-trips the list share as a whole percent and ignores anything outside 1 to 99', () => {
     expect(np.STACKED_SPLIT_KEY).toBe('networkPlus.stackedSplit.v1');
     localStorage.getItem.mockReturnValueOnce(null);
     expect(np.loadStackedSplitPref()).toBeNull();
@@ -6562,6 +6562,17 @@ describe('stacked split preference', () => {
     expect(np.loadStackedSplitPref()).toBeNull();
     localStorage.getItem.mockReturnValueOnce('100');
     expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('-5');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('NaN');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    // Rounding comes first, so a share that rounds to 0 or 100 is never used.
+    localStorage.getItem.mockReturnValueOnce('0.4');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('99.6');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('0.6');
+    expect(np.loadStackedSplitPref()).toBe(1);
     localStorage.getItem.mockReturnValueOnce('51.4');
     expect(np.loadStackedSplitPref()).toBe(51);
     localStorage.getItem.mockReturnValueOnce('95');
