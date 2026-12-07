@@ -1344,6 +1344,171 @@ browserTest(
 );
 
 browserTest(
+  'a search active while traffic streams appends rows and repaints only rows whose matches changed',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: `(() => {
+        const chromeApi = globalThis.chrome || {};
+        chromeApi.storage = {
+          local: { get(_keys, callback) { callback({}); }, set(_value, callback) { if (callback) callback(); } },
+        };
+        chromeApi.runtime = { lastError: null, getManifest() { return { version: '1.6.0' }; } };
+        chromeApi.devtools = {
+          network: {
+            onRequestFinished: { addListener(listener) { globalThis.__networkPlusLiveListener = listener; } },
+          },
+          panels: { openResource() {} },
+        };
+        globalThis.chrome = chromeApi;
+      })();`,
+    });
+    try {
+      const cdp = page.cdp;
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(
+        cdp,
+        `(async () => {
+          // Bodies are held until the test releases them, as a slow
+          // getContent() would while traffic keeps arriving.
+          const heldBodies = new Map();
+          const emit = (path) => {
+            heldBodies.set(path, []);
+            globalThis.__networkPlusLiveListener({
+              startedDateTime: '2026-01-15T12:00:00.000Z',
+              time: 20,
+              request: { method: 'GET', url: 'https://api.example.test' + path, headers: [] },
+              response: { status: 200, headers: [], content: { size: 24, mimeType: 'text/plain' } },
+              getContent(callback) { heldBodies.get(path).push(callback); },
+            });
+          };
+          // Only four reads run at once, so wait for this row's read to start.
+          const release = async (path, body) => {
+            for (let attempt = 0; attempt < 100 && heldBodies.get(path).length === 0; attempt++) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            if (heldBodies.get(path).length === 0) throw new Error('No body read started for ' + path);
+            for (const callback of heldBodies.get(path).splice(0)) callback(body, '');
+          };
+          const frames = async (count = 3) => {
+            for (let index = 0; index < count; index++) {
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
+            await new Promise((resolve) => setTimeout(resolve, 30));
+          };
+          const settle = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+          const rowElements = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+          const markRows = () => {
+            for (const element of rowElements()) element.__kept = true;
+            document.querySelector('.search-keyword-input').__kept = true;
+          };
+          const snapshot = () => ({
+            rows: rowElements().map((row) => row.dataset.rowId),
+            kept: rowElements().filter((row) => row.__kept).map((row) => row.dataset.rowId),
+            matched: rowElements().filter((row) => row.classList.contains('search-match-row')).map((row) => row.dataset.rowId),
+            badges: rowElements().filter((row) => row.querySelector('[data-col-id="match"]')?.textContent.includes('1'))
+              .map((row) => row.dataset.rowId),
+            searchCount: document.querySelector('#searchCount').textContent,
+            keywordCount: document.querySelector('.search-kw-count').textContent,
+            nextDisabled: document.querySelector('.search-kw-nav[data-search-direction="1"]').disabled,
+            counter: document.querySelector('#counter').textContent,
+            inputKept: document.querySelector('.search-keyword-input').__kept === true,
+            emptyStateShown: document.getElementById('empty-state-msg')?.style.display !== 'none' &&
+              !!document.getElementById('empty-state-msg'),
+          });
+
+          emit('/v1/items');
+          emit('/v1/needle-path');
+          emit('/site.css');
+          await frames();
+          document.querySelector('#searchToggleBtn').click();
+          const input = document.querySelector('.search-keyword-input');
+          input.focus();
+          input.value = 'needle';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(600);
+          const searched = snapshot();
+
+          markRows();
+          emit('/v1/needle-two');
+          emit('/v1/other');
+          await frames();
+          const streamed = snapshot();
+
+          markRows();
+          await release('/v1/items', 'a needle in the body');
+          await release('/site.css', 'nothing to see');
+          await release('/v1/needle-path', 'matched by its path already');
+          await release('/v1/needle-two', 'matched by its path already');
+          await frames(4);
+          const lateBodies = snapshot();
+          const focusKept = document.activeElement === document.querySelector('.search-keyword-input');
+
+          const toggle = document.querySelector('#searchMatchesOnlyToggle');
+          toggle.checked = true;
+          toggle.dispatchEvent(new Event('change', { bubbles: true }));
+          await frames();
+          markRows();
+          emit('/v1/needle-three');
+          emit('/x/other');
+          await frames();
+          const matchesOnlyStream = snapshot();
+
+          markRows();
+          await release('/v1/needle-three', 'matched by its path already');
+          await release('/x/other', 'needle arrives late');
+          await frames(4);
+          const shownLate = snapshot();
+
+          markRows();
+          await release('/v1/other', 'still nothing');
+          await frames(4);
+          const unchangedLate = snapshot();
+          return { searched, streamed, lateBodies, focusKept, matchesOnlyStream, shownLate, unchangedLate };
+        })()`,
+        true,
+      );
+
+      expect(result.searched).toMatchObject({
+        rows: ['1', '2', '3'], matched: ['2'], searchCount: '1 matches', keywordCount: '0/1',
+        nextDisabled: false,
+      });
+      // Streamed rows are appended next to the rows already painted, and the
+      // keyword row keeps its input while its count follows.
+      expect(result.streamed).toMatchObject({
+        rows: ['1', '2', '3', '4', '5'], kept: ['1', '2', '3'], matched: ['2', '4'],
+        searchCount: '2 matches', keywordCount: '0/2', inputKept: true,
+      });
+      expect(result.streamed.badges).toEqual(['2', '4']);
+      // A late body that adds a match repaints its own row; a body that
+      // matches nothing leaves every row element in place.
+      expect(result.lateBodies).toMatchObject({
+        rows: ['1', '2', '3', '4', '5'], kept: ['2', '3', '4', '5'], matched: ['1', '2', '4'],
+        searchCount: '3 matches', keywordCount: '0/3', inputKept: true,
+      });
+      expect(result.focusKept).toBe(true);
+      // Matches only shows only the streamed rows that match.
+      expect(result.matchesOnlyStream).toMatchObject({
+        rows: ['1', '2', '4', '6'], kept: ['1', '2', '4'], matched: ['1', '2', '4', '6'],
+        searchCount: '4 matches', keywordCount: '0/4', counter: '4 / 7 requests · matches only',
+        emptyStateShown: false,
+      });
+      // A late body that makes a hidden row match brings it into view.
+      expect(result.shownLate).toMatchObject({
+        rows: ['1', '2', '4', '6', '7'], matched: ['1', '2', '4', '6', '7'],
+        searchCount: '5 matches', keywordCount: '0/5', counter: '5 / 7 requests · matches only',
+      });
+      expect(result.unchangedLate).toMatchObject({
+        rows: ['1', '2', '4', '6', '7'], kept: ['1', '2', '4', '6', '7'], searchCount: '5 matches',
+      });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'auto-scroll follows live requests after Clear and Undo until the reader scrolls upward',
   async () => {
     const page = await launchPanelPage({
@@ -7373,6 +7538,226 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+const SPA_NAVIGATION_INIT_SCRIPT = LIVE_CAPTURE_INIT_SCRIPT + `
+  localStorage.setItem('networkPlus.lang', 'en');
+  window.spaNavigationListeners = [];
+  window.spaStaleReads = 0;
+  window.spaHar = [];
+  window.spaResources = [];
+  window.spaResourceAnswers = [];
+  chrome.devtools.network.onNavigated = {
+    addListener(listener) { window.spaNavigationListeners.push(listener); },
+  };
+  chrome.devtools.network.getHAR = (callback) => setTimeout(() => callback({ entries: window.spaHar }), 0);
+  chrome.devtools.inspectedWindow = {
+    getResources: (callback) => window.spaResourceAnswers.push(() => callback(window.spaResources)),
+  };
+  window.spaEntry = (path, offset) => ({
+    startedDateTime: new Date(1704067200000 + offset).toISOString(),
+    time: 10,
+    request: { method: 'GET', url: 'https://example.test/spa/' + path, headers: [] },
+    response: { status: 200, headers: [], bodySize: 9, content: { size: 9, mimeType: 'text/plain' } },
+    timings: { wait: 10 },
+  });
+  // DevTools no longer knows these request ids after the URL change.
+  window.spaStale = (callback) => {
+    window.spaStaleReads += 1;
+    callback(null, '');
+  };
+`;
+
+browserTest(
+  'a URL change that keeps the page reads unread bodies back from DevTools page resources',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: SPA_NAVIGATION_INIT_SCRIPT,
+    });
+    const { cdp } = page;
+    const waitForState = async (predicate) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        if (await evaluate(cdp, predicate)) return true;
+        await delay(30);
+      }
+      return false;
+    };
+    const statusIs = (text) => waitForState(`document.getElementById('statusText').textContent === ${JSON.stringify(text)}`);
+    const showBody = (id) => evaluate(cdp, `document.getElementById('request-row-${id}').click();
+      document.getElementById('res-tab-body').click();`);
+    const bodyShows = (text) => waitForState(`document.getElementById('res-body').textContent.includes(${JSON.stringify(text)})`);
+    const answerResources = () => evaluate(cdp, 'window.spaResourceAnswers.splice(0).forEach((answer) => answer())');
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(() => {
+        // A URL fetched twice cannot name which request DevTools' resource
+        // holds, and neither can one the page fetches again while its body
+        // is read back.
+        const requests = [spaEntry('named', 0), spaEntry('repeated', 1), spaEntry('repeated', 2), spaEntry('reused', 3)];
+        window.spaHar = requests.slice();
+        window.spaResources = [
+          { url: requests[0].request.url, type: 'fetch', getContent: (callback) => callback('read back', '') },
+          { url: requests[1].request.url, type: 'fetch', getContent: (callback) => callback('ambiguous', '') },
+          {
+            url: requests[3].request.url,
+            type: 'fetch',
+            getContent(callback) {
+              const again = spaEntry('reused', 4);
+              window.spaHar.push(again);
+              window.__networkPlusLiveListener({ ...again, getContent: (read) => read('new reuse', '') });
+              callback('old reuse', '');
+            },
+          },
+        ];
+        for (const request of requests) window.__networkPlusLiveListener({ ...request, getContent: spaStale });
+        window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/next'));
+      })()`);
+      expect(await statusIs('Page navigated; kept 4 requests; 4 response bodies were not retrieved in time.')).toBe(true);
+      expect(await waitForState("document.querySelectorAll('#tbody tr[data-row-id]').length === 4")).toBe(true);
+      await showBody(1);
+      expect(await bodyShows('navigated away')).toBe(true);
+      // The selected request shows its body once DevTools answers, without
+      // another click.
+      await answerResources();
+      expect(await bodyShows('read back')).toBe(true);
+      expect(await statusIs('Page navigated; kept 5 requests; 3 response bodies were not retrieved in time.')).toBe(true);
+      for (const id of [2, 3, 4]) {
+        await showBody(id);
+        expect(await bodyShows('navigated away')).toBe(true);
+      }
+      await showBody(5);
+      expect(await bodyShows('new reuse')).toBe(true);
+
+      // A status shown after the navigation stays; the body still comes back.
+      await evaluate(cdp, `(() => {
+        const later = spaEntry('later', 5);
+        window.spaHar.push(later);
+        window.spaResources.push({ url: later.request.url, type: 'fetch', getContent: (callback) => callback('later ok!', '') });
+        window.__networkPlusLiveListener({ ...later, getContent: spaStale });
+        window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/later'));
+      })()`);
+      expect(await statusIs('Page navigated; kept 6 requests; 1 response bodies were not retrieved in time.')).toBe(true);
+      expect(await waitForState("document.getElementById('request-row-6') !== null")).toBe(true);
+      await evaluate(cdp, "document.getElementById('pauseBtn').click()");
+      expect(await statusIs('Paused')).toBe(true);
+      await showBody(6);
+      expect(await bodyShows('navigated away')).toBe(true);
+      await answerResources();
+      expect(await bodyShows('later ok!')).toBe(true);
+      expect(await evaluate(cdp, "document.getElementById('statusText').textContent")).toBe('Paused');
+      expect(await evaluate(cdp, 'window.spaStaleReads')).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a body read already under way when the URL changes is read back too',
+  async () => {
+    const page = await launchPanelPage({ executable: browserExecutable, initScript: SPA_NAVIGATION_INIT_SCRIPT });
+    const { cdp } = page;
+    const waitForState = async (predicate) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        if (await evaluate(cdp, predicate)) return true;
+        await delay(30);
+      }
+      return false;
+    };
+    const status = () => evaluate(cdp, "document.getElementById('statusText').textContent");
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(() => {
+        window.spaReads = [];
+        const request = spaEntry('in-flight', 0);
+        window.spaHar = [request];
+        window.spaResources = [{ url: request.request.url, type: 'fetch', getContent: (callback) => callback('in flight', '') }];
+        window.__networkPlusLiveListener({ ...request, getContent: (callback) => window.spaReads.push(callback) });
+      })()`);
+      expect(await waitForState('window.spaReads.length === 1')).toBe(true);
+      await evaluate(cdp, "window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/next'))");
+      const navigated = await status();
+      expect(navigated).toMatch(/^Page navigated; kept 1 request/);
+      // DevTools answers the read after it forgot the request.
+      await evaluate(cdp, "window.spaReads.splice(0).forEach((callback) => callback(null, ''))");
+      expect(await waitForState("document.querySelectorAll('.response-body-issue-badge').length === 1")).toBe(true);
+      expect(await waitForState('window.spaResourceAnswers.length === 1')).toBe(true);
+      await evaluate(cdp, 'window.spaResourceAnswers.splice(0).forEach((answer) => answer())');
+      expect(await waitForState("document.querySelectorAll('.response-body-issue-badge').length === 0")).toBe(true);
+      await evaluate(cdp, `document.getElementById('request-row-1').click();
+        document.getElementById('res-tab-body').click();`);
+      expect(await waitForState("document.getElementById('res-body').textContent.includes('in flight')")).toBe(true);
+      expect(await status()).toBe(navigated);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the sorted column header stays pinned with the others while the rows scroll',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const headers = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        for (let i = 0; i < 200; i++) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + i).toISOString(),
+            time: 10,
+            request: { method: 'GET', url: 'https://example.test/sticky/' + i, headers: [] },
+            response: { status: i % 2 ? 200 : 404, headers: [], bodySize: 0, content: { size: 0, mimeType: 'text/plain' } },
+            timings: { wait: 10 },
+            getContent: (callback) => callback('', ''),
+          });
+        }
+        const wrap = document.getElementById('tableWrap');
+        if (!await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 200, 4000)) {
+          throw new Error('The rows did not arrive.');
+        }
+        document.querySelector('.title-row th[data-col-id="status"]').click();
+        if (!await waitFor(() => document.querySelector('.title-row th[data-col-id="status"].is-sorted'), 2000)) {
+          throw new Error('The Status column did not sort.');
+        }
+        wrap.scrollTop = wrap.scrollHeight;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const wrapTop = Math.round(wrap.getBoundingClientRect().top);
+        const sorted = document.querySelector('.title-row th[data-col-id="status"]');
+        const label = sorted.querySelector('.column-header-label').getBoundingClientRect();
+        const arrow = sorted.querySelector('.sort-indicator').getBoundingClientRect();
+        return {
+          scrolled: wrap.scrollTop > 1000,
+          tops: Array.from(document.querySelectorAll('.title-row th')).map((th) => [
+            th.dataset.colId,
+            Math.round(th.getBoundingClientRect().top) - wrapTop,
+          ]),
+          sortedDisplay: getComputedStyle(sorted).display,
+          gapAfterLabel: Math.round(arrow.left - label.right),
+          arrowWidth: Math.round(arrow.width),
+          arrowInside: arrow.right <= sorted.getBoundingClientRect().right,
+        };
+      })()`, true);
+      expect(headers.scrolled).toBe(true);
+      expect(headers.sortedDisplay).toBe('table-cell');
+      // Every header, the sorted one included, sits at the top of the grid.
+      expect(headers.tops).toEqual(headers.tops.map(([id]) => [id, 0]));
+      expect(headers.arrowInside).toBe(true);
+      expect(headers.gapAfterLabel).toBeGreaterThanOrEqual(0);
+      expect(headers.gapAfterLabel).toBeLessThanOrEqual(headers.arrowWidth);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
 browserTest(
   'request search finds archived response text outside the list filters and opens it without clearing them',
   async () => {
@@ -7951,6 +8336,698 @@ browserTest(
       expect(result.pendingAfterUndo).toEqual([['1', 'Pending']]);
       expect(result.clearedAfterCompletion).toEqual([]);
       expect(result.undone).toEqual([['1', '200']]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'requests DevTools finished before the panel opened are seeded once and finish in place',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        const startedAt = Date.now() - 5000;
+        const at = (offset) => new Date(startedAt + offset).toISOString();
+        const entry = (offset, url, status, extra) => ({
+          startedDateTime: at(offset), time: status ? 40 : 0,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: status ? 'OK' : '', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {}, ...extra,
+        });
+        window.__streaming = entry(300, 'https://example.test/download', 200);
+        window.__harEntries = [
+          entry(0, 'https://example.test/', 200),
+          entry(100, 'https://example.test/app.js', 200),
+          entry(200, 'https://example.test/waiting', 0),
+          window.__streaming,
+          entry(400, 'wss://example.test/socket', 101),
+          { ...entry(500, 'https://example.test/events', 200),
+            response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/event-stream' } } },
+          entry(600, 'https://example.test/twice', 200),
+          entry(600, 'https://example.test/twice', 200),
+          { ...entry(700, 'https://example.test/refused', 0), time: 1, response: { status: 0, headers: [], content: {}, _error: 'net::ERR_CONNECTION_REFUSED' } },
+        ];
+        window.__harPolls = 0;
+        // DevTools answers getHAR asynchronously, after init has finished.
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const values = () => rows().map((row) => [
+          row.dataset.rowId,
+          row.querySelector('[data-col-id="path"]').title,
+          row.querySelector('[data-col-id="status"]').textContent,
+        ]);
+        const duration = (id) => document.querySelector('#tbody tr[data-row-id="' + id + '"] [data-col-id="duration"]').textContent;
+        await waitFor(() => rows().length >= 7, 3000);
+        const seededDuration = duration('3');
+        const seeded = values().filter(([, path]) => path !== '/waiting');
+        const waiting = values().filter(([, path]) => path === '/waiting');
+        const status = document.querySelector('#statusText').textContent;
+        const polls = window.__harPolls;
+        await waitFor(() => window.__harPolls >= polls + 2, 3000);
+        const afterPolls = values();
+        window.__networkPlusLiveListener({ ...window.__streaming, time: 900,
+          response: { ...window.__streaming.response, content: { size: 9, mimeType: 'text/plain' } } });
+        window.__networkPlusLiveListener({ ...window.__harEntries[6], time: 80 });
+        window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 12,
+          request: { method: 'GET', url: 'https://example.test/later', headers: [] },
+          response: { status: 204, headers: [], content: { size: 0 } }, timings: {},
+        });
+        await waitFor(() => rows().length === afterPolls.length + 1 && duration('3') !== seededDuration, 3000);
+        return { seeded, waiting, status, afterPolls, finished: values(), durations: [seededDuration, duration('3')] };
+      })()`, true);
+      expect(result.seeded).toEqual([
+        ['1', '/', '200'],
+        ['2', '/app.js', '200'],
+        ['3', '/download', '200'],
+        ['4', '/twice', '200'],
+        ['5', '/twice', '200'],
+        ['6', '/refused', 'Failed'],
+      ]);
+      expect(result.waiting).toEqual([['7', '/waiting', 'Pending']]);
+      expect(result.status).toContain('6 requests');
+      expect(result.afterPolls.filter(([, path]) => path !== '/waiting')).toEqual(result.seeded);
+      expect(result.finished.filter(([, path]) => path !== '/waiting')).toEqual([
+        ...result.seeded,
+        [expect.any(String), '/later', '204'],
+      ]);
+      expect(result.durations).toEqual(['40 ms', '900 ms']);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'failed requests show Failed or Canceled, count as Other, and explain the missing body',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        window.__failedReads = 0;
+        const emit = (path, status, statusText, error) => window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 3,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status, statusText, headers: [], content: { size: 0, mimeType: 'x-unknown' }, _error: error },
+          timings: {},
+          getContent: (callback) => {
+            if (error) window.__failedReads += 1;
+            callback(error ? null : 'down', '');
+          },
+        });
+        emit('/refused', 0, '', 'net::ERR_CONNECTION_REFUSED');
+        emit('/cors', 200, 'OK', 'net::ERR_FAILED');
+        emit('/aborted', 0, '', 'net::ERR_ABORTED');
+        emit('/unavailable', 503, 'Service Unavailable', null);
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const find = (path) => rows().find((row) => row.querySelector('[data-col-id="path"]').title === path);
+        await waitFor(() => rows().length === 4, 3000);
+        const cells = () => rows().map((row) => {
+          const cell = row.querySelector('[data-col-id="status"]');
+          return [row.querySelector('[data-col-id="path"]').title, cell.textContent, cell.title, row.classList.contains('request-failed')];
+        });
+        const color = (path) => getComputedStyle(find(path).querySelector('[data-col-id="status"]')).color;
+        const english = cells();
+        const colors = { refused: color('/refused'), aborted: color('/aborted'), unavailable: color('/unavailable') };
+        const counts = Object.fromEntries([...document.querySelectorAll('[data-status-facet]')].map((button) =>
+          [button.dataset.statusFacet, Number(button.querySelector('.analysis-count').textContent)]));
+        const details = async (path, text) => {
+          find(path).click();
+          document.getElementById('res-tab-body').click();
+          await waitFor(() => document.getElementById('res-body').textContent.includes(text), 3000);
+          const strip = document.getElementById('detailsSummary');
+          return {
+            status: [...strip.children].filter((item) => item.classList.contains('details-summary-status'))
+              .map((item) => [item.textContent, item.title, item.classList.contains('details-summary-status--5xx')]),
+            infoStatus: [...document.querySelectorAll('#res-headers .kv .key')]
+              .filter((key) => key.textContent === 'Status').map((key) => key.nextElementSibling.textContent),
+            body: document.getElementById('res-body').textContent.includes(text),
+          };
+        };
+        const cors = await details('/cors', 'The request failed, so there is no response body.');
+        const refused = await details('/refused', 'The request failed, so there is no response body.');
+        document.querySelector('[data-status-facet="other"]').click();
+        const other = rows().map((row) => row.querySelector('[data-col-id="path"]').title);
+        document.querySelector('[data-status-facet="all"]').click();
+        const language = document.getElementById('langSelect');
+        language.value = 'ja';
+        language.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        const japanese = cells().map(([path, text]) => [path, text]);
+        const aborted = await details('/aborted', 'リクエストが失敗したため、レスポンス本文はありません。');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return { english, colors, counts, cors, refused, other, japanese, aborted, failedReads: window.__failedReads };
+      })()`, true);
+      expect(result.english).toEqual([
+        ['/refused', 'Failed', 'net::ERR_CONNECTION_REFUSED', true],
+        ['/cors', 'Failed', 'net::ERR_FAILED · HTTP 200', true],
+        ['/aborted', 'Canceled', 'net::ERR_ABORTED', true],
+        ['/unavailable', '503', '503', false],
+      ]);
+      expect(result.colors.refused).toBe(result.colors.unavailable);
+      expect(result.colors.aborted).toBe(result.colors.unavailable);
+      expect(result.counts).toEqual({ all: 4, '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 1, other: 3, pending: 0 });
+      expect(result.cors).toEqual({
+        status: [['Failed · net::ERR_FAILED', 'net::ERR_FAILED · HTTP 200', true]],
+        infoStatus: ['200 OK'],
+        body: true,
+      });
+      expect(result.refused).toEqual({
+        status: [['Failed · net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_REFUSED', true]],
+        infoStatus: [],
+        body: true,
+      });
+      expect(result.other).toEqual(['/refused', '/cors', '/aborted']);
+      expect(result.japanese).toEqual([
+        ['/refused', '失敗'],
+        ['/cors', '失敗'],
+        ['/aborted', 'キャンセル'],
+        ['/unavailable', '503'],
+      ]);
+      expect(result.aborted.status).toEqual([['キャンセル · net::ERR_ABORTED', 'net::ERR_ABORTED', true]]);
+      expect(result.aborted.body).toBe(true);
+      // DevTools has no body for a failed request, so none is read.
+      expect(result.failedReads).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'responses from a cache or a service worker say so and stay out of the transferred total',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');" +
+        `localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');`,
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        // The fields Chrome 158 sets: _fromCache with bodySize 0 for a cache
+        // hit, response._fetchedViaServiceWorker with bodySize -1.
+        const emit = (path, bodySize, size, extra, response) => window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 1, ...extra,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status: 200, statusText: 'OK', headers: [], bodySize, content: { size, mimeType: 'application/json' }, ...response },
+          timings: {},
+          getContent: (callback) => callback('{}', ''),
+        });
+        emit('/disk', 0, 15, { _fromCache: 'disk' });
+        emit('/memory', 0, 2048, { _fromCache: 'memory' });
+        emit('/worker', -1, 53, {}, { _fetchedViaServiceWorker: true });
+        emit('/network', 25, 15, {});
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const pathOf = (row) => row.querySelector('[data-col-id="path"]').title;
+        await waitFor(() => rows().length === 4, 3000);
+        const cells = () => rows().map((row) => {
+          const cell = row.querySelector('[data-col-id="size"]');
+          const tag = cell.querySelector('.served-from-tag');
+          return [pathOf(row), cell.textContent, cell.title, Boolean(tag) && tag.scrollWidth <= cell.clientWidth];
+        });
+        const english = cells();
+        const total = [document.getElementById('totalSize').textContent, document.getElementById('totalSize').title];
+        const header = document.querySelector('.title-row th[data-col-id="size"]');
+        header.click();
+        await waitFor(() => header.classList.contains('is-sorted'), 3000);
+        const ascending = rows().map(pathOf);
+        header.click();
+        await waitFor(() => rows().map(pathOf)[0] !== ascending[0], 3000);
+        const descending = rows().map(pathOf);
+        const strip = async (path) => {
+          rows().find((row) => pathOf(row) === path).click();
+          await waitFor(() => document.getElementById('detailsSummary').textContent.includes('B'), 3000);
+          return [...document.getElementById('detailsSummary').children]
+            .filter((item) => /details-summary-(size|served-from)/.test(item.className))
+            .map((item) => [item.textContent, item.title]);
+        };
+        const disk = await strip('/disk');
+        const network = await strip('/network');
+        const language = document.getElementById('langSelect');
+        language.value = 'ja';
+        language.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        const japanese = cells().map(([path, text, title]) => [path, text, title]);
+        const worker = await strip('/worker');
+        // Back in ID order new rows are appended to the rendered table, and
+        // retention then evicts the four oldest rows: only the transferred
+        // bytes they added may come off the total.
+        const idHeader = document.querySelector('.title-row th[data-col-id="id"]');
+        idHeader.click();
+        await waitFor(() => idHeader.classList.contains('is-sorted') && pathOf(rows()[0]) === '/disk', 3000);
+        for (let index = 0; index < 96; index += 1) emit('/bulk-' + index, 100, 15, {});
+        await waitFor(() => rows().length === 100, 5000);
+        for (let index = 0; index < 4; index += 1) emit('/tail-' + index, 100, 15, {});
+        await waitFor(() => rows().length === 100 && !rows().some((row) => pathOf(row) === '/disk'), 5000);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const evicted = document.getElementById('totalSize').textContent;
+        return { english, total, ascending, descending, disk, network, japanese, worker, evicted };
+      })()`, true);
+      expect(result.english).toEqual([
+        ['/disk', 'disk', 'Served from the disk cache. Nothing came over the network.', true],
+        ['/memory', 'memory', 'Served from the memory cache. Nothing came over the network.', true],
+        ['/worker', 'SW', 'Answered by a service worker. A request the worker sent itself has its own row.', true],
+        ['/network', '25 B', '25 B', false],
+      ]);
+      expect(result.total).toEqual(['25 B', '25 B transferred across visible requests']);
+      // As in DevTools, responses that never came over the network sort first.
+      expect(result.ascending).toEqual(['/disk', '/worker', '/memory', '/network']);
+      expect(result.descending).toEqual(['/network', '/memory', '/worker', '/disk']);
+      expect(result.disk).toEqual([
+        ['15 B', ''],
+        ['disk cache', 'Served from the disk cache. Nothing came over the network.'],
+      ]);
+      expect(result.network).toEqual([['25 B', '']]);
+      // Still sorted by Size, descending.
+      expect(result.japanese).toEqual([
+        ['/network', '25 B', '25 B'],
+        ['/memory', 'メモリ', 'メモリ キャッシュから返されました。通信はしていません。'],
+        ['/worker', 'SW', 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。'],
+        ['/disk', 'ディスク', 'ディスク キャッシュから返されました。通信はしていません。'],
+      ]);
+      // 100 rows of 100 B. Subtracting the evicted rows' body sizes left 7.7 KB.
+      expect(result.evicted).toBe('9.8 KB');
+      expect(result.worker).toEqual([
+        ['53 B', ''],
+        ['Service Worker', 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。'],
+      ]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'Pause or Clear before the first sample answers keeps earlier requests out',
+  async () => {
+    const outcomes = {};
+    for (const action of ['pauseBtn', 'clearBtn']) {
+      const page = await launchPanelPage({
+        executable: browserExecutable,
+        initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+          window.__harEntries = ['/', '/app.js'].map((path, index) => ({
+            startedDateTime: new Date(Date.now() - 5000 + index * 100).toISOString(), time: 40,
+            request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+            response: { status: 200, headers: [], content: { size: 2, mimeType: 'text/plain' } },
+            timings: {},
+          }));
+          // Hold every answer until the test releases it.
+          window.__harCallbacks = [];
+          chrome.devtools.network.getHAR = (callback) => { window.__harCallbacks.push(callback); };
+          window.__releaseHar = () => {
+            const callbacks = window.__harCallbacks.splice(0);
+            for (const callback of callbacks) callback({ entries: window.__harEntries });
+            return callbacks.length;
+          };
+        `,
+      });
+      try {
+        outcomes[action] = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+          const rows = () => document.querySelectorAll('#tbody tr[data-row-id]').length;
+          await waitFor(() => window.__harCallbacks.length === 1, 3000);
+          document.getElementById(${JSON.stringify(action)}).click();
+          const released = window.__releaseHar();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const afterFirst = rows();
+          if (${JSON.stringify(action)} === 'pauseBtn') document.getElementById('pauseBtn').click();
+          await waitFor(() => window.__harCallbacks.length > 0, 3000);
+          const later = window.__releaseHar();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          return { released, afterFirst, later, afterLater: rows() };
+        })()`, true);
+      } finally {
+        await page.close();
+      }
+    }
+    expect(outcomes).toEqual({
+      pauseBtn: { released: 1, afterFirst: 0, later: 1, afterLater: 0 },
+      clearBtn: { released: 1, afterFirst: 0, later: 1, afterLater: 0 },
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'responses DevTools has not finished show as receiving rows and finish in place',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const now = Date.now();
+        const entry = (offset, url, status, time, extra = {}) => ({
+          startedDateTime: new Date(now + offset).toISOString(), time,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: status ? 'OK' : '', headers: [], content: { size: status ? 10 : 0, mimeType: 'text/plain' } },
+          timings: {}, ...extra,
+        });
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const cell = (row, id) => row.querySelector('[data-col-id="' + id + '"]');
+        const view = () => rows().map((row) => [cell(row, 'path').title, cell(row, 'status').textContent, row.dataset.rowId]);
+        const poll = async (count = 1) => {
+          const target = window.__harPolls + count;
+          await waitFor(() => window.__harPolls >= target, 4000);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        };
+        const slow = entry(10, 'https://example.test/slow', 0, 0);
+        window.__harEntries = [slow];
+        await waitFor(() => view().length === 1, 4000);
+        const waiting = view();
+        const unread = entry(20, 'https://example.test/unread', 200, 1);
+        const stream = entry(30, 'https://example.test/events', 200, 5,
+          { response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/event-stream' } } });
+        const socket = entry(40, 'wss://example.test/socket', 101, 5);
+        window.__harEntries = [{ ...slow, time: 300, response: { ...unread.response } }, unread, stream, socket];
+        await waitFor(() => view().length === 2 && view()[0][1] === '200', 4000);
+        await poll(2);
+        const receiving = view();
+        const slowRow = rows()[0];
+        const title = cell(slowRow, 'status').title;
+        const keep = rows()[1];
+        window.__harEntries = [{ ...slow, time: 900, response: { ...unread.response } }, unread, stream, socket];
+        await waitFor(() => cell(rows()[0], 'duration').textContent === '900 ms', 4000);
+        const unrelatedKept = rows()[1] === keep;
+        rows()[0].click();
+        await waitFor(() => document.querySelector('.details-summary-status'), 4000);
+        const summary = document.querySelector('.details-summary-status').textContent;
+        const finished = { ...slow, time: 1200, response: { status: 200, statusText: 'OK', headers: [], content: { size: 12, mimeType: 'text/plain', text: 'done' } } };
+        window.__harEntries = [finished, unread, stream, socket];
+        window.__networkPlusLiveListener(finished);
+        await waitFor(() => cell(rows()[0], 'duration').textContent === '1.20 s' || cell(rows()[0], 'duration').textContent === '1.2 s', 4000);
+        await poll(2);
+        return {
+          waiting, receiving, title, unrelatedKept, summary,
+          done: view(), doneTitle: cell(rows()[0], 'status').title,
+        };
+      })()`, true);
+      expect(result.waiting).toEqual([['/slow', 'Pending', '1']]);
+      expect(result.receiving).toEqual([['/slow', '200', '1'], ['/unread', '200', '2']]);
+      expect(result.title).toContain('DevTools never finishes a response whose body the page does not read');
+      expect(result.unrelatedKept).toBe(true);
+      expect(result.summary).toBe('200 · receiving');
+      expect(result.done).toEqual([['/slow', '200', '1'], ['/unread', '200', '2']]);
+      expect(result.doneTitle).not.toContain('still arriving');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a receiving row whose status changes in place is repainted for an active search',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        chrome.devtools.network.getHAR = (callback) => {
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const now = Date.now();
+        const receiving = (status, time) => ({
+          startedDateTime: new Date(now + 10).toISOString(), time,
+          request: { method: 'GET', url: 'https://example.test/download', headers: [] },
+          response: { status, statusText: 'OK', headers: [], content: { size: 10, mimeType: 'text/plain' } },
+          timings: {},
+        });
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const row = () => rows()[0];
+        const read = () => ({
+          status: row()?.querySelector('[data-col-id="status"]').textContent,
+          matched: !!row()?.classList.contains('search-match-row'),
+          searchCount: document.querySelector('#searchCount').textContent,
+          keywordCount: document.querySelector('.search-kw-count').textContent,
+        });
+        window.__harEntries = [receiving(200, 100)];
+        await waitFor(() => row()?.querySelector('[data-col-id="status"]').textContent === '200', 4000);
+        document.querySelector('#searchToggleBtn').click();
+        const input = document.querySelector('.search-keyword-input');
+        input.value = '206';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const before = read();
+        // DevTools now reports a partial response for the same request, still receiving.
+        window.__harEntries = [receiving(206, 400)];
+        await waitFor(() => read().status === '206' && read().matched, 4000);
+        return { before, after: read() };
+      })()`, true);
+      expect(result.before).toEqual({ status: '200', matched: false, searchCount: 'No matches', keywordCount: '0' });
+      expect(result.after).toEqual({ status: '206', matched: true, searchCount: '1 matches', keywordCount: '0/1' });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'receiving rows never duplicate reported requests and respect Pause, Clear and navigation',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+        chrome.devtools.network.onNavigated = { addListener(listener) { window.__navigated = listener; } };
+        window.__base = Date.now();
+        window.__entry = (offset, url, status = 200) => ({
+          startedDateTime: new Date(window.__base + offset).toISOString(), time: 3,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: 'OK', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {},
+        });
+      `,
+    });
+    const helpers = `${WAIT_FOR_IN_PAGE}
+      const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const paths = () => rows().map((row) => row.querySelector('[data-col-id="path"]').title);
+      const poll = async (count = 2) => {
+        const target = window.__harPolls + count;
+        await waitFor(() => window.__harPolls >= target, 6000);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      };`;
+    try {
+      // More finished requests than finishedKeys keeps, and more than
+      // retention keeps; none may come back as a receiving row.
+      const reported = await evaluate(page.cdp, `(async () => {${helpers}
+        await poll(1);
+        const requests = Array.from({ length: 4200 }, (_, index) => window.__entry(index, 'https://example.test/r/' + index));
+        for (const request of requests) window.__networkPlusLiveListener(request);
+        window.__harEntries = requests.slice();
+        await waitFor(() => paths().includes('/r/4199'), 8000);
+        await poll();
+        return { count: rows().length, first: paths()[0], last: paths().at(-1) };
+      })()`, true);
+      const recording = await evaluate(page.cdp, `(async () => {${helpers}
+        document.getElementById('pauseBtn').click();
+        window.__harEntries.push(window.__entry(5000, 'https://example.test/during-pause'));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        document.getElementById('pauseBtn').click();
+        await poll();
+        const afterResume = paths().includes('/during-pause');
+        window.__harEntries.push({ ...window.__entry(0, 'https://example.test/before-clear'),
+          startedDateTime: new Date(Date.now() - 1000).toISOString() });
+        document.getElementById('clearBtn').click();
+        await poll();
+        const afterClear = paths();
+        const live = { ...window.__entry(0, 'https://example.test/live'), startedDateTime: new Date(Date.now() + 5).toISOString() };
+        window.__harEntries.push(live);
+        await waitFor(() => paths().includes('/live'), 4000);
+        window.__navigated('https://example.test/next');
+        await poll();
+        const afterNavigation = rows().map((row) => [row.querySelector('[data-col-id="path"]').title, row.querySelector('[data-col-id="status"]').textContent]);
+        window.__networkPlusLiveListener({ ...live, time: 50 });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return { afterResume, afterClear, afterNavigation, finalRows: rows().length };
+      })()`, true);
+      expect(reported).toEqual({ count: 100, first: '/r/4100', last: '/r/4199' });
+      expect(recording).toEqual({ afterResume: false, afterClear: [], afterNavigation: [['/live', '200']], finalRows: 1 });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'receiving rows survive Clear and Undo, settle when DevTools drops them, and skip ambiguous keys',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+        window.__entry = (path, time, startedDateTime) => ({
+          startedDateTime, time,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status: 200, statusText: 'OK', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {},
+        });
+      `,
+    });
+    const helpers = `${WAIT_FOR_IN_PAGE}
+      const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const find = (path) => rows().filter((row) => row.querySelector('[data-col-id="path"]').title === path);
+      const state = (path) => find(path).map((row) => {
+        const cell = (id) => row.querySelector('[data-col-id="' + id + '"]');
+        return [row.dataset.rowId, cell('status').textContent, cell('status').title.includes('still arriving'), cell('duration').textContent];
+      });
+      const poll = async (count = 2) => {
+        const target = window.__harPolls + count;
+        await waitFor(() => window.__harPolls >= target, 6000);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      };`;
+    try {
+      const undo = await evaluate(page.cdp, `(async () => {${helpers}
+        await poll(1);
+        const started = new Date(Date.now() + 5).toISOString();
+        const held = (time) => window.__entry('/held', time, started);
+        window.__harEntries = [held(10)];
+        await waitFor(() => find('/held').length === 1, 4000);
+        const before = state('/held');
+        document.getElementById('clearBtn').click();
+        window.__harEntries = [held(40)];
+        await poll();
+        const whileCleared = state('/held');
+        document.getElementById('undoClearBtn').click();
+        await poll(1);
+        const restored = state('/held');
+        window.__networkPlusLiveListener(held(70));
+        await waitFor(() => state('/held').length === 1 && !state('/held')[0][2], 4000);
+        await poll(1);
+        return { before, whileCleared, restored, finished: state('/held') };
+      })()`, true);
+      const dropped = await evaluate(page.cdp, `(async () => {${helpers}
+        const started = new Date(Date.now() + 5).toISOString();
+        const entry = window.__entry('/dropped', 20, started);
+        window.__harEntries = [entry];
+        await waitFor(() => find('/dropped').length === 1, 4000);
+        const before = state('/dropped');
+        // DevTools' own Clear drops the entry from the HAR.
+        window.__harEntries = [];
+        await waitFor(() => state('/dropped').length === 1 && !state('/dropped')[0][2], 4000);
+        const settled = state('/dropped');
+        find('/dropped')[0].click();
+        document.getElementById('res-tab-body').click();
+        await waitFor(() => document.getElementById('res-body').textContent.includes('DevTools never finished this response'), 4000);
+        window.__networkPlusLiveListener({ ...entry, time: 60 });
+        await waitFor(() => state('/dropped')[0][3] === '60 ms', 4000);
+        await poll();
+        return { before, settled, finished: state('/dropped') };
+      })()`, true);
+      const ambiguous = await evaluate(page.cdp, `(async () => {${helpers}
+        const started = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [window.__entry('/twin', 5, started), window.__entry('/twin', 6, started)];
+        await poll();
+        const both = find('/twin').length;
+        window.__harEntries = [window.__entry('/twin', 7, started)];
+        await poll();
+        return { both, survivor: find('/twin').length };
+      })()`, true);
+      const settled = await evaluate(page.cdp, `(async () => {${helpers}
+        // An error response that is still arriving is colored by its code.
+        const errorStarted = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [{ ...window.__entry('/error', 4, errorStarted),
+          response: { status: 503, statusText: 'Service Unavailable', headers: [], content: { size: 2, mimeType: 'text/plain' } } }];
+        await waitFor(() => find('/error').length === 1, 4000);
+        const errorClass = find('/error')[0].className;
+        // A second entry with the same key settles the row, and neither
+        // finished event is attached to it.
+        const started = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [window.__entry('/solo', 8, started)];
+        await waitFor(() => find('/solo').length === 1, 4000);
+        window.__harEntries = [window.__entry('/solo', 8, started), window.__entry('/solo', 9, started)];
+        await waitFor(() => state('/solo').length === 1 && !state('/solo')[0][2], 4000);
+        window.__networkPlusLiveListener(window.__entry('/solo', 99, started));
+        await poll(1);
+        return { errorClass, solo: state('/solo').map((row) => row.slice(1)) };
+      })()`, true);
+      expect(undo.before).toEqual([['1', '200', true, '10 ms']]);
+      expect(undo.whileCleared).toEqual([]);
+      expect(undo.restored).toEqual([['1', '200', true, '40 ms']]);
+      expect(undo.finished).toEqual([['1', '200', false, '70 ms']]);
+      expect(dropped.before).toEqual([['2', '200', true, '20 ms']]);
+      expect(dropped.settled).toEqual([['2', '200', false, '20 ms']]);
+      expect(dropped.finished).toEqual([['2', '200', false, '60 ms']]);
+      expect(ambiguous).toEqual({ both: 0, survivor: 0 });
+      expect(settled.errorClass).toContain('status-5xx');
+      expect(settled.errorClass).not.toContain('status-pending');
+      expect(settled.solo).toEqual([['200', false, '8 ms']]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the stored language applies quietly on load and a change in Settings is announced',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        // chrome.storage answers after init, as it does in DevTools.
+        chrome.storage.local.get = (_keys, callback) => {
+          setTimeout(() => callback({ 'networkPlus.lang': 'ja' }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const onLoad = document.querySelector('#statusText').textContent;
+        const select = document.getElementById('langSelect');
+        select.value = 'en';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'en', 3000);
+        return { onLoad, onChange: document.querySelector('#statusText').textContent };
+      })()`, true);
+      expect(result.onLoad).not.toContain('言語を');
+      expect(result.onChange).toBe('Language set to en.');
     } finally {
       await page.close();
     }

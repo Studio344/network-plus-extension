@@ -655,7 +655,9 @@ describe('guided sample capture static contracts', () => {
       'syncGridControlTabStops(state.rows.length, visibleRowCount);',
     );
     expect(sampleActivationBlock).toContain('renderBody();');
-    expect(incrementalBlock).toContain('updateEmptyState(state.filteredRows.length);');
+    // Counted after Matches only, as a full render counts them.
+    expect(incrementalBlock).toContain('updateEmptyState(visibleCount);');
+    expect(incrementalBlock).toContain('const visibleCount = countVisibleRows();');
   });
 
   test('recovers filtered requests through the shared reset path without clearing search keywords', () => {
@@ -1127,8 +1129,9 @@ describe('sample evidence guide static contracts', () => {
       /state\.columnFilterRules = deserializeFilterState\(previousFilterRules\);\s+renderBody\(\);\s+syncSearchUIAfterRender\(\);/,
     );
     expect(js).toContain('state.syncSearchUI = updateSearchUI;');
-    expect(js).toContain("countSpan.textContent = '0';");
-    expect(js).toContain('countSpan.textContent = (kwCurIdx + 1) + \'/\' + kwMatchCount;');
+    expect(js).toContain("text = '0';");
+    expect(js).toContain('text = (kwCurIdx + 1) + \'/\' + kwMatchCount;');
+    expect(js).toContain('if (countSpan.textContent !== text) countSpan.textContent = text;');
     expect(js).toContain('prevBtn.disabled = kwMatchCount === 0;');
     expect(js).toContain('nextBtn.disabled = kwMatchCount === 0;');
   });
@@ -1850,12 +1853,46 @@ describe('release trust static contracts', () => {
     expect(scheduleBlock).toContain('pendingResponseSearchFrame');
     expect(scheduleBlock).toContain('scheduleCaptureRender(() => {');
     expect(scheduleBlock).toContain('hasActiveSearchKeywords(state.search.keywords, state.search.options)');
-    // Renders the header with the body: a late body that turns a keyword's
-    // Match column on must not leave the header naming the old column set.
-    expect(scheduleBlock).toContain('renderGridAfterSearchChange();');
-    expect(scheduleBlock).toContain('updateSearchUI();');
+    // Late bodies in one frame repaint only the rows whose matches changed;
+    // rebuilding the grid and the keyword rows per body froze streaming.
+    expect(scheduleBlock).toContain('responseSearchRows.add(row);');
+    expect(scheduleBlock).toContain('refreshSearchForChangedRows(changedRows);');
+    expect(scheduleBlock).not.toContain('renderGridAfterSearchChange();');
+    expect(scheduleBlock).not.toContain('updateSearchUI();');
     expect(scheduleBlock).toContain('onSettled: (row, error, source, result) => {');
     expect(scheduleBlock).toContain('scheduleResponseSearchRefresh(row);');
+
+    const staleStart = js.indexOf('function refreshSearchAndRepaintStaleRows');
+    const changedStart = js.indexOf('function refreshSearchForChangedRows', staleStart);
+    const changedEnd = js.indexOf('// Section 13: Detail Panel', changedStart);
+    const staleBlock = js.slice(staleStart, changedStart);
+    const changedBlock = js.slice(changedStart, changedEnd);
+    // Rows the caller names, rows whose searched fields changed since they
+    // were painted, and the rows the current-match marker left and reached.
+    expect(staleBlock).toContain('const candidates = new Set([...changedRows, ...search.repaintCandidates]);');
+    expect(staleBlock).toContain('if (currentMatch !== previousCurrentMatch) {');
+    expect(staleBlock).toContain('search.repaintCandidates.clear();');
+    expect(staleBlock).toContain('if (listed && listed.has(row) && shown !== search.rowColors.has(row)) return -1;');
+    expect(staleBlock).toContain('paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)');
+    // A search edited since the last render still repaints header and body
+    // together, so the Match column and the rows agree.
+    expect(changedBlock).toContain('if (getSearchRenderKey(state.search) !== state.renderedSearchKey) {');
+    expect(changedBlock).toContain('renderGridAfterSearchChange();');
+    expect(changedBlock).toContain('if (repainted < 0) renderBody();');
+    expect(changedBlock).toContain('else if (repainted === 0) updateListSearchStatus();');
+    expect(js).toContain('if (current()) refreshSearchForChangedRows(rows);');
+    // The incremental append repaints stale rows before painting new ones,
+    // and a receiving row refreshed in place asks for the same check.
+    const appendBlock = js.slice(js.indexOf('function appendIncrementalRows'), js.indexOf('function replaceRenderedRowStates'));
+    expect(appendBlock).toContain('if (refreshSearchAndRepaintStaleRows([]) < 0) return false;');
+    expect(js).toContain('for (const row of refreshed) scheduleResponseSearchRefresh(row);');
+    // A released body leaves the memo at once; the full render clears the
+    // candidates because it paints every shown row from fresh matches.
+    const releaseBlock = js.slice(js.indexOf('function releaseResponseContent'), js.indexOf('function admitResponsePayload'));
+    expect(releaseBlock).toContain('forgetSearchAnswers(row);');
+    expect(releaseBlock).toContain('if (search.matchMemo && search.matchMemo.rows.delete(row)) search.repaintCandidates.add(row);');
+    const renderBodyBlock = js.slice(js.indexOf('function renderBody()'), js.indexOf('function scrollToSelectedRow'));
+    expect(renderBodyBlock).toContain('state.search.repaintCandidates.clear();');
 
     const refreshStart = js.indexOf('function refreshSearchMatches');
     const refreshEnd = js.indexOf('function updateEmptyState', refreshStart);
@@ -3783,6 +3820,28 @@ describe('navigation persistence contracts', () => {
     expect(navBlock).toContain('pendingLiveRows.concat(state.rows, heldSnapshotRows)');
     expect(navBlock).toContain("'Page navigated; kept '");
     expect(navBlock).toContain("' response bodies were not retrieved in time.'");
+    // DevTools forgets request ids on any URL change, pushState included;
+    // bodies it still holds are read back. The HAR is read again after each
+    // batch of bodies, so a same-URL request that started meanwhile drops
+    // the body; Clear does not end the read-back of rows Undo can restore.
+    expect(navBlock).toContain('if (navigatedBodyRows.length > 0) readBackNavigatedBodies(navigatedBodyRows, statusGeneration);');
+    const planAt = navBlock.indexOf('const planned = planNavigatedBodyReads(rows, before?.[0]?.entries)');
+    const bodyAt = navBlock.indexOf('readFromDevtools((done) => resourcesByUrl.get(row.url).getContent(done))');
+    const afterAt = navBlock.indexOf('const after = await readFromDevtools((done) => network.getHAR(done));');
+    const restoreAt = navBlock.indexOf('const restored = restoreNavigatedBodies(batch, bodies, after[0]?.entries);');
+    expect(planAt).toBeGreaterThan(-1);
+    expect(bodyAt).toBeGreaterThan(planAt);
+    expect(afterAt).toBeGreaterThan(bodyAt);
+    expect(restoreAt).toBeGreaterThan(afterAt);
+    expect(navBlock).not.toContain('cutoff !== pendingCaptureCutoff');
+    // Rows that can never be read back cost no DevTools call, which matters
+    // for reads that fail one by one after the URL change.
+    expect(navBlock).toContain('if (!rows.some(canReadBackNavigatedBody)) return;');
+    expect(navBlock).toContain('readBackNavigatedBodies(rows, null);');
+    // The status line counts bodies actually read back, and never replaces a
+    // newer status.
+    expect(navBlock).toContain('if (restored.length > 0 && statusGeneration === generation) {');
+    expect(navBlock).toContain('reportNavigation(rows.length - restoredCount);');
     // The listener may mark bodies, but must never drop rows.
     for (const forbidden of [
       'removeRowsFromState(',
@@ -4049,6 +4108,42 @@ describe('method badge contracts', () => {
     expect(css).toContain('.method-badge{display:inline-block;text-align:left;padding:1px 0;');
     expect(css).not.toMatch(/\.grid tbody tr\.method-[A-Z]+ \.method-badge\{[^}]*background:/);
     expect(js).toContain("contentHost.className = 'method-badge';");
+  });
+});
+
+describe('responses served without the network', () => {
+  const dictionaryStart = js.indexOf('const UI_TEXT = {');
+  const dictionary = js.slice(dictionaryStart, js.indexOf('\n  };', dictionaryStart));
+  const entry = (key) => {
+    const match = dictionary.match(new RegExp('^ {4}' + key + ": \\{\\n {6}en: '([^']*)',\\n {6}ja: '([^']*)',\\n {4}\\},", 'm'));
+    expect(match).not.toBeNull();
+    return { en: match[1], ja: match[2] };
+  };
+
+  test('the Size cell shows a short translated tag with a translated tooltip', () => {
+    expect(js).toContain("} else if (c.id === 'size' && normalizeServedFrom(row.servedFrom)) {");
+    expect(js).toContain("tag.className = 'served-from-tag';");
+    expect(js).toContain("tag.setAttribute('data-i18n', keys.tag);");
+    expect(js).toContain("td.setAttribute('data-i18n-title', keys.title);");
+    // The tag must fit the 72px Size column; the label and tooltip spell it out.
+    for (const source of ['Memory', 'Disk', 'ServiceWorker']) {
+      for (const text of Object.values(entry('sizeServedFrom' + source + 'Tag'))) expect(text.length).toBeLessThanOrEqual(6);
+      expect(entry('sizeServedFrom' + source).en).toMatch(/cache|service worker/);
+      expect(entry('sizeServedFrom' + source + 'Title').ja).toMatch(/。$/);
+    }
+    expect(css).toContain('.served-from-tag{display:inline-block;max-width:100%;box-sizing:border-box;overflow:hidden;');
+    expect(css).not.toMatch(/\.served-from-tag\{[^}]*background/);
+  });
+
+  test('the details summary names the source and the status bar counts only transferred bytes', () => {
+    expect(js).toContain("addItem(uiText(keys.label), 'details-summary-served-from', uiText(keys.title));");
+    expect(js).toContain('state.visibleBytes += rowsToShow.reduce((total, row) => total + getTransferredBytes(row), 0);');
+    expect(js).toContain('const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);');
+    expect(js).toContain('for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);');
+    expect(js).not.toContain('total + (row.size || 0)');
+    // Evicting a row takes back only what it added to the total.
+    expect(js).toContain('(total, row) => total + (evictedSet.has(row) ? getTransferredBytes(row) : 0),');
+    expect(js).toContain("{ name: 'Size',     valueA: formatRowSizeText(rowA), valueB: formatRowSizeText(rowB),");
   });
 });
 
@@ -4754,14 +4849,20 @@ describe('audit layout and contrast contracts', () => {
     // attached: inline, the arrow was the last thing in the line box and the
     // header's own ellipsis ate it; parked at the right edge it survived but
     // sat a whole cell away from the label it annotates on a wide column.
-    // A sorted header is a flex row instead — one shrinking label, one rigid
-    // arrow beside it.
+    // A sorted header wraps them in a flex row instead — one shrinking label,
+    // one rigid arrow beside it. The th itself stays a table cell: as a flex
+    // box it left the header row and scrolled away with the rows.
+    expect(js).toContain("          content.className = 'column-header-content';");
+    expect(js).toContain('          content.append(label, indicator);');
     expect(js).toContain("          th.classList.add('is-sorted');");
-    expect(css).toContain('.title-row th.is-sorted{display:flex;align-items:center;gap:0.25em}');
+    expect(css).toContain(
+      '.title-row th.is-sorted .column-header-content{display:flex;align-items:center;gap:0.25em;min-width:0}',
+    );
     expect(css).toContain(
       '.title-row th.is-sorted .column-header-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     );
     expect(css).toContain('.title-row th.is-sorted .sort-indicator{flex:none}');
+    expect(css).not.toContain('.title-row th.is-sorted{display:flex');
     expect(css).not.toContain('.sort-indicator{position:absolute');
 
     // B4. Waterfall's two remaining raw reads: a column the reader enabled and

@@ -4,11 +4,20 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- 🐛 **Requests before opening** — Show the requests DevTools recorded before the Network+ tab was first opened.
+- 🐛 **Startup status** — Stop announcing the stored language each time the panel opens.
+- 🐛 **Unfinished responses** — List responses DevTools has not finished, including fetches whose body the page never reads, and finish them in place.
+- 🐛 **Failed requests** — Show refused, CORS-blocked and canceled requests as Failed or Canceled with their network error, not as status 0 or 200.
+- ⚡ **Search while streaming** — Keep the panel responsive with a search keyword active as traffic and response bodies arrive.
+- 🐛 **Bodies after URL changes** — Keep response bodies readable when a page changes its URL with pushState or opens a new page before DevTools reports it.
+- 🐛 **Sorted column header** — Keep the header of the sorted column pinned at the top of the grid with the others while the rows scroll.
+- ✨ **Cache and service worker responses** — Mark responses served from the memory cache, disk cache or a service worker, and leave them out of the transferred total.
 - ✨ **SSE over fetch** — Record event streams that pages read with fetch, such as chat replies, as SSE rows while they are still open.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.
 - 🔧 **Release safety** — Test the merged commit before publishing, skip versions already live on Edge, and submit to Chrome even when Edge fails.
+- 🐛 **WebSocket sent messages** — Keep sent messages such as chat prompts in Messages and its search after long streamed replies.
 
 ## v1.20.0 - 2026-11-19
 

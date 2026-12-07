@@ -1207,6 +1207,92 @@ browserTest(
 );
 
 browserTest(
+  'receiving mirror rows show their status code, refresh in place and finish',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable, query: '?view=window&src=7', initScript: VIEWER_STUB,
+    });
+    const receiving = (id, time) => ({ ...wireRow(id), pending: true, receiving: true, time });
+    const pending = (id) => ({ ...wireRow(id), pending: true, time: 0, response: { status: 0, headers: [], content: {} } });
+    const state = (id) => evaluate(page.cdp, `(() => {
+      const cell = (col) => document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="' + col + '"]');
+      return [cell('status').textContent, cell('status').title.includes('still arriving'), cell('duration').textContent];
+    })()`);
+    try {
+      await attachScriptedHostPort(page.cdp);
+      await sendSnapshot(page.cdp, [receiving(1, 40), wireRow(2)], syncControl());
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=status]')?.textContent === '200'")).toBe(true);
+      expect(await state(1)).toEqual(['200', true, '40 ms']);
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify(receiving(1, 900))} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=duration]')?.textContent === '900 ms'")).toBe(true);
+      // A delayed push from before the headers never turns it back into Pending.
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify(pending(1))} }); true`);
+      await delay(100);
+      expect(await state(1)).toEqual(['200', true, '900 ms']);
+      await evaluate(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"]').click(); true");
+      expect(await waitForImportResult(page.cdp, "document.querySelector('.details-summary-status')?.textContent === '200 · receiving'")).toBe(true);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#res-body').textContent.includes('The response is still arriving.')")).toBe(true);
+      expect(await evaluate(page.cdp, "window.__sentToHost.filter((m) => m.type === 'body-request').length")).toBe(0);
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify({ ...wireRow(1), time: 1500 })} }); true`);
+      expect(await waitForImportResult(page.cdp, "!document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=status]').title.includes('still arriving')")).toBe(true);
+      expect(await state(1)).toEqual(['200', false, '1.50 s']);
+      // A row DevTools never finished explains its body and asks for none.
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify({ ...wireRow(3), unfinished: true })} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"]') !== null")).toBe(true);
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify(receiving(3, 50))} }); true`);
+      await evaluate(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"]').click(); true");
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#res-body').textContent.includes('DevTools never finished this response')")).toBe(true);
+      expect(await state(3)).toEqual(['200', false, '120 ms']);
+      expect(await evaluate(page.cdp, "window.__sentToHost.filter((m) => m.type === 'body-request' && m.rowId === 3).length")).toBe(0);
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify({ ...wireRow(3), time: 300 })} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"] [data-col-id=duration]')?.textContent === '300 ms'")).toBe(true);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'failed mirror rows show the failure and ask the host for no body',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable, query: '?view=window&src=7', initScript: VIEWER_STUB,
+    });
+    const failed = (id, status, error) => ({
+      ...wireRow(id),
+      response: { ...wireRow(id).response, status, statusText: status ? 'OK' : '', bodySize: 0,
+        content: { mimeType: 'x-unknown', size: 0 }, _error: error },
+    });
+    const cell = (id) => evaluate(page.cdp, `(() => {
+      const td = document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="status"]');
+      return [td.textContent, td.title, td.closest('tr').classList.contains('request-failed')];
+    })()`);
+    try {
+      await attachScriptedHostPort(page.cdp);
+      await sendSnapshot(page.cdp, [failed(1, 200, 'net::ERR_FAILED'), wireRow(2)], syncControl());
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=status]')?.textContent === 'Failed'")).toBe(true);
+      expect(await cell(1)).toEqual(['Failed', 'net::ERR_FAILED · HTTP 200', true]);
+      expect(await cell(2)).toEqual(['200', '200', false]);
+      // A pending row that fails finishes as a failed row.
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify({ ...wireRow(3), pending: true, time: 0, response: { status: 0, headers: [], content: {} } })} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"] [data-col-id=status]')?.textContent === 'Pending'")).toBe(true);
+      await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify(failed(3, 0, 'net::ERR_ABORTED'))} }); true`);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"3\"] [data-col-id=status]')?.textContent === 'Canceled'")).toBe(true);
+      await evaluate(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"]').click(); true");
+      expect(await waitForImportResult(page.cdp, "document.querySelector('.details-summary-status')?.textContent === 'Failed · net::ERR_FAILED'")).toBe(true);
+      await evaluate(page.cdp, "document.getElementById('res-tab-body').click(); true");
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#res-body').textContent.includes('The request failed, so there is no response body.')")).toBe(true);
+      await delay(100);
+      expect(await evaluate(page.cdp, "window.__sentToHost.filter((m) => m.type === 'body-request' && m.rowId !== 2).length")).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'the hidden host polls on request only from a connected capable viewer',
   async () => {
     const page = await launchPanelPage({
@@ -1268,6 +1354,50 @@ browserTest(
       const polls = await evaluate(page.cdp, 'window.__harPolls');
       await delay(1100);
       expect(await evaluate(page.cdp, 'window.__harPolls')).toBe(polls);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the host pushes receiving rows to the viewer, refreshes them and settles a dropped one',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: HOST_STUB + `
+        chrome.storage.local.get = (keys, cb) => setTimeout(() => cb({ 'networkPlus.webSocketCapture': 'off' }), 0);
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1; setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    const drive = (message) => evaluate(page.cdp, `window.__hostPortListener(${JSON.stringify(message)}); true`);
+    const pushed = () => evaluate(page.cdp, `window.__fromHost.filter((m) => m.type === 'row')
+      .map((m) => [m.row.id, m.row.pending === true, m.row.receiving === true, m.row.unfinished === true, m.row.time])`);
+    try {
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#wsCaptureBtn:not([hidden])[aria-pressed=false]') !== null")).toBe(true);
+      await drive({ type: 'hello', protocolVersion: 2, pendingRows: true });
+      // The first sample adds what DevTools recorded earlier; start after it.
+      expect(await waitForImportResult(page.cdp, 'window.__harPolls >= 2')).toBe(true);
+      await evaluate(page.cdp, `(() => {
+        const started = new Date(Date.now() + 5).toISOString();
+        window.__entry = (time) => ({
+          startedDateTime: started, time,
+          request: { method: 'GET', url: 'https://mirror.example.test/unread', headers: [] },
+          response: { status: 200, statusText: 'OK', headers: [], content: { size: 10, mimeType: 'text/plain' } },
+        });
+        window.__harEntries = [window.__entry(5)]; return true;
+      })()`);
+      expect(await waitForImportResult(page.cdp, "window.__fromHost.some((m) => m.type === 'row' && m.row.receiving === true)")).toBe(true);
+      await evaluate(page.cdp, 'window.__harEntries = [window.__entry(400)]; true');
+      expect(await waitForImportResult(page.cdp, "window.__fromHost.some((m) => m.type === 'row' && m.row.time === 400)")).toBe(true);
+      await evaluate(page.cdp, 'window.__harEntries = []; true');
+      expect(await waitForImportResult(page.cdp, "window.__fromHost.filter((m) => m.type === 'row').at(-1).row.pending !== true")).toBe(true);
+      expect(await pushed()).toEqual([[1, true, true, false, 5], [1, true, true, false, 400], [1, false, false, true, 400]]);
     } finally {
       await page.close();
     }
