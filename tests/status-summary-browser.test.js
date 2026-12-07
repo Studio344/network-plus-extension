@@ -8866,7 +8866,7 @@ browserTest(
 );
 
 browserTest(
-  'a short panel keeps Close in view in Settings and fits it in three columns when it is wide enough',
+  'a short panel keeps Close in view in Settings and fits it in columns when it is wide enough',
   async () => {
     const page = await launchPanelPage({
       executable: browserExecutable,
@@ -8944,6 +8944,13 @@ browserTest(
         select.value = 'en';
         select.dispatchEvent(new Event('change', { bubbles: true }));
       })()`);
+      // A session without the SSE section (an imported HAR, say).
+      await evaluate(cdp, `(() => { document.getElementById('sseCaptureSettings').hidden = true; })()`);
+      await settleLayout(cdp);
+      const wideNoSse = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => { document.getElementById('sseCaptureSettings').hidden = false; })()`);
+      await resize(1000, 272);
+      const wideEdge = await evaluate(cdp, MEASURE);
       await resize(760, 272);
       const middle = await evaluate(cdp, MEASURE);
       await resize(554, 272);
@@ -8963,11 +8970,12 @@ browserTest(
 
       const clear = { outside: [], smallTargets: [], overlaps: [] };
       // Five sections, the default unlimited-retention warning shown: the
-      // fullest dialog a live session opens.
+      // fullest dialog a live session opens. From 1000px wide Density and SSE
+      // take a column each, so the SSE help text fits too.
       expect(wide).toMatchObject({
         open: true,
         sections: 5,
-        columns: 3,
+        columns: 4,
         warning: true,
         dialogScrolls: false,
         bodyScrolls: false,
@@ -8976,8 +8984,11 @@ browserTest(
         ...clear,
       });
       // Japanese fits here too; the slack allows for other system fonts.
-      expect(wideJa).toMatchObject({ columns: 3, dialogScrolls: false, closeInView: true, smallTargets: [], overlaps: [] });
+      expect(wideJa).toMatchObject({ columns: 4, dialogScrolls: false, closeInView: true, smallTargets: [], overlaps: [] });
       expect(wideJa.bodyOverflow).toBeLessThanOrEqual(16);
+      // Without the SSE section the groups keep three columns.
+      expect(wideNoSse).toMatchObject({ sections: 4, columns: 3, dialogScrolls: false, bodyScrolls: false, closeInView: true, ...clear });
+      expect(wideEdge).toMatchObject({ sections: 5, columns: 4, dialogScrolls: false, bodyScrolls: false, closeInView: true, ...clear });
       // Narrower columns wrap more text; the sections may scroll, Close stays in view.
       expect(middle).toMatchObject({ columns: 3, dialogScrolls: false, closeInView: true, ...clear });
       // Too narrow for columns: the sections scroll under the title and Close.

@@ -287,9 +287,13 @@
           <section id="sseCaptureSettings" class="settings-section" aria-labelledby="sseCaptureTitle" hidden>
             <h3 id="sseCaptureTitle" data-i18n="settingsSseSection">Server-Sent Events (SSE)</h3>
             <label class="retention-unlimited">
-              <input id="sseCaptureToggle" type="checkbox">
+              <input id="sseCaptureToggle" type="checkbox" aria-describedby="sseCaptureHelp">
               <span data-i18n="settingsSseCapture">Record SSE in this session</span>
             </label>
+            <p id="sseCaptureHelp" data-i18n="settingsSseHelp">Records EventSource and fetch event streams. A stream the page opened before recording started appears only after a reload.</p>
+            <div id="sseReloadActions" class="retention-actions" hidden>
+              <button id="sseReloadBtn" type="button" data-i18n="wsReloadCapture">Reload and record</button>
+            </div>
           </section>
         </div>
         <div class="settings-column">

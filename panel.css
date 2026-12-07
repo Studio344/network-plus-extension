@@ -983,6 +983,7 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .settings-form h2{margin:0;font-size:15px;font-style:normal}
 .settings-section{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--bg)}
 #sseCaptureSettings[hidden]{display:none}
+#sseReloadActions[hidden]{display:none}
 .settings-section h3{margin:0;font-size:12px;font-style:normal;letter-spacing:0.2px}
 .settings-form select{min-height:32px;width:100%;padding:5px 8px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface);color:var(--fg);font:inherit}
 .settings-form select:hover{background:var(--content-bg)}
@@ -1002,11 +1003,12 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 
 .retention-actions button:active,.settings-actions button:active{background:var(--accent-dim);color:var(--text-accent)}
 /* The section groups take no box of their own: a tall panel gets the one-column
-   dialog with Close at the bottom. Below 840 px (one column needs about that
-   with the SSE section, in Japanese) the title and Close share a top row that
-   stays in view while the sections scroll under it. Controls keep a 24px target. */
+   dialog with Close at the bottom. Below 880 px (the one-column dialog needs about
+   870 px of panel with the SSE section and its help, in Japanese) the title and
+   Close share a top row that stays in view while the sections scroll under it.
+   Controls keep a 24px target. */
 .settings-body,.settings-column{display:contents}
-@media (max-height:840px){
+@media (max-height:880px){
   .settings-form{grid-template:auto minmax(0,1fr)/minmax(0,1fr) auto;gap:6px 10px;max-height:calc(100vh - 18px);padding:8px 12px 10px;box-sizing:border-box}
   .settings-form h2{grid-area:1/1;align-self:center}
   .settings-actions{grid-area:1/2}
@@ -1018,7 +1020,7 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 /* Wide enough, the groups become three columns (Language and Theme, Density and
    SSE, Retention), the retention label sits beside its field and Save beside the
    checkbox, so a bottom-docked 272px panel shows the whole dialog. */
-@media (max-height:840px) and (min-width:720px){
+@media (max-height:880px) and (min-width:720px){
   #settingsDialog{width:min(1120px,calc(100vw - 16px))}
   .settings-body{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;column-gap:8px}
   .settings-column{display:grid;gap:6px}
@@ -1027,6 +1029,18 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
   .retention-section>label[for="retentionLimit"],.retention-section>.retention-unlimited{grid-column:1}
   .retention-section>#retentionLimit,.retention-section>.retention-actions{grid-column:2}
   .retention-actions button{white-space:nowrap}
+}
+/* From 1000 px wide, Density and SSE split into columns of their own: with the
+   SSE help text the shared column was the tallest and ran past a 272px panel.
+   The groups size by their text (Language and Theme 1.5, Density and SSE 0.9
+   each, Retention 1.9), so every column stays about 15 px short of the space in
+   English and Japanese; without the SSE section the row has three columns. */
+@media (max-height:880px) and (min-width:1000px){
+  .settings-body{display:flex;align-items:flex-start;gap:8px}
+  .settings-column{flex:1.5 1 0;min-width:0}
+  .settings-column:nth-child(2){display:contents}
+  .settings-column:nth-child(2)>.settings-section{flex:.9 1 0;min-width:0}
+  .settings-column:last-child{flex-grow:1.9}
 }
 /* === Outbound Data Safety === */
 #dataSafetyDialog{position:fixed;inset:0;margin:auto;width:min(460px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;padding:0;border:1px solid var(--control-border);border-radius:10px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-md)}
