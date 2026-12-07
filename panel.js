@@ -4790,7 +4790,7 @@ const _NetworkPlus = (function () {
   }
 
   function canReadResponseBody(row) {
-    return !row._pendingRequest && row._responseBodyIssue !== 'navigation' &&
+    return !row._pendingRequest && !row._unfinishedResponse && row._responseBodyIssue !== 'navigation' &&
       (typeof row._reqObj?.getContent === 'function' ||
         (row._originalHarHasBody && typeof row._readImportedHarEntry === 'function') ||
         (typeof row._mirrorFetchBody === 'function' && row._mirrorBodyConnected?.() !== false));
@@ -5501,8 +5501,8 @@ const _NetworkPlus = (function () {
       if (start === null || start < first || start >= end) continue;
       const bin = bins[Math.min(bins.length - 1, Math.floor((start - first) / width))];
       bin.count += 1;
-      const statusClass = classifyStatusClass(row.status);
-      if (!row._pendingRequest && (statusClass === '4xx' || statusClass === '5xx')) bin.errors += 1;
+      const statusClass = classifyRequestFacet(row);
+      if (statusClass === '4xx' || statusClass === '5xx') bin.errors += 1;
     }
     const peak = bins.reduce((best, bin) => bin.errors > (best?.errors || 0) ? bin : best, null);
     return { bins, untimed, peak, range, fullRange };
@@ -5525,7 +5525,7 @@ const _NetworkPlus = (function () {
       startsAt: (clippedStart - range.start) / span,
       width: Math.max(0, clippedEnd - clippedStart) / span,
       duration,
-      statusClass: row._pendingRequest ? 'pending' : classifyStatusClass(row.status),
+      statusClass: classifyRequestFacet(row),
     };
   }
 
@@ -5741,6 +5741,8 @@ const _NetworkPlus = (function () {
     sort: { ...DEFAULT_SORT },
     nextId: 1,
     paused: false,
+    // Set whenever recording stops; the next live sample consumes it.
+    recordingInterrupted: false,
     autoScroll: true,
     clearUndoSnapshot: null,
     sampleCaptureActive: false,
@@ -9609,6 +9611,18 @@ const _NetworkPlus = (function () {
       en: 'Waiting for the response to finish.',
       ja: 'レスポンスの完了を待っています。',
     },
+    statusReceivingShort: {
+      en: 'receiving',
+      ja: '受信中',
+    },
+    statusReceivingResponse: {
+      en: 'The response is still arriving. DevTools never finishes a response whose body the page does not read.',
+      ja: 'レスポンスを受信中です。ページが本文を読まないレスポンスは、DevTools 上で完了しません。',
+    },
+    statusUnfinishedResponse: {
+      en: 'DevTools never finished this response, so its body is not available.',
+      ja: 'DevTools がこのレスポンスを完了しなかったため、本文はありません。',
+    },
     statusCapturing: {
       en: 'Capturing...',
       ja: 'キャプチャ中...',
@@ -9938,6 +9952,8 @@ const _NetworkPlus = (function () {
     [HAR_EXPLICIT_RESPONSE_REASON, 'reasonHarExplicitResponse'],
     [BODY_UNAVAILABLE_REASON, 'reasonBodyUnavailable'],
     [UI_TEXT.statusPendingResponse.en, 'statusPendingResponse'],
+    [UI_TEXT.statusReceivingResponse.en, 'statusReceivingResponse'],
+    [UI_TEXT.statusUnfinishedResponse.en, 'statusUnfinishedResponse'],
     [UI_TEXT.importReasonSessionDisconnected.en, 'importReasonSessionDisconnected'],
     [UI_TEXT.importReasonSessionDisconnectedBeforeResponse.en, 'importReasonSessionDisconnectedBeforeResponse'],
   ]);
@@ -10590,8 +10606,9 @@ const _NetworkPlus = (function () {
     state.filteredRows = state.requestScopeRows ? scopeRows.filter(matchesRequestFacets) : scopeRows;
   }
 
+  // A response that is still arriving already has its status code.
   function classifyRequestFacet(row) {
-    return row._pendingRequest === true ? 'pending' : classifyStatusClass(row.status);
+    return row._pendingRequest === true && !row._receivingResponse ? 'pending' : classifyStatusClass(row.status);
   }
 
   function hasRequestFacets() {
@@ -10952,6 +10969,8 @@ const _NetworkPlus = (function () {
         ...(row.responseContentState === 'omitted' ? { omitted: true } : {}),
       } } : {}),
       ...(row._pendingRequest ? { pending: true } : {}),
+      ...(row._pendingRequest && row._receivingResponse ? { receiving: true } : {}),
+      ...(row._unfinishedResponse ? { unfinished: true } : {}),
       ...(row._overviewUnknownStart ? { overviewUnknownStart: true } : {}),
       ...(row._overviewUnknownDuration ? { overviewUnknownDuration: true } : {}),
       ...(row._wsArchive ? { wsArchive: true } : {}),
@@ -14660,7 +14679,7 @@ const _NetworkPlus = (function () {
     const methodClass = methodClassToken(row.method);
     if (methodClass) tr.classList.add(methodClass);
     // Status code row class
-    const statusClass = row._pendingRequest ? 'pending' : classifyStatusClass(row.status);
+    const statusClass = classifyRequestFacet(row);
     if (statusClass !== 'other') tr.classList.add('status-' + statusClass);
 
     const visibleCols = getEffectiveVisibleColumns();
@@ -14697,6 +14716,9 @@ const _NetworkPlus = (function () {
           }
           if (txt) td.title = txt;
         }
+      } else if (c.id === 'status' && row._pendingRequest && row._receivingResponse) {
+        td.textContent = String(row.status);
+        td.title = uiText('statusReceivingResponse');
       } else if (c.id === 'status' && row._pendingRequest) {
         td.setAttribute('data-i18n', 'statusPendingRequest');
         td.textContent = uiText('statusPendingRequest');
@@ -17234,6 +17256,7 @@ const _NetworkPlus = (function () {
   }
 
   function updateRecordState(announceStatus) {
+    if (state.paused || state.sampleCaptureActive) state.recordingInterrupted = true;
     const pauseBtn = $('#pauseBtn');
     const topbar = $('.topbar');
     if (!pauseBtn || !topbar) return;
@@ -18809,7 +18832,13 @@ const _NetworkPlus = (function () {
       if (titleText) item.title = titleText;
       strip.appendChild(item);
     };
-    if (row._pendingRequest) {
+    if (row._pendingRequest && row._receivingResponse) {
+      addItem(
+        row.status + ' · ' + uiText('statusReceivingShort'),
+        'details-summary-status details-summary-status--pending',
+        uiText('statusReceivingResponse'),
+      );
+    } else if (row._pendingRequest) {
       addItem(uiText('statusPendingRequest'), 'details-summary-status details-summary-status--pending');
     } else if (isLiveStreamRow(row) || row._mirrorStreamRevision != null) {
       addItem(row.statusText, 'details-summary-status details-summary-status--other');
@@ -20585,7 +20614,7 @@ const _NetworkPlus = (function () {
     const mirrorLimit = typeof row._mirrorFetchBody === 'function' &&
       (display.label === 'omitted' || /per-body cache limit/.test(display.reason));
     const canSearch = typeof row._reqObj?.getContent === 'function' || canSaveImported || row._responseSearchSource?.id;
-    const canSearchViaMirror = !row._pendingRequest && row._mirrorSearchResponse;
+    const canSearchViaMirror = !row._pendingRequest && !row._unfinishedResponse && row._mirrorSearchResponse;
     if (canSearch || mirrorLimit || canSearchViaMirror) {
       for (const pane of [$('#res-body'), $('#res-raw')]) {
         const message = canSaveImported ? 'largePayloadImported' : canSaveLive ? 'largePayloadLive' : 'largePayloadMirror';
@@ -21120,7 +21149,12 @@ const _NetworkPlus = (function () {
     // The summary strip under the title already states status, protocol,
     // size, and duration; only a value the strip could not show keeps a row.
     const resInfoItems = [];
-    if (row._pendingRequest) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: uiText('statusPendingResponse') });
+    if (row._pendingRequest && row._receivingResponse) {
+      resInfoItems.push({
+        key: uiText('detailsInfoStatus'),
+        value: [row.status, row.statusText, '· ' + uiText('statusReceivingShort')].filter(Boolean).join(' '),
+      });
+    } else if (row._pendingRequest) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: uiText('statusPendingResponse') });
     else if (!summaryPlan.status) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: row.status + ' ' + (row.statusText || '') });
     if (!summaryPlan.protocol) resInfoItems.push({ key: uiText('detailsInfoProtocol'), value: row.protocol || '' });
     if (!summaryPlan.size) resInfoItems.push({ key: uiText('detailsInfoSize'), value: fmtBytes(row.size) });
@@ -21903,6 +21937,9 @@ const _NetworkPlus = (function () {
     let pendingLiveFrame = false;
     let pendingScrollToBottom = false;
     let pendingCaptureCutoff = 0;
+    // Clear alone, not navigation: a page's own requests can start a moment
+    // before its navigation reaches the panel.
+    let clearCaptureCutoff = 0;
     let pollPendingRequests = () => {};
     let readNativeWebSocketSnapshot = () => {};
     let finishNativeWebSocket = () => false;
@@ -22177,6 +22214,7 @@ const _NetworkPlus = (function () {
     // [U4] Clear — reset visible working state and retain one bounded Undo snapshot.
     clearButton.addEventListener('click', () => {
       pendingCaptureCutoff = Date.now();
+      clearCaptureCutoff = pendingCaptureCutoff;
       state.clearWsFullFrames?.();
       commitPendingLiveRows();
       disposeClearUndoSnapshot('clear');
@@ -24827,6 +24865,11 @@ const _NetworkPlus = (function () {
       // shared by several entries stay ambiguous (null) and are left alone.
       let startupSeedPending = !state.paused && !state.sampleCaptureActive;
       const seededByKey = new Map();
+      // Every key that already has a row or a finished event. An entry that
+      // leaves the HAR never returns, so the HAR alone prunes this set; with
+      // no cap, a request that finished long ago is never taken for one that
+      // is still receiving its body.
+      const accountedKeys = new Set();
       let finishedDuringPoll = null;
       const requestKey = (entry) => JSON.stringify([
         entry.startedDateTime, entry.request && entry.request.method, entry.request && entry.request.url,
@@ -24855,6 +24898,7 @@ const _NetworkPlus = (function () {
       };
       const rememberFinished = (key) => {
         if (finishedDuringPoll) finishedDuringPoll.add(key);
+        accountedKeys.add(key);
         finishedKeys.add(key);
         if (finishedKeys.size > 4096) finishedKeys.delete(finishedKeys.values().next().value);
       };
@@ -24871,18 +24915,36 @@ const _NetworkPlus = (function () {
       const samplePendingRequests = (log, recentCompletions) => {
         if (state.paused || state.sampleCaptureActive || !log || !Array.isArray(log.entries)) return;
         const observed = new Map();
+        // Responses DevTools has not finished: still downloading, or a fetch
+        // whose body the page never reads, which DevTools never finishes and
+        // never reports. Event streams belong to stream capture.
+        const receiving = new Map();
+        const present = new Set();
         for (const entry of log.entries) {
           if (!entry || !entry.request || !entry.response || !entry.startedDateTime) continue;
           // WebSocket handshakes and frames have their own row identity.
           if (isWebSocketRequest(entry.request.method, entry.request.url, entry.response.status, entry.response.headers)) continue;
           const key = requestKey(entry);
+          present.add(key);
           if (finishedKeys.has(key) || recentCompletions.has(key)) continue;
           if (observed.has(key)) observed.set(key, null);
           else if (entry.response.status === 0 && entry.time === 0 && !entry._error && !entry.response._error) observed.set(key, entry);
           else observed.set(key, false);
+          if (entry.response.status > 0 && !isEventStreamEntry(entry)) receiving.set(key, entry);
+        }
+        for (const key of accountedKeys) {
+          if (!present.has(key) && !recentCompletions.has(key)) accountedKeys.delete(key);
+        }
+        if (state.recordingInterrupted) {
+          // Responses that arrived while recording was off stay unrecorded.
+          state.recordingInterrupted = false;
+          for (const key of receiving.keys()) {
+            if (!pendingByKey.has(key)) accountedKeys.add(key);
+          }
         }
         for (const [key, row] of seededByKey) {
-          if (row && !isCurrentPending(row)) seededByKey.delete(key);
+          // A shared key is forgotten once it leaves the HAR.
+          if (row ? !isCurrentPending(row) : !present.has(key)) seededByKey.delete(key);
         }
         let removed = false;
         for (const [key, row] of pendingByKey) {
@@ -24892,6 +24954,10 @@ const _NetworkPlus = (function () {
           }
           if (state.activeRows.has(row) && (!observed.has(key) || observed.get(key) === null)) {
             pendingByKey.delete(key);
+            if (row._receivingResponse) {
+              settleReceivingRow(key, row, observed.get(key) === null);
+              continue;
+            }
             removePendingRow(row);
             removed = true;
           }
@@ -24904,12 +24970,69 @@ const _NetworkPlus = (function () {
           row.responseContentState = 'unavailable';
           row.responseContentReason = UI_TEXT.statusPendingResponse.en;
           pendingByKey.set(key, row);
+          accountedKeys.add(key);
           pendingLiveRows.push(row);
           notifyMirrorRowCaptured(row);
           added = true;
         }
+        const refreshed = [];
+        for (const [key, entry] of receiving) {
+          if (observed.get(key) === null) {
+            accountedKeys.add(key);
+            continue;
+          }
+          const row = pendingByKey.get(key);
+          if (row) {
+            if (!isCurrentPending(row)) continue;
+            const headersArrived = !row._receivingResponse;
+            if (!refreshReceivingRow(row, entry)) continue;
+            const shown = state.activeRows.has(row);
+            if (headersArrived) completedRows.add(row);
+            else if (shown) refreshed.push(row);
+            // Rows held for Undo after Clear stay out of the pop-out.
+            if (shown || pendingLiveRows.includes(row)) notifyMirrorRowCaptured(row, headersArrived);
+            continue;
+          }
+          if (accountedKeys.has(key) || seededByKey.has(key)) continue;
+          accountedKeys.add(key);
+          if (Date.parse(entry.startedDateTime) <= clearCaptureCutoff) continue;
+          const created = buildRowFromRequest(entry);
+          refreshReceivingRow(created, entry);
+          pendingByKey.set(key, created);
+          pendingLiveRows.push(created);
+          notifyMirrorRowCaptured(created);
+          added = true;
+        }
         if (removed) renderPendingChanges();
         if (added) scheduleLiveRows(false);
+        if (completedRows.size > 0) repaintCompletedRows();
+        // A growing duration or size repaints only its own row.
+        else if (refreshed.length > 0) replaceRenderedRowStates(refreshed);
+      };
+      // A response that had arrived stays like a finished row when DevTools
+      // drops its entry or the page navigates. A late finish completes it.
+      const settleReceivingRow = (key, row, ambiguous = false) => {
+        Object.assign(row, {
+          _pendingRequest: false,
+          _receivingResponse: false,
+          _unfinishedResponse: true,
+          responseContentState: 'unavailable',
+          responseContentReason: UI_TEXT.statusUnfinishedResponse.en,
+        });
+        // A key shared by several entries never attaches another response.
+        seededByKey.set(key, ambiguous ? null : row);
+        completedRows.add(row);
+        notifyMirrorRowCaptured(row, true);
+      };
+      const refreshReceivingRow = (row, entry) => {
+        const before = row._receivingResponse ? [row.status, row.size, row.duration].join() : null;
+        Object.assign(row, buildRowFromRequest(entry, row.id), {
+          _pendingRequest: true,
+          _receivingResponse: true,
+          responseContentState: 'unavailable',
+          responseContentReason: UI_TEXT.statusReceivingResponse.en,
+        });
+        return before !== [row.status, row.size, row.duration].join();
       };
       const isEventStreamEntry = (entry) => {
         const contentType = entry.response.content && entry.response.content.mimeType;
@@ -24932,6 +25055,7 @@ const _NetworkPlus = (function () {
           if (isEventStreamEntry(entry)) continue;
           const key = requestKey(entry);
           if (finishedKeys.has(key) || pendingByKey.has(key)) continue;
+          accountedKeys.add(key);
           const row = buildRowFromRequest(entry);
           seededByKey.set(key, seededByKey.has(key) ? null : row);
           pendingLiveRows.push(row);
@@ -25003,7 +25127,7 @@ const _NetworkPlus = (function () {
         // Only newly encountered requests are suppressed while paused.
         if (provisional && isCurrentPending(provisional)) {
           const replacement = buildRowFromRequest(request, provisional.id);
-          Object.assign(provisional, replacement, { _pendingRequest: false });
+          Object.assign(provisional, replacement, { _pendingRequest: false, _receivingResponse: false, _unfinishedResponse: false });
           if (state.activeRows.has(provisional) || pendingLiveRows.includes(provisional)) {
             completedRows.add(provisional);
             repaintCompletedRows();
@@ -25046,9 +25170,14 @@ const _NetworkPlus = (function () {
           for (const [key, row] of pendingByKey) {
             if (!state.activeRows.has(row) && !pendingLiveRows.includes(row)) continue;
             pendingByKey.delete(key);
+            if (row._receivingResponse) {
+              settleReceivingRow(key, row);
+              continue;
+            }
             removePendingRow(row);
             removedPending = true;
           }
+          if (completedRows.size > 0) repaintCompletedRows();
           if (removedPending) renderPendingChanges();
           const heldSnapshotRows = state.clearUndoSnapshot ? state.clearUndoSnapshot.rows : [];
           const navigatedBodyRows = markUnfetchedRowsForNavigation(
@@ -25173,10 +25302,17 @@ const _NetworkPlus = (function () {
           }
         }
         row._pendingRequest = wireRow.pending === true;
+        row._receivingResponse = row._pendingRequest && wireRow.receiving === true;
         if (Number.isSafeInteger(wireRow.streamRevision)) row._mirrorStreamRevision = wireRow.streamRevision;
         if (row._pendingRequest) {
           row.responseContentState = 'unavailable';
-          row.responseContentReason = UI_TEXT.statusPendingResponse.en;
+          row.responseContentReason = row._receivingResponse
+            ? UI_TEXT.statusReceivingResponse.en : UI_TEXT.statusPendingResponse.en;
+        }
+        row._unfinishedResponse = !row._pendingRequest && wireRow.unfinished === true;
+        if (row._unfinishedResponse) {
+          row.responseContentState = 'unavailable';
+          row.responseContentReason = UI_TEXT.statusUnfinishedResponse.en;
         }
         row._mirrorBodyConnected = () => activeMirrorPort !== null;
         row._mirrorFetchBody = () =>
@@ -25244,9 +25380,19 @@ const _NetworkPlus = (function () {
       const mirrorChangedRows = new Set();
       let mirrorUpdateFrame = false;
       const updateExistingMirrorRow = (row, wireRow, session) => {
-        if (row._pendingRequest && wireRow.pending !== true) {
+        // A finished or settled push replaces a pending row, and a finished
+        // push replaces a settled one.
+        if (wireRow.pending !== true && (row._pendingRequest || (row._unfinishedResponse && wireRow.unfinished !== true))) {
           Object.assign(row, buildViewerRowFromWire(wireRow, session));
           return true;
+        }
+        // A response that is still arriving refreshes its status, size and
+        // duration. A delayed push never turns it back into a Pending row.
+        if (row._pendingRequest && wireRow.receiving === true) {
+          const next = buildViewerRowFromWire(wireRow, session);
+          const changed = !row._receivingResponse || ['status', 'size', 'duration'].some((key) => row[key] !== next[key]);
+          if (changed) Object.assign(row, next);
+          return changed;
         }
         if (row._mirrorStreamRevision == null || !Number.isSafeInteger(wireRow.streamRevision) ||
             wireRow.streamRevision <= row._mirrorStreamRevision) return false;
