@@ -5,7 +5,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 ## Unreleased
 
 - 🐛 **Requests before opening** — Show the requests DevTools recorded before the Network+ tab was first opened.
-- 🐛 **Startup status** — Stop announcing the stored language each time the panel opens.
+- 🐛 **Startup status** — Stop announcing the stored language and theme each time the panel opens.
 - 🐛 **Unfinished responses** — List responses DevTools has not finished, including fetches whose body the page never reads, and finish them in place.
 - 🐛 **Failed requests** — Show refused, CORS-blocked and canceled requests as Failed or Canceled with their network error, not as status 0 or 200.
 - ⚡ **Search while streaming** — Keep the panel responsive with a search keyword active as traffic and response bodies arrive.
