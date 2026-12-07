@@ -17074,12 +17074,16 @@ const _NetworkPlus = (function () {
           indicator.className = 'sort-indicator';
           indicator.setAttribute('aria-hidden', 'true');
           indicator.textContent = sortState === 'ascending' ? ' ▲' : ' ▼';
-          th.appendChild(indicator);
-          // The stylesheet parks the arrow at the right edge and gives the
-          // label a gutter to shrink into. Inline, the arrow was simply the
-          // last thing in the line box and the ellipsis ate it: a column no
-          // wider than its own label announced its sort to a screen reader
-          // and showed nothing at all on screen.
+          // Inline, the arrow was simply the last thing in the line box and
+          // the ellipsis ate it: a column no wider than its own label
+          // announced its sort to a screen reader and showed nothing at all
+          // on screen. The stylesheet makes this wrapper a row in which only
+          // the label shrinks. The th itself stays a table cell, which
+          // position: sticky needs to keep the header at the top.
+          const content = document.createElement('span');
+          content.className = 'column-header-content';
+          content.append(label, indicator);
+          th.appendChild(content);
           th.classList.add('is-sorted');
         }
       }

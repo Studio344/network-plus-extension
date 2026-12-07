@@ -687,12 +687,14 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 /* The sort arrow is the whole on-screen explanation of the row order, so it is never
    the part the ellipsis eats — and it annotates the label, so it stays beside it at
    every column width rather than parked at the far edge of a 1200px Path. A sorted
-   header is therefore a flex row: the label is the only item allowed to shrink and
-   carries the ellipsis itself (the th's own no longer reaches it), and the arrow is a
-   rigid sibling immediately after it. Unsorted headers stay plain blocks with the
-   block ellipsis they always had. The gap is em because the label it separates is
-   text and a wide fallback font makes it wider. */
-.title-row th.is-sorted{display:flex;align-items:center;gap:0.25em}
+   header therefore wraps its label and arrow in a flex row: the label is the only item
+   allowed to shrink and carries the ellipsis itself (the th's own no longer reaches
+   it), and the arrow is a rigid sibling immediately after it. The th stays a table
+   cell: as a flex box it left the header row, and position:sticky let it scroll away
+   with the rows. Unsorted headers stay plain cells with the ellipsis they always had.
+   The gap is em because the label it separates is text and a wide fallback font makes
+   it wider. */
+.title-row th.is-sorted .column-header-content{display:flex;align-items:center;gap:0.25em;min-width:0}
 .title-row th.is-sorted .column-header-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .title-row th.is-sorted .sort-indicator{flex:none}
 .title-row th.drag-over-left{box-shadow:inset 3px 0 0 var(--accent)}
