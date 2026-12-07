@@ -5188,13 +5188,15 @@ describe('panel density', () => {
     expect(js).toContain("document.documentElement.setAttribute('data-density', 'compact');");
   });
 
-  test('compact only tightens vertical space and keeps 24px targets and whole focus rings', () => {
+  test('compact tightens vertical space, keeps 24px targets and whole focus rings, and lays out the search panel by its width', () => {
     const rules = Array.from(css.matchAll(/^:root\[data-density="compact"\] ([^{]+)\{([^}]*)\}$/gm));
     expect(rules.length).toBeGreaterThanOrEqual(10);
     for (const [, selector, body] of rules) {
-      // Nothing is hidden, moved, resized sideways or set in smaller type.
-      expect([selector, /display|position|width|padding:|padding-inline|margin-inline|font|visibility|overflow/.test(body)])
-        .toEqual([selector, false]);
+      // Nothing is hidden, moved, resized sideways or set in smaller type,
+      // except that the open search panel lays out its own rows (below).
+      const layout = selector.startsWith('.search-panel') ? /position|padding:|padding-inline|margin-inline|font|visibility|overflow/
+        : /display|position|width|padding:|padding-inline|margin-inline|font|visibility|overflow/;
+      expect([selector, layout.test(body)]).toEqual([selector, false]);
       for (const [, px] of body.matchAll(/min-height:(\d+)px/g)) expect([selector, Number(px)]).toEqual([selector, 24]);
       for (const [, offset] of body.matchAll(/outline-offset:(-?\d+)/g)) expect([selector, Number(offset)]).toEqual([selector, 0]);
     }
@@ -5208,7 +5210,15 @@ describe('panel density', () => {
     ]) {
       expect(css).toContain(rule);
     }
+    // The search panel puts its footer beside the keyword rows only when the
+    // panel itself is wide enough, so a longer note never changes the layout.
+    expect(css).toContain(':root[data-density="compact"] .search-panel{display:flex;flex-wrap:wrap;');
+    expect(css).toMatch(/:root\[data-density="compact"\] \.search-panel\{[^}]*container-type:inline-size\}/);
+    expect(css).toContain('@container (min-width:980px){');
+    expect(js).toContain("searchPanel.style.display = shouldShow ? '' : 'none';");
     // The standard layout keeps its own rules unchanged.
+    expect(css).toContain('.search-panel{padding:6px 10px;border-bottom:1px solid var(--border);');
+    expect(css).toContain('.search-panel-footer{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}');
     expect(css).toContain('.topbar button{min-height:32px;padding:5px 12px;');
     expect(css).toContain('.analysis-bar button{display:inline-flex;min-height:27px;');
     expect(css).toContain('.grid tbody td{border-bottom:1px solid transparent;padding:3px 8px;line-height:1.4;');

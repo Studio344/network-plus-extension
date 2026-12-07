@@ -1250,6 +1250,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a short panel shortens the open search panel and puts it on one line when it is wide enough',
+    },
+    {
+      skipped: true,
       title: 'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
     },
     {

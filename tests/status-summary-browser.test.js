@@ -8712,6 +8712,128 @@ browserTest(
 );
 
 browserTest(
+  'a short panel shortens the open search panel and puts it on one line when it is wide enough',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1069,
+      height: 272,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const resize = async (width, height = 272) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const MEASURE = `(() => {
+      const box = (element) => element.getBoundingClientRect();
+      const round = (value) => Math.round(value * 10) / 10;
+      const panel = document.getElementById('searchPanel');
+      const rows = document.getElementById('searchRows');
+      const footer = panel.querySelector('.search-panel-footer');
+      const targets = Array.from(panel.querySelectorAll('button, input.search-keyword-input'))
+        .filter((element) => element.getClientRects().length > 0)
+        .map((element) => [element.id || element.className, round(box(element).height)]);
+      const notice = document.getElementById('searchPanelNotice');
+      // Every control stays inside the panel and clear of the others.
+      const controls = Array.from(panel.querySelectorAll('button, input.search-keyword-input, .search-matches-only, .search-kw-count, #searchPanelNotice'))
+        .filter((element) => element.getClientRects().length > 0)
+        .map((element) => [element.id || element.className, box(element)]);
+      const outer = box(panel);
+      const outside = controls.filter(([, r]) => r.left < outer.left - 0.5 || r.right > outer.right + 0.5 || r.top < outer.top - 0.5 || r.bottom > outer.bottom + 0.5)
+        .map(([name]) => name);
+      const overlaps = [];
+      controls.forEach(([a, r], i) => controls.slice(i + 1).forEach(([b, q]) => {
+        if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1) overlaps.push(a + ' / ' + b);
+      }));
+      return {
+        density: document.documentElement.getAttribute('data-density'),
+        height: round(box(panel).height),
+        outside,
+        overlaps,
+        // One line: the footer starts level with the first keyword row.
+        oneLine: Math.abs(box(footer).top - box(rows).top) < 1,
+        footerBelowRows: box(footer).top >= box(rows).bottom - 0.5,
+        input: round(box(panel.querySelector('.search-keyword-input')).width),
+        notice: round(box(notice).width),
+        smallTargets: targets.filter(([, value]) => value < 24),
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(() => { document.getElementById('searchToggleBtn').click(); })()`);
+      await settleLayout(cdp);
+      const wide = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => { document.getElementById('searchAddBtn').click(); })()`);
+      await settleLayout(cdp);
+      const wideTwo = await evaluate(cdp, MEASURE);
+      // An invalid regular expression adds its error line under the keyword.
+      const typeFirst = (value) => evaluate(cdp, `(() => {
+        const input = document.querySelector('.search-keyword-input');
+        input.value = ${JSON.stringify(value)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await evaluate(cdp, `(() => { document.getElementById('searchOptRegexBtn').click(); })()`);
+      await typeFirst('[');
+      await settleLayout(cdp);
+      const wideError = await evaluate(cdp, `(() => {
+        const error = document.querySelector('.search-keyword-error:not(:empty)');
+        const panel = document.getElementById('searchPanel').getBoundingClientRect();
+        const box = error?.getBoundingClientRect();
+        return { shown: !!error, inside: !!box && box.top >= panel.top && box.bottom <= panel.bottom + 0.5, measure: ${MEASURE} };
+      })()`);
+      await typeFirst('');
+      await evaluate(cdp, `(() => { document.getElementById('searchOptRegexBtn').click(); })()`);
+      await settleLayout(cdp);
+      await resize(900);
+      const narrower = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('densitySelect');
+        select.value = 'standard';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+      await resize(1069);
+      const standard = await evaluate(cdp, MEASURE);
+      // Closing and reopening the panel keeps the layout the stylesheet gives it.
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('densitySelect');
+        select.value = 'auto';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        document.getElementById('searchToggleBtn').click();
+      })()`);
+      await settleLayout(cdp);
+      const closed = await evaluate(cdp, `getComputedStyle(document.getElementById('searchPanel')).display`);
+      await evaluate(cdp, `(() => { document.getElementById('searchToggleBtn').click(); })()`);
+      await settleLayout(cdp);
+      const reopened = await evaluate(cdp, MEASURE);
+
+      const clear = { smallTargets: [], outside: [], overlaps: [] };
+      expect(wide).toMatchObject({ density: 'compact', oneLine: true, ...clear });
+      expect(wide.height).toBeLessThanOrEqual(36);
+      // Room to type, and room for the note (it keeps its full text as a tooltip).
+      expect(wide.input).toBeGreaterThanOrEqual(180);
+      expect(wide.notice).toBeGreaterThanOrEqual(120);
+      // A second keyword (with its remove button) adds one row; the controls
+      // stay beside the first.
+      expect(wideTwo).toMatchObject({ oneLine: true, ...clear });
+      expect(wideTwo.height).toBeLessThanOrEqual(wide.height + 28);
+      expect(wideError).toMatchObject({ shown: true, inside: true, measure: { oneLine: true, ...clear } });
+      // Below the width the one-line layout needs, two tighter lines.
+      expect(narrower).toMatchObject({ density: 'compact', oneLine: false, footerBelowRows: true, ...clear });
+      expect(narrower.height).toBeLessThan(standard.height);
+      // Standard keeps today's layout.
+      expect(standard).toMatchObject({ density: null, oneLine: false, footerBelowRows: true, ...clear });
+      expect(closed).toBe('none');
+      expect(reopened).toMatchObject({ density: 'compact', oneLine: true });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
   async () => {
     const page = await launchPanelPage({
@@ -10949,7 +11071,7 @@ browserTest(
           headers.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
           const fromHeaders = {
             focused: document.activeElement.className,
-            globalSearchVisible: document.querySelector('#searchPanel').style.display === 'block',
+            globalSearchVisible: getComputedStyle(document.querySelector('#searchPanel')).display !== 'none',
           };
           document.querySelector('#searchToggleBtn').click();
           document.querySelector('#req-tab-query').click();
@@ -10958,7 +11080,7 @@ browserTest(
           button.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
           const fromQuery = {
             focused: document.activeElement.className,
-            globalSearchVisible: document.querySelector('#searchPanel').style.display === 'block',
+            globalSearchVisible: getComputedStyle(document.querySelector('#searchPanel')).display !== 'none',
           };
           document.querySelector('#searchToggleBtn').click();
           return { fromHeaders, fromQuery };

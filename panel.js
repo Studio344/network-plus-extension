@@ -24906,7 +24906,9 @@ const _NetworkPlus = (function () {
     function toggleSearchPanel(forceOpen, focusInput) {
       const shouldShow = forceOpen != null ? forceOpen : !searchPanelVisible;
       searchPanelVisible = shouldShow;
-      searchPanel.style.display = shouldShow ? 'block' : 'none';
+      // Shown, the panel takes its display from panel.css: a block, or in
+      // compact density a flex row that can put its controls on one line.
+      searchPanel.style.display = shouldShow ? '' : 'none';
       searchToggleBtn.classList.toggle('active', shouldShow);
       searchToggleBtn.setAttribute('aria-expanded', String(shouldShow));
       if (shouldShow) {

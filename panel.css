@@ -1539,10 +1539,11 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
 
 /* === Compact density === */
 /* panel.js sets html[data-density="compact"] for Settings > Density: Compact, or for
-   Auto while the panel is at most 360px tall (SHORT_PANEL_MEDIA_QUERY). Only vertical
-   padding shrinks: every control keeps a 24px target, nothing is hidden or moved, and
-   the filter and status bar focus rings sit at offset 0 so the thinner padding still
-   shows them whole. Without the attribute none of this applies. */
+   Auto while the panel is at most 360px tall (SHORT_PANEL_MEDIA_QUERY). Vertical
+   padding shrinks: every control keeps a 24px target, nothing is hidden, and the filter
+   and status bar focus rings sit at offset 0 so the thinner padding still shows them
+   whole. The open search panel also puts its controls beside the keywords when it is
+   wide enough (below). Without the attribute none of this applies. */
 :root[data-density="compact"] .topbar{padding-block:2px}
 :root[data-density="compact"] .topbar .separator{height:16px}
 :root[data-density="compact"] .topbar button{min-height:24px;padding-block:1px}
@@ -1558,6 +1559,19 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
 :root[data-density="compact"] .title-row th{height:24px;padding-block:4px}
 :root[data-density="compact"] .grid tbody td{padding-block:2px}
 :root[data-density="compact"] .method-badge{padding-block:0}
+/* The open search panel: toggleSearchPanel leaves its display to this sheet. The
+   panel is a container of its own width, so the switch to one line follows the
+   panel's width and never the length of the note: at 980px the keyword rows keep
+   about 372px (an input of about 240px) and the footer its buttons plus about 220px
+   of note. Narrower panels keep the rows and the footer on two tighter lines. */
+:root[data-density="compact"] .search-panel{display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:8px;row-gap:3px;padding-block:3px;container-type:inline-size}
+:root[data-density="compact"] .search-panel-rows{flex:1 1 100%;min-width:0;gap:3px}
+:root[data-density="compact"] .search-panel-footer{flex:1 1 100%;min-width:0;margin-top:0}
+:root[data-density="compact"] .search-keyword-input{padding-block:2px}
+@container (min-width:980px){
+  :root[data-density="compact"] .search-panel-rows{flex:1 1 372px}
+  :root[data-density="compact"] .search-panel-footer{flex:1 1 596px;flex-wrap:nowrap}
+}
 
 /* === Reduced motion === */
 @media (prefers-reduced-motion:reduce){
