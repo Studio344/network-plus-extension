@@ -159,6 +159,7 @@ const _NetworkPlus = (function () {
   const CUSTOM_HEADER_DEFAULT_LABEL = 'Header';
   const DOMAIN_SUMMARY_KEY = 'networkPlus.domainSummary.v1'; // '1' = per-domain summary panel shown
   const DETAILS_WIDTH_KEY = 'networkPlus.detailsWidth.v1'; // dragged side-by-side details pane width in px
+  const STACKED_SPLIT_KEY = 'networkPlus.stackedSplit.v1'; // dragged stacked list share in percent
   const INSPECTOR_SPLIT_KEY = 'networkPlus.inspectorSplit.v1'; // request/response split percent + collapsed half
   const INSPECTOR_HALVES = ['request', 'response'];
   const COL_PREF_VERSION_KEY = 'networkPlus.cols.v';
@@ -10686,7 +10687,7 @@ const _NetworkPlus = (function () {
   }
 
   // Side-by-side details pane width. Only a dragged/keyed width is stored;
-  // the stacked (narrow) split is height-based and never persisted.
+  // the stacked (narrow) split is stored apart, as the list's share below.
   function loadDetailsWidthPref() {
     try {
       const width = Number(localStorage.getItem(DETAILS_WIDTH_KEY));
@@ -10701,6 +10702,28 @@ const _NetworkPlus = (function () {
       localStorage.setItem(DETAILS_WIDTH_KEY, String(Math.round(width)));
     } catch (_e) {
       console.warn('Failed to save details pane width');
+    }
+  }
+
+  // Stacked (narrow) split: the list's share of the column in percent, so a
+  // dragged or keyed split follows the panel's height across opens. Only a
+  // value strictly between 0 and 100 is used; the stylesheet's 45/55 and the
+  // panes' minimum heights cover the rest.
+  function loadStackedSplitPref() {
+    try {
+      const raw = localStorage.getItem(STACKED_SPLIT_KEY);
+      const percent = raw == null || raw === '' ? NaN : Number(raw);
+      return Number.isFinite(percent) && percent > 0 && percent < 100 ? Math.round(percent) : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function saveStackedSplitPref(percent) {
+    try {
+      localStorage.setItem(STACKED_SPLIT_KEY, String(Math.round(percent)));
+    } catch (_e) {
+      console.warn('Failed to save the stacked split');
     }
   }
 
@@ -24255,11 +24278,13 @@ const _NetworkPlus = (function () {
       resizer.setAttribute('aria-valuetext', mainSplitPercentValue(split.primaryPercent));
     };
 
-    // A dragged or keyed side-by-side width outlives the session; the
-    // stacked height split does not. The pane holds the px basis and the
-    // grid absorbs the remainder (flex-shrink:0 on .details, 1 on .tableWrap).
+    // A dragged or keyed split outlives the session: side by side as the
+    // pane's px width (the grid absorbs the remainder: flex-shrink:0 on
+    // .details, 1 on .tableWrap), stacked as the list's share of the column.
     const rememberMainSplit = (split) => {
-      if (split && split.axis === 'width') saveDetailsWidthPref(split.detailsSize);
+      if (!split) return;
+      if (split.axis === 'width') saveDetailsWidthPref(split.detailsSize);
+      else saveStackedSplitPref(split.primaryPercent);
     };
 
     // Restore the remembered width as the pane's inline basis; the sync below
@@ -24269,6 +24294,16 @@ const _NetworkPlus = (function () {
       if (savedWidth != null) details.style.flexBasis = savedWidth + 'px';
     };
 
+    // The stacked share goes back as percent bases, so it scales with the
+    // panel's height until the next drag; the sync below re-clamps it to the
+    // minimum heights like a remembered width.
+    const restoreStackedSplit = () => {
+      const listPercent = loadStackedSplitPref();
+      if (listPercent == null) return;
+      tableWrap.style.flexBasis = listPercent + '%';
+      details.style.flexBasis = (100 - listPercent) + '%';
+    };
+
     const syncMainDividerOrientation = () => {
       const isNarrow = window.innerWidth <= NARROW_PANEL_MAX_WIDTH;
       if (mainSplitIsNarrow != null && mainSplitIsNarrow !== isNarrow) {
@@ -24276,7 +24311,8 @@ const _NetworkPlus = (function () {
         tableWrap.style.flexBasis = '';
         resizer.setAttribute('aria-valuenow', '50');
         resizer.setAttribute('aria-valuetext', mainSplitPercentValue(50));
-        if (!isNarrow) restoreDetailsWidth();
+        if (isNarrow) restoreStackedSplit();
+        else restoreDetailsWidth();
       }
       mainSplitIsNarrow = isNarrow;
       resizer.setAttribute('aria-orientation', isNarrow ? 'horizontal' : 'vertical');
@@ -24316,6 +24352,7 @@ const _NetworkPlus = (function () {
     };
 
     if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) restoreDetailsWidth();
+    else restoreStackedSplit();
     syncMainDividerOrientation();
     resyncMainSplit = syncMainDividerOrientation;
     window.addEventListener('resize', () => {
@@ -27846,6 +27883,9 @@ const _NetworkPlus = (function () {
     DETAILS_WIDTH_KEY,
     loadDetailsWidthPref,
     saveDetailsWidthPref,
+    STACKED_SPLIT_KEY,
+    loadStackedSplitPref,
+    saveStackedSplitPref,
     INSPECTOR_SPLIT_KEY,
     normalizeInspectorSplitPref,
     loadInspectorSplitPref,

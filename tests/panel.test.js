@@ -6549,6 +6549,39 @@ describe('details pane width preference', () => {
   });
 });
 
+describe('stacked split preference', () => {
+  test('round-trips the list share as a whole percent and ignores anything outside 0 to 100', () => {
+    expect(np.STACKED_SPLIT_KEY).toBe('networkPlus.stackedSplit.v1');
+    localStorage.getItem.mockReturnValueOnce(null);
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('tall');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('0');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('100');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('51.4');
+    expect(np.loadStackedSplitPref()).toBe(51);
+    localStorage.getItem.mockReturnValueOnce('95');
+    expect(np.loadStackedSplitPref()).toBe(95);
+    np.saveStackedSplitPref(47.6);
+    expect(localStorage.setItem).toHaveBeenCalledWith('networkPlus.stackedSplit.v1', '48');
+  });
+
+  test('a throwing localStorage degrades to the stylesheet default without throwing', () => {
+    localStorage.getItem.mockImplementationOnce(() => {
+      throw new Error('denied');
+    });
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.setItem.mockImplementationOnce(() => {
+      throw new Error('denied');
+    });
+    expect(() => np.saveStackedSplitPref(45)).not.toThrow();
+  });
+});
+
 describe('inspector split preference', () => {
   test('normalizes the percent and the collapsed half from an allow-list', () => {
     expect(np.INSPECTOR_SPLIT_KEY).toBe('networkPlus.inspectorSplit.v1');
