@@ -9195,6 +9195,17 @@ browserTest(
         chrome.storage.local.get = (_keys, callback) => {
           setTimeout(() => callback({ 'networkPlus.theme': 'dark', 'networkPlus.lang': 'en' }), 0);
         };
+        // Record every status line written from the start, so a later
+        // message cannot hide a theme announcement made on load.
+        globalThis.__statusWrites = [];
+        const textContent = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+        Object.defineProperty(Node.prototype, 'textContent', {
+          ...textContent,
+          set(value) {
+            if (this.id === 'statusText') globalThis.__statusWrites.push(String(value));
+            textContent.set.call(this, value);
+          },
+        });
       `,
     });
     try {
@@ -9203,6 +9214,7 @@ browserTest(
         await new Promise((resolve) => setTimeout(resolve, 100));
         const onLoad = {
           status: document.querySelector('#statusText').textContent,
+          writes: globalThis.__statusWrites.filter((text) => text.includes('Theme')),
           select: document.getElementById('themeSelect').value,
         };
         const select = document.getElementById('themeSelect');
@@ -9213,6 +9225,7 @@ browserTest(
       })()`, true);
       expect(result.onLoad.select).toBe('dark');
       expect(result.onLoad.status).not.toContain('Theme set to');
+      expect(result.onLoad.writes).toEqual([]);
       expect(result.onChange).toBe('Theme set to light.');
     } finally {
       await page.close();
