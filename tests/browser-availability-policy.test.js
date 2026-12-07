@@ -1258,6 +1258,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'the stacked layout gives the request list the whole height until a request is selected',
+    },
+    {
+      skipped: true,
       title: 'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
     },
     {

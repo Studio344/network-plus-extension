@@ -16,6 +16,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Search note wording** — Read one match or body in the singular, and show the note beside the search keywords in Japanese, even when the language changes mid-search.
 - 🐛 **Receiving rows** — Mark a response still arriving with a dot by its status code and receiving in the Duration column, and count it apart from pending ones in the search note.
 - 🐛 **Settings in a short panel** — Keep Close in view and show the sections in three columns when DevTools is docked at the bottom, so Settings opens without scrolling.
+- 🔧 **Stacked list height** — With DevTools docked on the right, let the request list take the whole height until a request is selected, then open the details below it.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.

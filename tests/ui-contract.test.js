@@ -617,6 +617,33 @@ describe('guided sample capture static contracts', () => {
     );
   });
 
+  test('hides the stacked details pane until a request is selected', () => {
+    const emptyBlock = js.slice(
+      js.indexOf('function setStackedDetailsEmpty'),
+      js.indexOf('function clearDetailsPanel'),
+    );
+    expect(emptyBlock).toContain("content.classList.toggle('inspector-empty', empty);");
+    expect(emptyBlock).toContain('setStackedDetailsEmpty(empty);');
+    expect(emptyBlock).toContain('if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;');
+    expect(emptyBlock).toContain("if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });");
+    const comparisonBlock = js.slice(
+      js.indexOf('function showComparisonPanel'),
+      js.indexOf('function hideComparisonPanel'),
+    );
+    expect(comparisonBlock).toContain('setStackedDetailsEmpty(false);\n    showDetailsPanel();');
+    expect(js).toContain('if (details.hidden || !details.getClientRects().length) return;');
+
+    const narrowStart = css.indexOf('@media (max-width:800px)');
+    const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
+    expect(narrow.split('.content.inspector-empty').length).toBe(css.split('.content.inspector-empty').length);
+    expect(narrow).toContain(
+      '.content.inspector-empty .tableWrap{flex:1 1 100%;min-height:0}',
+    );
+    expect(narrow).toContain(
+      '.content.inspector-empty .resizer,.content.inspector-empty .details{display:none}',
+    );
+  });
+
   test('skips empty grid controls and restores them for filtered, sample, and live rows', () => {
     const syncBlock = js.slice(
       js.indexOf('function syncGridControlTabStops'),
