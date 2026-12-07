@@ -269,7 +269,7 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .traffic-overview [data-status-class="2xx"]{--overview-status:var(--status-2xx-text)}
 .traffic-overview :is([data-status-class="3xx"],[data-status-class="pending"]){--overview-status:var(--status-3xx-text)}
 .traffic-overview [data-status-class="4xx"]{--overview-status:var(--status-4xx-text)}
-.traffic-overview [data-status-class="5xx"]{--overview-status:var(--status-5xx-text)}
+.traffic-overview :is([data-status-class="5xx"],[data-status-class="failed"]){--overview-status:var(--status-5xx-text)}
 .overview-waterfall{--overview-columns:minmax(55px,30%) minmax(88px,1fr) minmax(60px,22%);margin-top:6px;max-height:188px;overflow:auto;overflow-anchor:none;scrollbar-width:thin;scrollbar-gutter:stable}
 .overview-ruler,.overview-request{display:grid;grid-template-columns:var(--overview-columns);gap:0 7px}
 .overview-ruler{position:sticky;top:0;z-index:2;background:var(--surface)}
@@ -724,6 +724,7 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .grid tbody tr.status-4xx .status-cell{color:var(--status-4xx-text);font-weight:700}
 .grid tbody tr.status-5xx .status-cell{color:var(--status-5xx-text);font-weight:700}
 .grid tbody tr.status-pending .status-cell{color:var(--status-3xx-text);font-weight:600}
+.grid tbody tr.request-failed .status-cell{color:var(--status-5xx-text);font-weight:700}
 
 /* Method colors */
 .grid tbody tr .method-cell{font-weight:600;font-size:11px}

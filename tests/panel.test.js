@@ -5344,6 +5344,100 @@ describe('status class statistics', () => {
     expect(np.classifyRequestFacet({ status: 200, _pendingRequest: false })).toBe('2xx');
   });
 
+  describe('failed requests', () => {
+    const failedEntry = (status, error, content = { mimeType: 'x-unknown', size: 0 }) => ({
+      startedDateTime: '2026-01-01T00:00:00.000Z',
+      time: 2,
+      request: { method: 'GET', url: 'https://example.test/failed', headers: [] },
+      response: { status, statusText: status ? 'OK' : '', headers: [], content, _error: error },
+    });
+
+    test('reads the DevTools network error and keeps a status code a CORS block left', () => {
+      const refused = np.buildRowFromRequest(failedEntry(0, 'net::ERR_CONNECTION_REFUSED'), 1);
+      expect(refused).toMatchObject({
+        failureReason: 'net::ERR_CONNECTION_REFUSED',
+        status: 0,
+        responseContentState: 'unavailable',
+        responseContentReason: 'The request failed, so there is no response body.',
+      });
+      const cors = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 2);
+      expect(cors).toMatchObject({ failureReason: 'net::ERR_FAILED', status: 200 });
+      expect(np.classifyRequestFacet(cors)).toBe('other');
+      expect(np.classifyRequestFacet({ ...cors, _pendingRequest: true })).toBe('pending');
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 3);
+      expect(ok).toMatchObject({ failureReason: '', responseContentState: 'not-loaded', responseContentReason: '' });
+      expect(np.classifyRequestFacet(ok)).toBe('2xx');
+      expect(np.buildRowFromRequest(failedEntry(0, ' net::ERR_ABORTED '), 4).failureReason).toBe('net::ERR_ABORTED');
+      expect(np.buildRowFromRequest(failedEntry(0, 'x'.repeat(500)), 5).failureReason).toHaveLength(200);
+      expect(np.buildRowFromRequest(failedEntry(0, 42), 6).failureReason).toBe('');
+      // A HAR that kept a body for a failed request still shows that body.
+      expect(np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED', { mimeType: 'text/plain', size: 2, text: 'ok' }), 7))
+        .toMatchObject({ failureReason: 'net::ERR_FAILED', responseContentState: 'pending-admission', responseContent: 'ok' });
+    });
+
+    test('counts failed requests as errors in the overview', () => {
+      const rows = [
+        { clientStartEpoch: 0, duration: 10, status: 200 },
+        { clientStartEpoch: 0, duration: 10, status: 200, failureReason: 'net::ERR_FAILED' },
+        { clientStartEpoch: 0, duration: 10, status: 0, failureReason: 'net::ERR_ABORTED', _pendingRequest: true },
+      ];
+      const model = np.computeTrafficTimeline(rows);
+      expect(model.bins[0]).toEqual({ start: 0, end: 1, count: 3, errors: 1 });
+      expect(model.peak).toMatchObject({ start: 0, errors: 1 });
+      expect(rows.map((row) => np.buildOverviewRequestEntry(row, model.range).statusClass))
+        .toEqual(['2xx', 'failed', 'pending']);
+    });
+
+    test('carries the network error through export, import, sanitizing and the pop-out', () => {
+      const row = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 1);
+      const har = np.buildHarLogFromRows([row]);
+      const [exported] = har.log.entries;
+      expect(exported.response._error).toBe('net::ERR_FAILED');
+      expect(exported.response.content._networkPlus).toEqual({
+        status: 'unavailable',
+        reason: 'The request failed, so there is no response body.',
+      });
+      const imported = np.normalizeHarEntry(exported);
+      expect(imported.response._error).toBe('net::ERR_FAILED');
+      expect(np.buildRowFromRequest(imported, 2)).toMatchObject({ failureReason: 'net::ERR_FAILED', status: 200 });
+      expect(np.sanitizeHar(har).log.entries[0].response._error).toBe('net::ERR_FAILED');
+      // Sanitized output keeps only a network error code, never other text.
+      const free = np.sanitizeHar({ log: { entries: [{ ...exported, response: { ...exported.response, _error: 'token=abc' } }] } });
+      expect(free.log.entries[0].response).not.toHaveProperty('_error');
+      const wire = np.serializeRowForMirror(row);
+      expect(wire.response._error).toBe('net::ERR_FAILED');
+      expect(np.buildRowFromRequest(np.buildMirrorEntryFromWire(wire), 3).failureReason).toBe('net::ERR_FAILED');
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 4);
+      expect(np.buildHarLogFromRows([ok]).log.entries[0].response).not.toHaveProperty('_error');
+      expect(np.serializeRowForMirror(ok).response).not.toHaveProperty('_error');
+      expect(np.normalizeHarEntry(failedEntry(200, null)).response).not.toHaveProperty('_error');
+      for (const error of ['net::err_failed', 'net::ERR_' + 'X'.repeat(65), 'ERR_FAILED', 'net::ERR_FAILED extra']) {
+        const other = np.sanitizeHar({ log: { entries: [{ ...exported, response: { ...exported.response, _error: error } }] } });
+        expect(other.log.entries[0].response).not.toHaveProperty('_error');
+      }
+    });
+
+    test('names the failure in copies, the hosts summary and request search', () => {
+      const cors = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 1);
+      const aborted = np.buildRowFromRequest(failedEntry(0, 'net::ERR_ABORTED'), 2);
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 3);
+      expect(np.buildClipboardPayload('summary', cors).text).toContain('Status: Failed (net::ERR_FAILED · HTTP 200 OK)');
+      expect(np.buildClipboardPayload('summary', aborted).text).toContain('Status: Canceled (net::ERR_ABORTED)');
+      expect(np.buildClipboardPayload('summary', ok).text).toContain('Status: 200 OK');
+      expect(np.buildClipboardPayload('markdown', cors).text).toContain('| Status | Failed (net::ERR_FAILED · HTTP 200 OK) |');
+      expect(np.formatRowsMarkdownTable([aborted, ok])).toContain('| Canceled (net::ERR_ABORTED) |');
+      // Copies keep only a network error code from an imported HAR.
+      const imported = { ...cors, failureReason: 'see https://example.test/?token=abc' };
+      expect(np.buildClipboardPayload('summary', imported).text).toContain('Status: 200 OK');
+      expect(np.buildClipboardPayload('summary', { ...aborted, _pendingRequest: true }).text).toContain('Status: 0');
+      expect(np.computeDomainSummary([cors, aborted, ok, { ...aborted, _pendingRequest: true }]))
+        .toEqual([{ domain: 'example.test', count: 4, totalBytes: 0, errorCount: 2 }]);
+      const scope = { url: true, reqBody: false, resBody: false, reqHeaders: false, resHeaders: false };
+      expect(np.deepSearchMatch(cors, 'ERR_FAILED', scope)).toBe(true);
+      expect(np.deepSearchMatch(ok, 'ERR_FAILED', scope)).toBe(false);
+    });
+  });
+
   test.each([
     [599, ['status-5xx']],
     [600, []],
