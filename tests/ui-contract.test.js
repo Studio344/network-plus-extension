@@ -534,16 +534,15 @@ describe('accessible workbench static contracts', () => {
     expect(js).toContain("isNarrow ? 'horizontal' : 'vertical'");
   });
 
-  test('wraps the toolbar at 800px so every action stays in view', () => {
-    const narrowStart = css.indexOf('@media (max-width:800px)');
-    const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:460px)', narrowStart));
-    expect(narrow).toContain('.topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}');
-    expect(narrow).toContain('.topbar .left,.topbar .right{display:contents}');
-    // Wider, the toolbar keeps one row and scrolls sideways.
+  test('wraps the toolbar in a narrow panel tall enough to spare the rows', () => {
+    const wrapStart = css.indexOf('@media (max-width:800px) and (min-height:580px){');
+    expect(wrapStart).toBeGreaterThan(css.indexOf('@media (max-width:800px){'));
+    const wrap = css.slice(wrapStart, css.indexOf('}\n', css.indexOf('{display:contents}', wrapStart)) + 1);
+    expect(wrap).toContain('.topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}');
+    expect(wrap).toContain('.topbar .left,.topbar .right{display:contents}');
+    // Everywhere else the toolbar keeps one row and scrolls sideways.
     expect(css).toMatch(/\n\.topbar\{[^}]*overflow-x:auto/);
-    expect(css.slice(0, narrowStart)).not.toMatch(/\.topbar\{[^}]*flex-wrap:wrap/);
-    const small = css.slice(css.indexOf('@media (max-width:460px)'));
-    expect(small).toContain('.topbar{column-gap:4px}');
+    expect(css.split('flex-wrap:wrap;justify-content:flex-start;column-gap:5px')).toHaveLength(2);
   });
 
   test('provides polite atomic status regions without exposing the visual count twice', () => {

@@ -1524,9 +1524,6 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
   .topbar .separator{margin-inline:2px}
   .topbar .search-count:empty{display:none}
   .topbar #filterBtn,.topbar #webSocketOnlyBtn{flex:none;padding-inline:8px}
-  /* Docked on the right the panel has height to spare: the toolbar wraps onto more rows so every action stays in view, both groups flowing as one row of controls. Wider, it keeps one row and scrolls sideways. */
-  .topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}
-  .topbar .left,.topbar .right{display:contents}
   /* Stacked: the details pane takes a little more than half; the request grid keeps a scrollable queue. A dragged share is restored from panel.js. */
   .content{flex-direction:column}
   .tableWrap{flex:1 1 45%;min-height:120px}
@@ -1538,10 +1535,15 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
   .content.details-empty .tableWrap{flex:1 1 100%;min-height:0}
   .content.details-empty .resizer,.content.details-empty .details{display:none}
 }
+/* Narrow and tall enough (usually DevTools docked on the right): the toolbar wraps onto more rows so every action stays in view, both groups flowing as one sequence of controls. A shorter narrow panel keeps one row that scrolls sideways: there the stacked list and details already sit at their minimum heights, and extra rows would push the details under the status bar. Wider panels keep one row too. */
+@media (max-width:800px) and (min-height:580px){
+  .topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}
+  .topbar .left,.topbar .right{display:contents}
+}
 /* === Compact status bar === */
 @media (max-width:460px){
   .topbar{padding-inline:5px}
-  .topbar{column-gap:4px}
+  .topbar .left{gap:4px}
   .topbar .left .separator{display:none}
   .topbar button.brand,.topbar #searchToggleBtn,.topbar #filterBtn{padding-inline:5px}
   .brand-support-mark{width:23px}

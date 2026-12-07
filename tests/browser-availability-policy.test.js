@@ -1266,6 +1266,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a narrow panel wraps the toolbar only when it is tall enough to keep the stacked panes in view',
+    },
+    {
+      skipped: true,
       title: 'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
     },
     {

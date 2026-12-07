@@ -4528,8 +4528,12 @@ browserTest(
               };
               window.__toolbarPointerProbeController.abort();
               document.querySelector('#${pointerCase.actionId}').style.transform = '';
-              // Export opens the data-safety dialog and Settings its own dialog.
+              // Export opens the data-safety dialog and Settings its own dialog;
+              // Columns opens its menu. Close each so the next case starts clean.
               for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+              if (document.querySelector('#columnsBtn').getAttribute('aria-expanded') === 'true') {
+                document.querySelector('#columnsBtn').click();
+              }
               return measurement;
             })()`,
             true,
@@ -5334,15 +5338,16 @@ browserTest(
         await cdp.send('Emulation.setEmulatedMedia', {
           features: [{ name: 'prefers-color-scheme', value: theme.mediaColorScheme }],
         });
-        // 1200, not 800: the narrow widths in this matrix stack the workbench,
+        // 1400, not 800: the narrow widths in this matrix stack the workbench,
         // and at 800px of viewport the stacked details pane is short enough to
         // enter the short-pane column, where the inspector divider has no box
         // to focus or drag. The widths are the contract here; the height only
-        // has to keep every separator present, which 1200 does with room to
-        // spare at every width in the list.
+        // has to keep every separator present. At 320px the wrapped toolbar
+        // takes four rows and the stacked details 55% of what is left, so
+        // 1200 is no longer enough there; 1400 leaves room at every width.
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width,
-          height: 1200,
+          height: 1400,
           deviceScaleFactor: 1,
           mobile: false,
         });
@@ -9269,6 +9274,74 @@ browserTest(
       expect(tooTall.details).toBeGreaterThanOrEqual(160);
       expect(tooTall.list).toBeGreaterThanOrEqual(120);
       expect(Math.abs(unreadable.share - 45)).toBeLessThanOrEqual(1);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a narrow panel wraps the toolbar only when it is tall enough to keep the stacked panes in view',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 554,
+      height: 450,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const MEASURE = `(() => {
+      const toolbar = document.querySelector('.topbar');
+      const tops = Array.from(toolbar.querySelectorAll('button'))
+        .filter((button) => button.getClientRects().length)
+        .map((button) => button.getBoundingClientRect().top)
+        .sort((a, b) => a - b);
+      return {
+        toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
+        actionRows: tops.filter((top, index) => index === 0 || top - tops[index - 1] > 12).length,
+        documentOverflowY: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+        detailsBottom: Math.round(document.getElementById('details').getBoundingClientRect().bottom),
+        statusTop: Math.round(document.querySelector('.statusbar').getBoundingClientRect().top),
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (let id = 1; id <= 30; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/toolbar/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+        if (!(await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 30, 5000))) {
+          throw new Error('rows did not arrive');
+        }
+        document.querySelector('#tbody tr[data-row-id="3"]').click();
+      })()`, true);
+      await settleLayout(cdp);
+      // 450px tall: a second toolbar row would squeeze the stacked list and
+      // details below their minimum heights and push the details under the
+      // status bar, so the toolbar keeps one row and scrolls sideways.
+      const short = await evaluate(cdp, MEASURE);
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 554, height: 600, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+      // 600px tall (DevTools docked on the right): every action on two rows.
+      const tall = await evaluate(cdp, MEASURE);
+
+      expect(short.actionRows).toBe(1);
+      expect(short.toolbarOverflow).toBeGreaterThan(0);
+      expect(short.documentOverflowY).toBe(0);
+      expect(short.detailsBottom).toBeLessThanOrEqual(short.statusTop);
+      expect(tall.actionRows).toBe(2);
+      expect(tall.toolbarOverflow).toBe(0);
+      expect(tall.documentOverflowY).toBe(0);
+      expect(tall.detailsBottom).toBeLessThanOrEqual(tall.statusTop);
     } finally {
       await page.close();
     }
