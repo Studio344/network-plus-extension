@@ -535,7 +535,9 @@ describe('accessible workbench static contracts', () => {
   });
 
   test('wraps the toolbar in a narrow panel tall enough to spare the rows', () => {
-    const wrapStart = css.indexOf('@media (max-width:800px) and (min-height:580px){');
+    const wrapStart = css.indexOf(
+      '@media (max-width:800px) and (min-width:510px) and (min-height:540px),(max-width:509px) and (min-height:610px){',
+    );
     expect(wrapStart).toBeGreaterThan(css.indexOf('@media (max-width:800px){'));
     const wrap = css.slice(wrapStart, css.indexOf('}\n', css.indexOf('{display:contents}', wrapStart)) + 1);
     expect(wrap).toContain('.topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}');

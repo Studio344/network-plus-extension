@@ -9325,23 +9325,33 @@ browserTest(
         document.querySelector('#tbody tr[data-row-id="3"]').click();
       })()`, true);
       await settleLayout(cdp);
-      // 450px tall: a second toolbar row would squeeze the stacked list and
-      // details below their minimum heights and push the details under the
-      // status bar, so the toolbar keeps one row and scrolls sideways.
-      const short = await evaluate(cdp, MEASURE);
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 554, height: 600, deviceScaleFactor: 1, mobile: false });
-      await settleLayout(cdp);
-      // 600px tall (DevTools docked on the right): every action on two rows.
-      const tall = await evaluate(cdp, MEASURE);
+      // From 510px wide the toolbar wraps from 540px tall (two rows), narrower
+      // from 610px (up to four rows). A shorter panel keeps one row that
+      // scrolls sideways: more rows would squeeze the stacked list and details
+      // below their minimum heights and push the details under the status bar.
+      // 554x543 is DevTools docked on the right of a maximized 1069x657 window;
+      // at 510px the analysis bar below the toolbar wraps too.
+      const cases = [
+        { width: 554, height: 450, rows: 1 },
+        { width: 554, height: 539, rows: 1 },
+        { width: 554, height: 543, rows: 2 },
+        { width: 510, height: 540, rows: 2 },
+        { width: 375, height: 609, rows: 1 },
+        { width: 375, height: 610, rows: 3 },
+      ];
+      const measured = [];
+      for (const { width, height, rows } of cases) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        await settleLayout(cdp);
+        measured.push({ width, height, rows, ...(await evaluate(cdp, MEASURE)) });
+      }
 
-      expect(short.actionRows).toBe(1);
-      expect(short.toolbarOverflow).toBeGreaterThan(0);
-      expect(short.documentOverflowY).toBe(0);
-      expect(short.detailsBottom).toBeLessThanOrEqual(short.statusTop);
-      expect(tall.actionRows).toBe(2);
-      expect(tall.toolbarOverflow).toBe(0);
-      expect(tall.documentOverflowY).toBe(0);
-      expect(tall.detailsBottom).toBeLessThanOrEqual(tall.statusTop);
+      for (const result of measured) {
+        expect(result).toMatchObject({ actionRows: result.rows, documentOverflowY: 0 });
+        if (result.rows === 1) expect(result.toolbarOverflow).toBeGreaterThan(0);
+        else expect(result.toolbarOverflow).toBe(0);
+        expect(result.detailsBottom).toBeLessThanOrEqual(result.statusTop);
+      }
     } finally {
       await page.close();
     }

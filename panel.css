@@ -1535,8 +1535,8 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
   .content.details-empty .tableWrap{flex:1 1 100%;min-height:0}
   .content.details-empty .resizer,.content.details-empty .details{display:none}
 }
-/* Narrow and tall enough (usually DevTools docked on the right): the toolbar wraps onto more rows so every action stays in view, both groups flowing as one sequence of controls. A shorter narrow panel keeps one row that scrolls sideways: there the stacked list and details already sit at their minimum heights, and extra rows would push the details under the status bar. Wider panels keep one row too. */
-@media (max-width:800px) and (min-height:580px){
+/* Narrow and tall enough (usually DevTools docked on the right): the toolbar wraps onto more rows so every action stays in view, both groups flowing as one sequence of controls. From 510px wide the toolbar takes two rows and the panel needs up to 508px of height, as the analysis bar below wraps too under about 540px (550px in Japanese); narrower, up to four rows need up to 578px. Each threshold keeps room for one more wrapped row: 540px and 610px. A shorter narrow panel keeps one row that scrolls sideways: there the stacked list and details already sit at their minimum heights, and extra rows would push the details under the status bar. Wider panels keep one row too. */
+@media (max-width:800px) and (min-width:510px) and (min-height:540px),(max-width:509px) and (min-height:610px){
   .topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}
   .topbar .left,.topbar .right{display:contents}
 }
