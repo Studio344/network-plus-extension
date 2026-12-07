@@ -1242,6 +1242,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'responses from a cache or a service worker say so and stay out of the transferred total',
+    },
+    {
+      skipped: true,
       title: 'Pause or Clear before the first sample answers keeps earlier requests out',
     },
     {

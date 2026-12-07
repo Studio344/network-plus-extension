@@ -1199,6 +1199,53 @@ const _NetworkPlus = (function () {
     return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(2) + ' s';
   }
 
+  // Chrome's HAR marks a response that never came over the network: the entry
+  // has _fromCache 'memory' or 'disk' when nothing was transferred, and
+  // response._fetchedViaServiceWorker is true when a service worker answered.
+  // The order follows the DevTools Size column. A request the worker made
+  // itself is an entry of its own.
+  const SERVED_FROM_TEXT_KEYS = {
+    memory: { tag: 'sizeServedFromMemoryTag', label: 'sizeServedFromMemory', title: 'sizeServedFromMemoryTitle' },
+    disk: { tag: 'sizeServedFromDiskTag', label: 'sizeServedFromDisk', title: 'sizeServedFromDiskTitle' },
+    'service-worker': {
+      tag: 'sizeServedFromServiceWorkerTag',
+      label: 'sizeServedFromServiceWorker',
+      title: 'sizeServedFromServiceWorkerTitle',
+    },
+  };
+
+  function normalizeServedFrom(value) {
+    return Object.prototype.hasOwnProperty.call(SERVED_FROM_TEXT_KEYS, value) ? value : '';
+  }
+
+  function getRequestServedFrom(entry) {
+    const fromCache = entry && entry._fromCache;
+    if (fromCache === 'memory') return 'memory';
+    if (entry && entry.response && entry.response._fetchedViaServiceWorker === true) return 'service-worker';
+    return fromCache === 'disk' ? 'disk' : '';
+  }
+
+  // The Chrome HAR fields again, for exports and the pop-out mirror.
+  function toHarFromCache(servedFrom) {
+    return servedFrom === 'memory' || servedFrom === 'disk' ? { _fromCache: servedFrom } : {};
+  }
+
+  function toHarServiceWorkerFlag(servedFrom) {
+    return servedFrom === 'service-worker' ? { _fetchedViaServiceWorker: true } : {};
+  }
+
+  // Copies and comparisons are English like the rest of their text.
+  function formatRowSizeText(row) {
+    const servedFrom = normalizeServedFrom(row && row.servedFrom);
+    const size = fmtBytes(row && row.size);
+    return servedFrom ? size + ' (' + UI_TEXT[SERVED_FROM_TEXT_KEYS[servedFrom].label].en + ')' : size;
+  }
+
+  // The status bar counts what came over the network.
+  function getTransferredBytes(row) {
+    return normalizeServedFrom(row.servedFrom) ? 0 : row.size || 0;
+  }
+
   // Opaque schemes — data:, blob:, about: — parse cleanly but carry no host,
   // and their whole payload lands in pathname with the scheme dropped. Split
   // naively, a local blob renders as a request to the origin embedded in it
@@ -1502,6 +1549,7 @@ const _NetworkPlus = (function () {
         : null,
       contentType: contentTypeHeader || rowType,
       size: fmtBytes(source.size),
+      servedFrom: normalizeServedFrom(source.servedFrom),
       duration: fmtTime(source.duration),
       protocol: String(source.protocol || ''),
       operation: String(source.operation || ''),
@@ -2645,6 +2693,7 @@ const _NetworkPlus = (function () {
       statusText: String(source.statusText || ''),
       failureReason: isFailedRequestRow(source) && NET_ERROR_CODE_PATTERN.test(source.failureReason)
         ? source.failureReason : '',
+      servedFrom: normalizeServedFrom(source.servedFrom),
       type: String(source.type || ''),
       // A derived name (GraphQL operationName or JSON-RPC method), never a
       // payload value; NON_SENSITIVE_KEY_NAMES settles why it is copied
@@ -2900,16 +2949,19 @@ const _NetworkPlus = (function () {
           redirectURL = redirect.value;
           summary = mergeSanitizationSummaries(summary, redirect.summary);
         }
+        // Where a response came from is an enum and a flag, never captured data.
         const sanitizedEntry = {
           pageref: String(entry.pageref || ''),
           startedDateTime: String(entry.startedDateTime || ''),
           time: Number.isFinite(entry.time) ? entry.time : 0,
+          ...toHarFromCache(entry._fromCache),
           request: sanitizedRequest,
           response: {
             status: Number.isFinite(response.status) ? response.status : 0,
             statusText: String(response.statusText || ''),
             ...(typeof response._error === 'string' && NET_ERROR_CODE_PATTERN.test(response._error)
               ? { _error: response._error } : {}),
+            ...(response._fetchedViaServiceWorker === true ? { _fetchedViaServiceWorker: true } : {}),
             httpVersion: String(response.httpVersion || ''),
             cookies: responseCookies.value,
             headers: responseHeaders.value,
@@ -4390,6 +4442,7 @@ const _NetworkPlus = (function () {
     };
     const failureReason = getRequestFailureReason(entry);
     if (failureReason) normalizedResponse._error = failureReason;
+    if (response._fetchedViaServiceWorker === true) normalizedResponse._fetchedViaServiceWorker = true;
     const normalizedRequest = {
       method: normalizeImportString(request.method),
       url: normalizeImportString(request.url),
@@ -4405,6 +4458,7 @@ const _NetworkPlus = (function () {
     return {
       startedDateTime: normalizeImportString(entry.startedDateTime),
       time: Math.max(0, duration ?? 0),
+      ...toHarFromCache(entry._fromCache),
       ...(entry._networkPlus?.overviewUnknownStart === true ? { overviewUnknownStart: true } : {}),
       ...(duration === null || duration < 0 || entry._networkPlus?.overviewUnknownDuration === true
         ? { overviewUnknownDuration: true } : {}),
@@ -5239,7 +5293,7 @@ const _NetworkPlus = (function () {
     lines.push('Status: ' + (isFailedRequestRow(row) ? formatRequestStatusText(row) : row.status + (row.statusText ? ' ' + row.statusText : '')));
     lines.push('Type: ' + (row.type || '(none)'));
     lines.push('Duration: ' + fmtTime(row.duration));
-    lines.push('Size: ' + fmtBytes(row.size));
+    lines.push('Size: ' + formatRowSizeText(row));
     lines.push('Time: ' + (row.clientStart || '') + ' - ' + (row.serverDone || ''));
     if (row.domain) lines.push('Domain: ' + row.domain);
     if (row.initiator && row.initiator.text) lines.push('Initiator: ' + row.initiator.text);
@@ -5261,7 +5315,7 @@ const _NetworkPlus = (function () {
       ...(row.operation ? [['Operation', row.operation]] : []),
       ['Type', row.type || '(none)'],
       ['Duration', fmtTime(row.duration)],
-      ['Size', fmtBytes(row.size)],
+      ['Size', formatRowSizeText(row)],
       ['Time', (row.clientStart || '') + ' – ' + (row.serverDone || '')],
       ...(row.initiator && row.initiator.text ? [['Initiator', row.initiator.text]] : []),
     ];
@@ -5286,7 +5340,7 @@ const _NetworkPlus = (function () {
         ' | ' + escapeMarkdownTableCell(formatRequestStatusText(row)) +
         ' | ' + escapeMarkdownTableCell(row.url || '') +
         ' | ' + escapeMarkdownTableCell(fmtTime(row.duration)) +
-        ' | ' + escapeMarkdownTableCell(fmtBytes(row.size)) + ' |',
+        ' | ' + escapeMarkdownTableCell(formatRowSizeText(row)) + ' |',
       );
     });
     return lines.join('\n');
@@ -6455,8 +6509,9 @@ const _NetworkPlus = (function () {
       pendingRows: state.pendingLiveRows,
     });
 
+    // The same bytes the status bar added: transferred ones only.
     const evictedVisibleBytes = state.filteredRows.reduce(
-      (total, row) => total + (evictedSet.has(row) ? row.size || 0 : 0),
+      (total, row) => total + (evictedSet.has(row) ? getTransferredBytes(row) : 0),
       0,
     );
     state.filteredRows = state.filteredRows.filter((row) => !evictedSet.has(row));
@@ -9825,6 +9880,42 @@ const _NetworkPlus = (function () {
       en: 'The request failed, so there is no response body.',
       ja: 'リクエストが失敗したため、レスポンス本文はありません。',
     },
+    sizeServedFromMemoryTag: {
+      en: 'memory',
+      ja: 'メモリ',
+    },
+    sizeServedFromDiskTag: {
+      en: 'disk',
+      ja: 'ディスク',
+    },
+    sizeServedFromServiceWorkerTag: {
+      en: 'SW',
+      ja: 'SW',
+    },
+    sizeServedFromMemory: {
+      en: 'memory cache',
+      ja: 'メモリ キャッシュ',
+    },
+    sizeServedFromDisk: {
+      en: 'disk cache',
+      ja: 'ディスク キャッシュ',
+    },
+    sizeServedFromServiceWorker: {
+      en: 'service worker',
+      ja: 'Service Worker',
+    },
+    sizeServedFromMemoryTitle: {
+      en: 'Served from the memory cache. Nothing came over the network.',
+      ja: 'メモリ キャッシュから返されました。通信はしていません。',
+    },
+    sizeServedFromDiskTitle: {
+      en: 'Served from the disk cache. Nothing came over the network.',
+      ja: 'ディスク キャッシュから返されました。通信はしていません。',
+    },
+    sizeServedFromServiceWorkerTitle: {
+      en: 'Answered by a service worker. A request the worker sent itself has its own row.',
+      ja: 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。',
+    },
     statusCapturing: {
       en: 'Capturing...',
       ja: 'キャプチャ中...',
@@ -10654,6 +10745,12 @@ const _NetworkPlus = (function () {
   }
 
   function compareRowValues(a, b, colId) {
+    // As in DevTools, responses that never came over the network sort before
+    // the transferred ones, then by body size.
+    if (colId === 'size') {
+      const servedA = normalizeServedFrom(a.servedFrom) !== '';
+      if (servedA !== (normalizeServedFrom(b.servedFrom) !== '')) return servedA ? -1 : 1;
+    }
     const av = getRowFilterValue(a, colId);
     const bv = getRowFilterValue(b, colId);
 
@@ -11141,6 +11238,7 @@ const _NetworkPlus = (function () {
       responseContentState: failedWithoutBody ? 'unavailable' : embeddedResponseContent === null ? 'not-loaded' : 'pending-admission',
       responseContentReason: failedWithoutBody ? UI_TEXT.statusFailedResponse.en : '',
       failureReason,
+      servedFrom: getRequestServedFrom(req),
       _responseContentPromise: null,
       _responsePayloadPromise: null,
       responseContentError: null,
@@ -11220,6 +11318,7 @@ const _NetworkPlus = (function () {
       startedDateTime: row.startedDateTime,
       time: row.duration,
       initiator: row.initiator || null,
+      ...toHarFromCache(row.servedFrom),
       request: {
         method: row.method,
         url: row.url,
@@ -11231,6 +11330,7 @@ const _NetworkPlus = (function () {
         status: row.status,
         statusText: row.statusText,
         ...(row.failureReason ? { _error: row.failureReason } : {}),
+        ...toHarServiceWorkerFlag(row.servedFrom),
         httpVersion: row.protocol,
         headers: Array.isArray(row.responseHeaders) ? row.responseHeaders : [],
         bodySize: Number.isFinite(row.responseBodySize) ? row.responseBodySize : row.size,
@@ -11254,6 +11354,7 @@ const _NetworkPlus = (function () {
       ...(wire.overviewUnknownDuration === true || !Number.isFinite(wire.time) ? { overviewUnknownDuration: true } : {}),
       ...(wire.wsArchive === true ? { wsArchive: true } : {}),
       ...(Number.isSafeInteger(wire.wsArchiveOmitted) && wire.wsArchiveOmitted > 0 ? { wsArchiveOmitted: wire.wsArchiveOmitted } : {}),
+      ...toHarFromCache(wire._fromCache),
       request: {
         method: request.method,
         url: request.url,
@@ -15014,6 +15115,18 @@ const _NetworkPlus = (function () {
           track.appendChild(fill);
           td.appendChild(track);
         }
+      } else if (c.id === 'size' && normalizeServedFrom(row.servedFrom)) {
+        // Like the DevTools Size column, a response that never came over the
+        // network says where it came from. The tag stays short for the narrow
+        // column; the tooltip and the details summary spell it out.
+        const keys = SERVED_FROM_TEXT_KEYS[row.servedFrom];
+        const tag = document.createElement('span');
+        tag.className = 'served-from-tag';
+        tag.setAttribute('data-i18n', keys.tag);
+        tag.textContent = uiText(keys.tag);
+        td.appendChild(tag);
+        td.setAttribute('data-i18n-title', keys.title);
+        td.title = uiText(keys.title);
       } else {
         let v = row[c.id];
         if (c.id === 'customHeader') v = getRowHeaderColumnValue(row);
@@ -18503,7 +18616,7 @@ const _NetworkPlus = (function () {
     if (selectedSizeEl) {
       if (state.selectedRows.size > 0) {
         let selectedBytes = 0;
-        for (const row of state.selectedRows) selectedBytes += row.size || 0;
+        for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);
         selectedSizeEl.textContent = state.selectedRows.size + ' selected / ' + fmtBytes(selectedBytes);
       } else {
         selectedSizeEl.textContent = '';
@@ -18647,7 +18760,7 @@ const _NetworkPlus = (function () {
       fragment.appendChild(createTableRow(row, (event) => selectRow(row, event), row === tabStopRow));
     }
     tbody.appendChild(fragment);
-    state.visibleBytes += rowsToShow.reduce((total, row) => total + (row.size || 0), 0);
+    state.visibleBytes += rowsToShow.reduce((total, row) => total + getTransferredBytes(row), 0);
     const visibleCount = countVisibleRows();
     updateEmptyState(visibleCount);
     updateTableSummary(visibleCount);
@@ -18717,7 +18830,7 @@ const _NetworkPlus = (function () {
     // Every row shown below is painted from the matches just computed.
     state.search.repaintCandidates.clear();
     const rows = getVisibleSortedRows();
-    const visibleBytes = rows.reduce((total, row) => total + (row.size || 0), 0);
+    const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);
     updateEmptyState(rows.length);
     // Cache waterfall range once per render — createTableRow reads state.waterfallRange
     // in O(1) instead of scanning all rows on every call (prevents O(n²) render).
@@ -19181,6 +19294,10 @@ const _NetworkPlus = (function () {
     }
     if (plan.contentType) addItem(plan.contentType, 'details-summary-type');
     if (plan.size) addItem(plan.size, 'details-summary-size');
+    if (plan.servedFrom) {
+      const keys = SERVED_FROM_TEXT_KEYS[plan.servedFrom];
+      addItem(uiText(keys.label), 'details-summary-served-from', uiText(keys.title));
+    }
     if (plan.duration) addItem(plan.duration, 'details-summary-duration');
     if (plan.protocol) addItem(plan.protocol, 'details-summary-protocol');
     if (plan.operation) addItem(plan.operation, 'details-summary-operation');
@@ -21768,8 +21885,9 @@ const _NetworkPlus = (function () {
         state: rowA.type === rowB.type ? 'match' : 'changed' },
       { name: 'Duration', valueA: fmtTime(rowA.duration), valueB: fmtTime(rowB.duration),
         state: rowA.duration === rowB.duration ? 'match' : 'changed' },
-      { name: 'Size',     valueA: fmtBytes(rowA.size), valueB: fmtBytes(rowB.size),
-        state: rowA.size === rowB.size ? 'match' : 'changed' },
+      { name: 'Size',     valueA: formatRowSizeText(rowA), valueB: formatRowSizeText(rowB),
+        state: rowA.size === rowB.size && normalizeServedFrom(rowA.servedFrom) === normalizeServedFrom(rowB.servedFrom)
+          ? 'match' : 'changed' },
     ];
     overviewSection.appendChild(createDiffTable(overviewEntries, labelA, labelB));
     panel.appendChild(overviewSection);
@@ -21954,6 +22072,7 @@ const _NetworkPlus = (function () {
         pageref,
         startedDateTime: started,
         time: typeof r.duration === 'number' ? r.duration : 0,
+        ...toHarFromCache(r.servedFrom),
         request: {
           method: r.method || '',
           url,
@@ -21970,6 +22089,7 @@ const _NetworkPlus = (function () {
           status: r.status || 0,
           statusText: r.statusText || '',
           ...(r.failureReason ? { _error: r.failureReason } : {}),
+          ...toHarServiceWorkerFlag(r.servedFrom),
           httpVersion,
           cookies: [],
           headers: resHeaders,
@@ -27562,6 +27682,9 @@ const _NetworkPlus = (function () {
     markUnfetchedRowsForNavigation,
     planNavigatedBodyReads,
     restoreNavigatedBodies,
+    getRequestServedFrom,
+    formatRowSizeText,
+    getTransferredBytes,
     planSelectedExportRows,
     extractOperationLabel,
     matchGraphQlOperation,

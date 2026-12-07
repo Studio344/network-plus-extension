@@ -731,6 +731,9 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 /* Method colors */
 .grid tbody tr .method-cell{font-weight:600;font-size:11px}
 .method-badge{display:inline-block;text-align:left;padding:1px 0;font-weight:600;font-size:11px;line-height:1.5}
+/* A response that never came over the network: a short tag in the Size cell
+   (memory, disk, SW) that fits the 72px column; the tooltip spells it out. */
+.served-from-tag{display:inline-block;max-width:100%;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;vertical-align:top;padding:0 5px;border:1px solid var(--border);border-radius:999px;color:var(--text-muted);font-size:11px;line-height:14px}
 .grid tbody tr.method-GET .method-badge{color:var(--method-get-fg)}
 .grid tbody tr.method-POST .method-badge{color:var(--method-post-fg)}
 .grid tbody tr.method-PUT .method-badge{color:var(--method-put-fg)}

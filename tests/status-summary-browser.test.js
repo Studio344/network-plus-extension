@@ -8532,6 +8532,112 @@ browserTest(
 );
 
 browserTest(
+  'responses from a cache or a service worker say so and stay out of the transferred total',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');" +
+        `localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');`,
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        // The fields Chrome 158 sets: _fromCache with bodySize 0 for a cache
+        // hit, response._fetchedViaServiceWorker with bodySize -1.
+        const emit = (path, bodySize, size, extra, response) => window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 1, ...extra,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status: 200, statusText: 'OK', headers: [], bodySize, content: { size, mimeType: 'application/json' }, ...response },
+          timings: {},
+          getContent: (callback) => callback('{}', ''),
+        });
+        emit('/disk', 0, 15, { _fromCache: 'disk' });
+        emit('/memory', 0, 2048, { _fromCache: 'memory' });
+        emit('/worker', -1, 53, {}, { _fetchedViaServiceWorker: true });
+        emit('/network', 25, 15, {});
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const pathOf = (row) => row.querySelector('[data-col-id="path"]').title;
+        await waitFor(() => rows().length === 4, 3000);
+        const cells = () => rows().map((row) => {
+          const cell = row.querySelector('[data-col-id="size"]');
+          const tag = cell.querySelector('.served-from-tag');
+          return [pathOf(row), cell.textContent, cell.title, Boolean(tag) && tag.scrollWidth <= cell.clientWidth];
+        });
+        const english = cells();
+        const total = [document.getElementById('totalSize').textContent, document.getElementById('totalSize').title];
+        const header = document.querySelector('.title-row th[data-col-id="size"]');
+        header.click();
+        await waitFor(() => header.classList.contains('is-sorted'), 3000);
+        const ascending = rows().map(pathOf);
+        header.click();
+        await waitFor(() => rows().map(pathOf)[0] !== ascending[0], 3000);
+        const descending = rows().map(pathOf);
+        const strip = async (path) => {
+          rows().find((row) => pathOf(row) === path).click();
+          await waitFor(() => document.getElementById('detailsSummary').textContent.includes('B'), 3000);
+          return [...document.getElementById('detailsSummary').children]
+            .filter((item) => /details-summary-(size|served-from)/.test(item.className))
+            .map((item) => [item.textContent, item.title]);
+        };
+        const disk = await strip('/disk');
+        const network = await strip('/network');
+        const language = document.getElementById('langSelect');
+        language.value = 'ja';
+        language.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        const japanese = cells().map(([path, text, title]) => [path, text, title]);
+        const worker = await strip('/worker');
+        // Back in ID order new rows are appended to the rendered table, and
+        // retention then evicts the four oldest rows: only the transferred
+        // bytes they added may come off the total.
+        const idHeader = document.querySelector('.title-row th[data-col-id="id"]');
+        idHeader.click();
+        await waitFor(() => idHeader.classList.contains('is-sorted') && pathOf(rows()[0]) === '/disk', 3000);
+        for (let index = 0; index < 96; index += 1) emit('/bulk-' + index, 100, 15, {});
+        await waitFor(() => rows().length === 100, 5000);
+        for (let index = 0; index < 4; index += 1) emit('/tail-' + index, 100, 15, {});
+        await waitFor(() => rows().length === 100 && !rows().some((row) => pathOf(row) === '/disk'), 5000);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const evicted = document.getElementById('totalSize').textContent;
+        return { english, total, ascending, descending, disk, network, japanese, worker, evicted };
+      })()`, true);
+      expect(result.english).toEqual([
+        ['/disk', 'disk', 'Served from the disk cache. Nothing came over the network.', true],
+        ['/memory', 'memory', 'Served from the memory cache. Nothing came over the network.', true],
+        ['/worker', 'SW', 'Answered by a service worker. A request the worker sent itself has its own row.', true],
+        ['/network', '25 B', '25 B', false],
+      ]);
+      expect(result.total).toEqual(['25 B', '25 B transferred across visible requests']);
+      // As in DevTools, responses that never came over the network sort first.
+      expect(result.ascending).toEqual(['/disk', '/worker', '/memory', '/network']);
+      expect(result.descending).toEqual(['/network', '/memory', '/worker', '/disk']);
+      expect(result.disk).toEqual([
+        ['15 B', ''],
+        ['disk cache', 'Served from the disk cache. Nothing came over the network.'],
+      ]);
+      expect(result.network).toEqual([['25 B', '']]);
+      // Still sorted by Size, descending.
+      expect(result.japanese).toEqual([
+        ['/network', '25 B', '25 B'],
+        ['/memory', 'メモリ', 'メモリ キャッシュから返されました。通信はしていません。'],
+        ['/worker', 'SW', 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。'],
+        ['/disk', 'ディスク', 'ディスク キャッシュから返されました。通信はしていません。'],
+      ]);
+      // 100 rows of 100 B. Subtracting the evicted rows' body sizes left 7.7 KB.
+      expect(result.evicted).toBe('9.8 KB');
+      expect(result.worker).toEqual([
+        ['53 B', ''],
+        ['Service Worker', 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。'],
+      ]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'Pause or Clear before the first sample answers keeps earlier requests out',
   async () => {
     const outcomes = {};
