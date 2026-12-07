@@ -1246,6 +1246,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
+    },
+    {
+      skipped: true,
       title: 'Pause or Clear before the first sample answers keeps earlier requests out',
     },
     {

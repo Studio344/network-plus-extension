@@ -1525,6 +1525,28 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
   .shortcut-support-summary button{white-space:normal;text-align:center}
 }
 
+/* === Compact density === */
+/* panel.js sets html[data-density="compact"] for Settings > Density: Compact, or for
+   Auto while the panel is at most 360px tall (SHORT_PANEL_MEDIA_QUERY). Only vertical
+   padding shrinks: every control keeps a 24px target, nothing is hidden or moved, and
+   the filter and status bar focus rings sit at offset 0 so the thinner padding still
+   shows them whole. Without the attribute none of this applies. */
+:root[data-density="compact"] .topbar{padding-block:2px}
+:root[data-density="compact"] .topbar .separator{height:16px}
+:root[data-density="compact"] .topbar button{min-height:24px;padding-block:1px}
+:root[data-density="compact"] .topbar button.icon-btn{padding-block:0;line-height:1.25}
+:root[data-density="compact"] .topbar button.brand{padding-block:0}
+:root[data-density="compact"] .brand-support-mark{height:20px}
+:root[data-density="compact"] .analysis-bar{padding-block:2px}
+:root[data-density="compact"] .analysis-bar button{min-height:24px;padding-block:1px}
+:root[data-density="compact"] .analysis-bar button:focus-visible{outline-offset:0}
+:root[data-density="compact"] .analysis-chips{margin-top:2px}
+:root[data-density="compact"] .statusbar{padding-block:2px}
+:root[data-density="compact"] :is(.sample-guide-btn,.sample-exit-btn,.status-details-toggle,.ws-capture-btn,.undo-clear-btn):focus-visible{outline-offset:0}
+:root[data-density="compact"] .title-row th{height:24px;padding-block:4px}
+:root[data-density="compact"] .grid tbody td{padding-block:2px}
+:root[data-density="compact"] .method-badge{padding-block:0}
+
 /* === Reduced motion === */
 @media (prefers-reduced-motion:reduce){
   .search-color-btn,.search-color-swatch,.hl-swatch,.timing-bar-seg,.json-tree-summary::before,.copy-toast,.sample-guide-btn,.sample-exit-btn,.status-details-toggle{transition:none}

@@ -136,6 +136,17 @@ const _NetworkPlus = (function () {
   const RETENTION_KEY = 'networkPlus.retention.v1';
   const THEMES = ['system', 'dark', 'light'];
   const LANGS = ['system', 'en', 'ja'];
+  const DENSITY_KEY = 'networkPlus.density';
+  const DENSITIES = ['auto', 'standard', 'compact'];
+  const DENSITY_LABEL_KEYS = {
+    auto: 'settingsDensityAuto',
+    standard: 'settingsDensityStandard',
+    compact: 'settingsDensityCompact',
+  };
+  // Auto compacts the panel at or below this height: DevTools docked at the
+  // bottom often leaves Network+ only four or five request rows. The compact
+  // rules in panel.css key off html[data-density="compact"], set by panel.js.
+  const SHORT_PANEL_MEDIA_QUERY = '(max-height: 360px)';
   const COL_PREF_KEY = 'networkPlus.cols';
   // Columns the reader pinned back through "Show anyway". Auto-hide itself is
   // never persisted; only this opt-out is, and it lives beside the column
@@ -7007,6 +7018,64 @@ const _NetworkPlus = (function () {
   }
 
   // ============================================================
+  // Section 5a: Density
+  // ============================================================
+  // Auto (the default) compacts a short panel and returns to Standard when
+  // the panel grows; Standard and Compact fix the layout whatever the height.
+  // The choice persists like the theme. Compact only tightens vertical space:
+  // every control keeps its 24px target and focus ring, and nothing moves.
+  function normalizeDensityPref(value) {
+    return DENSITIES.includes(value) ? value : 'auto';
+  }
+
+  function resolveCompactDensity(pref, isShortPanel) {
+    const density = normalizeDensityPref(pref);
+    return density === 'compact' || (density === 'auto' && isShortPanel === true);
+  }
+
+  function loadDensityPref(cb) {
+    loadStoredPref(DENSITY_KEY, 'Density', cb);
+  }
+
+  function saveDensityPref(v) {
+    saveStoredPref(DENSITY_KEY, 'Density', v);
+  }
+
+  let densityPref = 'auto';
+  let shortPanelQuery = null;
+
+  function syncDensity() {
+    const isShortPanel = Boolean(shortPanelQuery && shortPanelQuery.matches);
+    if (resolveCompactDensity(densityPref, isShortPanel)) {
+      document.documentElement.setAttribute('data-density', 'compact');
+    } else {
+      document.documentElement.removeAttribute('data-density');
+    }
+  }
+
+  function applyDensity(pref) {
+    densityPref = normalizeDensityPref(pref);
+    const select = $('#densitySelect');
+    if (select) select.value = densityPref;
+    syncDensity();
+  }
+
+  // Without matchMedia the panel never counts as short, so Auto stays
+  // Standard; a fixed Compact still applies.
+  function watchShortPanel() {
+    const matchMediaApi = getMatchMediaApi();
+    if (!matchMediaApi) return;
+    const query = matchMediaApi(SHORT_PANEL_MEDIA_QUERY);
+    if (!query || typeof query.matches !== 'boolean') return;
+    shortPanelQuery = query;
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', syncDensity);
+    } else if (typeof query.addListener === 'function') {
+      query.addListener(syncDensity);
+    }
+  }
+
+  // ============================================================
   // Section 5b: Language (explanatory text only)
   // ============================================================
   // The language preference persists exactly like the theme through the
@@ -7331,6 +7400,26 @@ const _NetworkPlus = (function () {
     settingsOptionLight: {
       en: 'Light',
       ja: 'ライト',
+    },
+    settingsDensitySection: {
+      en: '📏 Density',
+      ja: '📏 表示密度',
+    },
+    settingsDensityAuto: {
+      en: 'Auto',
+      ja: '自動',
+    },
+    settingsDensityStandard: {
+      en: 'Standard',
+      ja: '標準',
+    },
+    settingsDensityCompact: {
+      en: 'Compact',
+      ja: 'コンパクト',
+    },
+    densityHelp: {
+      en: 'Compact tightens the toolbars and rows so more requests fit. Auto uses it while the panel is 360 px tall or less, as when DevTools is docked at the bottom.',
+      ja: 'コンパクトはツールバーと行を詰めて、より多くのリクエストを表示します。自動では、DevTools を下に表示したときなど、パネルの高さが 360px 以下の間だけコンパクトになります。',
     },
     settingsRetentionLimitLabel: {
       en: 'Maximum retained requests',
@@ -9500,6 +9589,10 @@ const _NetworkPlus = (function () {
     statusThemeApplied: {
       en: 'Theme set to {theme}.',
       ja: 'テーマを {theme} に設定しました。',
+    },
+    statusDensityApplied: {
+      en: 'Density set to {density}.',
+      ja: '表示密度を「{density}」に設定しました。',
     },
     statusLanguageApplied: {
       en: 'Language set to {language}.',
@@ -22421,6 +22514,23 @@ const _NetworkPlus = (function () {
         applyTheme(chosen);
       });
     }
+    // Density applies Auto at once, so a short panel is compact before the
+    // stored choice arrives; that choice then fixes or keeps it.
+    watchShortPanel();
+    applyDensity('auto');
+    loadDensityPref((pref, warn) => {
+      applyDensity(pref);
+      if (warn) setStatus(warn);
+    });
+    const densitySelect = $('#densitySelect');
+    if (densitySelect) {
+      densitySelect.addEventListener('change', () => {
+        const chosen = normalizeDensityPref(densitySelect.value);
+        saveDensityPref(chosen);
+        applyDensity(chosen);
+        setStatus(uiTextFormat('statusDensityApplied', { density: uiText(DENSITY_LABEL_KEYS[chosen]) }));
+      });
+    }
     loadLangPref((pref, warn) => {
       applyLanguage(pref, false);
       if (warn) setStatus(warn);
@@ -22442,6 +22552,9 @@ const _NetworkPlus = (function () {
           if (areaName !== 'local' || !changes) return;
           if (changes[THEME_KEY] && typeof changes[THEME_KEY].newValue === 'string') {
             applyTheme(changes[THEME_KEY].newValue);
+          }
+          if (changes[DENSITY_KEY] && typeof changes[DENSITY_KEY].newValue === 'string') {
+            applyDensity(changes[DENSITY_KEY].newValue);
           }
           if (changes[LANG_KEY] && typeof changes[LANG_KEY].newValue === 'string') {
             applyLanguage(changes[LANG_KEY].newValue);
@@ -27685,6 +27798,8 @@ const _NetworkPlus = (function () {
     getRequestServedFrom,
     formatRowSizeText,
     getTransferredBytes,
+    normalizeDensityPref,
+    resolveCompactDensity,
     planSelectedExportRows,
     extractOperationLabel,
     matchGraphQlOperation,

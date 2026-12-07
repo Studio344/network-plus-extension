@@ -8638,6 +8638,156 @@ browserTest(
 );
 
 browserTest(
+  'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      height: 272,
+      // The stub keeps what the panel saves, so the change listener can be
+      // read back; loads still fall back to localStorage.
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');" +
+        'globalThis.__savedPrefs = []; chrome.storage.local.set = (value, callback) => {' +
+        ' globalThis.__savedPrefs.push(value); if (callback) callback(); };',
+    });
+    const { cdp } = page;
+    const resize = async (height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const MEASURE = `(() => {
+      const height = (element) => Math.round(element.getBoundingClientRect().height * 10) / 10;
+      const wrap = document.getElementById('tableWrap').getBoundingClientRect();
+      const header = document.querySelector('.title-row th');
+      const rows = Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const top = wrap.top + header.getBoundingClientRect().height;
+      const targets = Array.from(document.querySelectorAll('.topbar button, .analysis-bar button, .statusbar button'))
+        .filter((button) => button.getClientRects().length > 0)
+        .map((button) => [button.id || button.dataset.statusFacet || button.className, height(button)]);
+      return {
+        density: document.documentElement.getAttribute('data-density'),
+        select: document.getElementById('densitySelect').value,
+        status: document.getElementById('statusText').textContent,
+        topbar: height(document.querySelector('.topbar')),
+        analysis: height(document.getElementById('analysisBar')),
+        statusbar: height(document.querySelector('.statusbar')),
+        header: height(header),
+        row: height(rows[0]),
+        rowHeights: Array.from(new Set(rows.map(height))),
+        visibleRows: rows.filter((row) => {
+          const box = row.getBoundingClientRect();
+          return box.top >= top - 0.5 && box.bottom <= wrap.bottom + 0.5;
+        }).length,
+        smallTargets: targets.filter(([, value]) => value < 24),
+        targetCount: targets.length,
+      };
+    })()`;
+    const choose = async (value) => {
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('densitySelect');
+        select.value = ${JSON.stringify(value)};
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+    };
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        for (let index = 0; index < 20; index += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date().toISOString(), time: 1,
+            request: { method: index % 2 ? 'POST' : 'GET', url: 'https://example.test/r' + index, headers: [] },
+            response: { status: index === 3 ? 500 : 200, statusText: 'OK', headers: [], bodySize: 25, content: { size: 15, mimeType: 'application/json' } },
+            timings: {},
+            getContent: (callback) => callback('{}', ''),
+          });
+        }
+        await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 20, 3000);
+      })()`, true);
+      await settleLayout(cdp);
+
+      // Auto, the default, compacts a panel 272px tall.
+      const shortAuto = await evaluate(cdp, MEASURE);
+      await resize(800);
+      const tallAuto = await evaluate(cdp, MEASURE);
+      expect(shortAuto).toMatchObject({ density: 'compact', select: 'auto', smallTargets: [] });
+      expect(tallAuto).toMatchObject({ density: null, select: 'auto', smallTargets: [] });
+      expect(shortAuto.targetCount).toBe(tallAuto.targetCount);
+      // Every bar and the rows get shorter, all rows alike, and more of them fit.
+      for (const part of ['topbar', 'analysis', 'statusbar', 'header', 'row']) {
+        expect([part, shortAuto[part] < tallAuto[part]]).toEqual([part, true]);
+      }
+      expect(shortAuto.rowHeights).toEqual([shortAuto.row]);
+      expect(shortAuto.row).toBeLessThanOrEqual(22);
+      expect(shortAuto.analysis).toBeGreaterThanOrEqual(24);
+      await resize(272);
+
+      // A fixed choice holds whatever the height; Auto follows it again.
+      await choose('standard');
+      const shortStandard = await evaluate(cdp, MEASURE);
+      await resize(800);
+      await choose('compact');
+      const tallCompact = await evaluate(cdp, MEASURE);
+      await resize(272);
+      const shortCompact = await evaluate(cdp, MEASURE);
+      await choose('auto');
+      await resize(800);
+      const tallAgain = await evaluate(cdp, MEASURE);
+      expect(shortStandard).toMatchObject({ density: null, select: 'standard', status: 'Density set to Standard.' });
+      expect(shortStandard.row).toBe(tallAuto.row);
+      // At the same 272px, Standard fits fewer rows than Auto's compact layout.
+      expect(shortStandard.visibleRows).toBeLessThan(shortAuto.visibleRows);
+      expect(tallCompact).toMatchObject({ density: 'compact', select: 'compact', status: 'Density set to Compact.', smallTargets: [] });
+      expect(tallCompact.row).toBe(shortAuto.row);
+      expect(shortCompact).toMatchObject({ density: 'compact', select: 'compact' });
+      expect(tallAgain).toMatchObject({ density: null, select: 'auto', status: 'Density set to Auto.' });
+      expect(await evaluate(cdp, 'globalThis.__savedPrefs')).toEqual([
+        { 'networkPlus.density': 'standard' },
+        { 'networkPlus.density': 'compact' },
+        { 'networkPlus.density': 'auto' },
+      ]);
+
+      // A stored choice applies on load, without an announcement.
+      await evaluate(cdp, "localStorage.setItem('networkPlus.density', 'compact'); true");
+      await page.navigate();
+      await waitForLiveNetworkListener(cdp);
+      await settleLayout(cdp);
+      const reloaded = await evaluate(cdp, `({
+        density: document.documentElement.getAttribute('data-density'),
+        select: document.getElementById('densitySelect').value,
+        status: document.getElementById('statusText').textContent,
+      })`);
+      expect(reloaded).toMatchObject({ density: 'compact', select: 'compact' });
+      expect(reloaded.status).not.toContain('Density');
+      // In Japanese the setting, its choices and its help read in Japanese.
+      const japanese = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const language = document.getElementById('langSelect');
+        language.value = 'ja';
+        language.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        const select = document.getElementById('densitySelect');
+        select.value = 'standard';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return {
+          heading: document.getElementById('densitySectionTitle').textContent,
+          options: Array.from(select.options).map((option) => option.textContent),
+          help: document.getElementById('densityHelp').textContent,
+          status: document.getElementById('statusText').textContent,
+        };
+      })()`, true);
+      expect(japanese).toMatchObject({
+        heading: '📏 表示密度',
+        options: ['自動', '標準', 'コンパクト'],
+        status: '表示密度を「標準」に設定しました。',
+      });
+      expect(japanese.help).toContain('360px');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'Pause or Clear before the first sample answers keeps earlier requests out',
   async () => {
     const outcomes = {};
