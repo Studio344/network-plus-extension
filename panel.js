@@ -5442,10 +5442,26 @@ const _NetworkPlus = (function () {
     row._wsFrames.push(frame);
   }
 
+  // When the bounded history is full, the oldest frame of whichever direction
+  // holds the majority of the history plus the incoming frame leaves. A chat
+  // client sends its prompt once and then receives the answer as a long run
+  // of update frames; evicting by age alone pushed the prompt out. With an odd
+  // total there is never a tie, so each direction keeps at least its latest
+  // half of the limit, and evenly mixed traffic still keeps the latest frames.
+  function getWsMessageEvictionIndex(messages, incomingType, typeOf = (message) => message.type) {
+    let sent = incomingType === 'send' ? 1 : 0;
+    for (const message of messages) {
+      if (typeOf(message) === 'send') sent += 1;
+    }
+    const type = sent * 2 > messages.length + 1 ? 'send' : 'receive';
+    const index = messages.findIndex((message) => typeOf(message) === type);
+    return index >= 0 ? index : 0;
+  }
+
   function recordWsMessage(row, frame) {
     if (!row._wsMessages) row._wsMessages = [];
     if (row._wsMessages.length === WS_MESSAGE_HISTORY_LIMIT) {
-      row._wsMessages.shift();
+      row._wsMessages.splice(getWsMessageEvictionIndex(row._wsMessages, frame.type), 1);
       row._wsMessagesOmitted = (row._wsMessagesOmitted || 0) + 1;
     }
     row._wsMessageId = (row._wsMessageId || 0) + 1;
@@ -5505,7 +5521,14 @@ const _NetworkPlus = (function () {
       }
       applied += 1;
     }
-    const recent = usable.slice(-WS_MESSAGE_HISTORY_LIMIT);
+    // Select the same frames live capture would have kept.
+    const recent = [];
+    for (const item of usable) {
+      if (recent.length === WS_MESSAGE_HISTORY_LIMIT) {
+        recent.splice(getWsMessageEvictionIndex(recent, item.message.type, ({ message }) => message.type), 1);
+      }
+      recent.push(item);
+    }
     for (const { message, fullIndex } of recent) {
       const binary = message.opcode === 2;
       const data = binary ? '' : normalizeImportString(message.data);
@@ -8081,6 +8104,10 @@ const _NetworkPlus = (function () {
     settingsSseCapture: {
       en: 'Record SSE in this session',
       ja: 'このセッションでSSEを記録',
+    },
+    settingsSseHelp: {
+      en: 'Records EventSource and fetch event streams. A stream the page opened before recording started appears only after a reload.',
+      ja: 'EventSourceとfetchのイベントストリームを記録します。記録を始める前にページが開いたストリームは、再読み込みの後に表示されます。',
     },
     emptyFilteredTitle: {
       en: 'No requests match the current filters.',
@@ -11785,12 +11812,19 @@ const _NetworkPlus = (function () {
   // received frame, and open/error/close become the same lifecycle marks.
   // Named events (event: foo) are observable only once the page registers a
   // listener for them, which the wrapped addEventListener surfaces.
+  // Event streams read through fetch (text/event-stream responses) are parsed
+  // as the page reads them: the page gets the same bytes through a
+  // pass-through body, and only events the page consumed are recorded.
   function pageEventSourceWrapper(queueCap, previewChars, urlLimit) {
+    // A reload injects this into every frame, but only the top frame drains.
+    if (window.top !== window) return 'not-top-frame';
     if (window.__networkPlusSSE__) {
       window.__networkPlusSSE__.setEnabled(true);
       return 'already-installed';
     }
-    if (!window.EventSource) return 'no-eventsource';
+    const NativeFetch = typeof window.fetch === 'function' && typeof window.Response === 'function' &&
+      typeof window.ReadableStream === 'function' && typeof window.TextDecoder === 'function' ? window.fetch : null;
+    if (!window.EventSource && !NativeFetch) return 'no-eventsource';
     const queue = [];
     let enabled = true;
     let nextSocketId = 1;
@@ -11866,11 +11900,193 @@ const _NetworkPlus = (function () {
       };
       return source;
     };
-    Wrapped.prototype = Native.prototype;
-    Wrapped.CONNECTING = 0;
-    Wrapped.OPEN = 1;
-    Wrapped.CLOSED = 2;
-    window.EventSource = Wrapped;
+    if (Native) {
+      Wrapped.prototype = Native.prototype;
+      Wrapped.CONNECTING = 0;
+      Wrapped.OPEN = 1;
+      Wrapped.CLOSED = 2;
+      window.EventSource = Wrapped;
+    }
+    if (NativeFetch) {
+      const NativeResponse = window.Response;
+      const NativeReadableStream = window.ReadableStream;
+      const NativeTextDecoder = window.TextDecoder;
+      // The rest of a longer line cannot change a preview, so it is skipped
+      // instead of buffered.
+      const lineLimit = previewChars + 80;
+      // Follows the HTML event-stream rules: CR, LF and CRLF end a line, a
+      // blank line dispatches, comments and data-less blocks dispatch
+      // nothing, and an unterminated last event is discarded.
+      const createParser = function (socketId) {
+        const decoder = new NativeTextDecoder();
+        const lineBreak = /[\r\n]/g;
+        let line = '';
+        let afterCR = false;
+        let eventType = '';
+        let data = '';
+        let hasData = false;
+        const takeLine = function () {
+          const text = line;
+          line = '';
+          if (text === '') {
+            if (hasData) {
+              // Bounded like EventSource names, so a long name cannot hide the data.
+              const type = (eventType || 'message').slice(0, 64);
+              record({
+                kind: 'ws-received',
+                socketId,
+                preview: ((type === 'message' ? '' : type + ': ') + data).slice(0, previewChars),
+              });
+            }
+            eventType = '';
+            data = '';
+            hasData = false;
+            return;
+          }
+          if (text.charCodeAt(0) === 58) return;
+          const colon = text.indexOf(':');
+          const field = colon < 0 ? text : text.slice(0, colon);
+          const value = colon < 0 ? '' : text.slice(colon + (text.charCodeAt(colon + 1) === 32 ? 2 : 1));
+          if (field === 'data') {
+            data = ((hasData ? data + '\n' : '') + value).slice(0, previewChars);
+            hasData = true;
+          } else if (field === 'event') {
+            eventType = value;
+          }
+        };
+        return function (chunk) {
+          const text = decoder.decode(chunk, { stream: true });
+          if (text === '') return;
+          let start = 0;
+          if (afterCR) {
+            afterCR = false;
+            if (text.charCodeAt(0) === 10) start = 1;
+          }
+          while (start < text.length) {
+            lineBreak.lastIndex = start;
+            const match = lineBreak.exec(text);
+            const end = match ? match.index : text.length;
+            if (line.length < lineLimit) line += text.slice(start, Math.min(end, start + lineLimit - line.length));
+            if (!match) return;
+            takeLine();
+            start = end + 1;
+            if (text.charCodeAt(end) === 13) {
+              if (start === text.length) afterCR = true;
+              else if (text.charCodeAt(start) === 10) start += 1;
+            }
+          }
+        };
+      };
+      // A rebuilt response cannot hold these in its internal slots, so the
+      // values the page would have read are pinned on the object itself.
+      const pinSurface = function (rebuilt, original) {
+        Object.defineProperty(rebuilt, 'url', { value: original.url, configurable: true });
+        Object.defineProperty(rebuilt, 'redirected', { value: original.redirected, configurable: true });
+        Object.defineProperty(rebuilt, 'type', { value: original.type, configurable: true });
+        const nativeClone = rebuilt.clone;
+        Object.defineProperty(rebuilt, 'clone', {
+          value: function clone() {
+            return pinSurface(nativeClone.call(this), original);
+          },
+          configurable: true,
+          writable: true,
+        });
+        return rebuilt;
+      };
+      const observeResponse = function (response) {
+        if (!enabled || !(response instanceof NativeResponse) || !response.ok || response.status === 204 ||
+            response.status === 205 || !response.body || response.body.locked) return response;
+        const contentType = response.headers.get('content-type');
+        if (typeof contentType !== 'string' || !/^\s*text\/event-stream\s*(?:;|$)/i.test(contentType)) return response;
+        const url = response.url;
+        if (typeof url !== 'string' || url.length > urlLimit || !/^https?:\/\//i.test(url)) return response;
+        const socketId = nextSocketId;
+        const source = response.body;
+        const parse = createParser(socketId);
+        let observing = true;
+        let reader = null;
+        let closed = false;
+        let cancelled = false;
+        const close = function () {
+          if (closed) return;
+          closed = true;
+          record({ kind: 'ws-closed', socketId });
+        };
+        const fail = function (error) {
+          close();
+          throw error;
+        };
+        // Reads only when the page reads, so nothing is buffered ahead and a
+        // page cancel reaches the network stream.
+        const readNext = function (controller) {
+          return reader.read().then(function (result) {
+            // A read still pending when the page cancelled settles here; the
+            // page's stream is already closed, so nothing is delivered.
+            if (cancelled) return undefined;
+            if (result.done) {
+              close();
+              controller.close();
+              if (controller.byobRequest) controller.byobRequest.respond(0);
+              return undefined;
+            }
+            const chunk = result.value;
+            // A byte stream refuses an empty chunk; read on so the page's read settles.
+            if (!chunk || chunk.byteLength === 0) return readNext(controller);
+            if (observing) {
+              try {
+                parse(chunk);
+              } catch (_error) {
+                // A recording fault must not reach the page: the stream keeps
+                // flowing, and the row simply receives no further events.
+                observing = false;
+              }
+            }
+            controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength).slice());
+            return undefined;
+          }).catch(fail);
+        };
+        let rebuilt;
+        try {
+          const body = new NativeReadableStream({
+            type: 'bytes',
+            pull: function (controller) {
+              if (!reader) reader = source.getReader();
+              return readNext(controller);
+            },
+            cancel: function (reason) {
+              cancelled = true;
+              close();
+              return reader ? reader.cancel(reason) : source.cancel(reason);
+            },
+          });
+          rebuilt = new NativeResponse(body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
+        } catch (_error) {
+          // Observation must never change what the page receives: a response
+          // that cannot be rebuilt is handed back untouched and not recorded.
+          return response;
+        }
+        nextSocketId += 1;
+        record({ kind: 'ws-open-attempt', socketId, url, protocols: '', transport: 'fetch' });
+        record({ kind: 'ws-open', socketId });
+        return pinSurface(rebuilt, response);
+      };
+      // Observation must never turn into a rejection of the page's fetch.
+      const observeSafely = function (response) {
+        try {
+          return observeResponse(response);
+        } catch (_error) {
+          return response;
+        }
+      };
+      window.fetch = function fetch(_input) {
+        const pending = NativeFetch.apply(this, arguments);
+        return enabled ? pending.then(observeSafely) : pending;
+      };
+    }
     window.__networkPlusSSE__ = {
       drain: function () {
         const events = queue.splice(0, queue.length);
@@ -11912,6 +12128,7 @@ const _NetworkPlus = (function () {
         url: typeof event.url === 'string' && event.url.length <= urlLimit ? event.url : undefined,
         protocols: typeof event.protocols === 'string' && event.protocols.length <= previewChars
           ? event.protocols : undefined,
+        transport: event.transport === 'fetch' ? 'fetch' : undefined,
         preview: typeof event.preview === 'string' && event.preview.length <= previewChars
           ? event.preview : undefined,
         binary: typeof event.binary === 'boolean' ? event.binary : undefined,
@@ -12011,7 +12228,8 @@ const _NetworkPlus = (function () {
         return typeof event.url === 'string' && event.url.length <= STREAM_URL_LIMIT_CHARS &&
           (variant === 'sse' ? /^https?:\/\//i : variant === 'ws' ? /^wss?:\/\//i : /^(?:https?|wss?):\/\//i).test(event.url) &&
           (event.protocols === undefined ||
-            typeof event.protocols === 'string' && event.protocols.length <= WS_FRAME_PREVIEW_CHARS);
+            typeof event.protocols === 'string' && event.protocols.length <= WS_FRAME_PREVIEW_CHARS) &&
+          (event.transport === undefined || event.transport === 'fetch' && variant !== 'ws');
       case 'ws-sent':
       case 'ws-received':
         return typeof event.preview === 'string' && event.preview.length <= WS_FRAME_PREVIEW_CHARS &&
@@ -12101,9 +12319,11 @@ const _NetworkPlus = (function () {
           data: binary ? '' : event.preview,
         };
         if (keepTranscript) recordWsFrame(row, frame);
-        // The messages pane retains the latest history, independently of
-        // the full HAR's existing first-frames retention.
-        const evicted = row._wsMessages?.length === WS_MESSAGE_HISTORY_LIMIT ? row._wsMessages[0] : null;
+        // The messages pane retains a bounded recent history per
+        // getWsMessageEvictionIndex, independently of the full HAR's
+        // existing first-frames retention.
+        const evicted = row._wsMessages?.length === WS_MESSAGE_HISTORY_LIMIT
+          ? row._wsMessages[getWsMessageEvictionIndex(row._wsMessages, frame.type)] : null;
         const historyBytes = evicted ? 2 * (frame.data.length - evicted.data.length) : 128 + 2 * frame.data.length;
         if (!context.allowMessage || context.allowMessage(row, historyBytes)) {
           const binaryLength = binary ? /^\[binary (\d+) bytes\]$/.exec(event.preview) : null;
@@ -16635,6 +16855,8 @@ const _NetworkPlus = (function () {
     prompt.hidden = hidden;
     $('#wsReloadBtn').hidden = !wsReloadCaptureAvailable || capture.hidden ||
       state.sampleCaptureActive || capture.getAttribute('aria-pressed') !== 'true';
+    $('#sseReloadActions').hidden = !wsReloadCaptureAvailable || state.sampleCaptureActive ||
+      !$('#sseCaptureToggle').checked;
   }
 
   function initializeWsDetailTabs() {
@@ -23311,6 +23533,9 @@ const _NetworkPlus = (function () {
         if (!event.currentTarget.hidden) reloadWsCapture();
       });
     }
+    $('#sseReloadBtn').addEventListener('click', () => {
+      if (!$('#sseReloadActions').hidden) reloadWsCapture({ sseOnly: true });
+    });
     $('#webSocketOnlyBtn').addEventListener('click', () => {
       state.webSocketOnly = !state.webSocketOnly;
       renderBody();
@@ -26314,9 +26539,11 @@ const _NetworkPlus = (function () {
         }
       };
       enableWsCapture = () => sendViewerCommand('stream-toggle', { enabled: true }, 'Stream capture');
-      reloadWsCapture = () => sendViewerCommand('stream-reload', {}, uiText('wsReloadCapture'));
+      reloadWsCapture = (options) => sendViewerCommand(
+        'stream-reload', { sseOnly: options?.sseOnly === true }, uiText('wsReloadCapture'));
       sseCaptureToggle.addEventListener('change', () => {
         sendViewerCommand('sse-toggle', { enabled: sseCaptureToggle.checked }, uiText('settingsSseCapture'));
+        syncWsCapturePrompt();
       });
       const viewerImportInput = document.createElement('input');
       viewerImportInput.type = 'file';
@@ -26633,7 +26860,7 @@ const _NetworkPlus = (function () {
               return;
             }
             if (name === 'stream-reload') {
-              done(reloadWsCapture() ? '' : uiText('statusStreamCaptureReloadFailed'));
+              done(reloadWsCapture({ sseOnly: args?.sseOnly === true }) ? '' : uiText('statusStreamCaptureReloadFailed'));
               return;
             }
             if (name === 'sse-toggle') {
@@ -26957,7 +27184,9 @@ const _NetworkPlus = (function () {
         });
         // The wrapper sees no HTTP handshake, so no status is claimed.
         row.status = '';
-        row.initiator = isSse ? { text: 'EventSource', typeLabel: 'SSE' } : { text: 'WebSocket', typeLabel: 'WS' };
+        row.initiator = isSse
+          ? { text: event.transport === 'fetch' ? 'fetch' : 'EventSource', typeLabel: 'SSE' }
+          : { text: 'WebSocket', typeLabel: 'WS' };
         row._wsSocketId = event.socketId;
         row._overviewUnknownDuration = true;
         if (!isSse) row._readWsFullFrame = (frame, offset, timeout) => readFullFrame(row, frame, offset, timeout);
@@ -27257,6 +27486,7 @@ const _NetworkPlus = (function () {
         if (enabled) inspectedEval(buildSseWrapperSource(), () => {});
         else inspectedEval('window.__networkPlusSSE__?.setEnabled(false)', () => {});
         syncStreamTimer();
+        syncWsCapturePrompt();
         return true;
       };
       sseCaptureToggle.addEventListener('change', () => setSseCapture(sseCaptureToggle.checked));
@@ -27296,13 +27526,21 @@ const _NetworkPlus = (function () {
         }
       };
       wsCaptureBtn.addEventListener('click', () => setWsCapturePreference(!streamCapture.enabled));
-      reloadWsCapture = () => {
+      reloadWsCapture = (options) => {
         if (!wsReloadCaptureAvailable || state.sampleCaptureActive) return false;
         try {
-          if (!streamCapture.enabled) wsCaptureBtn.click();
+          // The SSE settings reload leaves the WebSocket choice as it is.
+          if (!streamCapture.enabled && options?.sseOnly !== true) wsCaptureBtn.click();
           if (state.paused) $('#pauseBtn').click();
-          if (nativeWebSockets) inspectedPage.reload();
-          else inspectedPage.reload({ injectedScript: buildWsWrapperSource(allowWsFullCapture(), fullFrameCaptureKey) });
+          // Injected scripts run in each frame before the page's own, so
+          // connections and streams opened while it loads are wrapped too.
+          const scripts = [];
+          if (streamCapture.enabled && !nativeWebSockets) {
+            scripts.push(buildWsWrapperSource(allowWsFullCapture(), fullFrameCaptureKey));
+          }
+          if (streamCapture.sseEnabled) scripts.push(buildSseWrapperSource());
+          if (scripts.length > 0) inspectedPage.reload({ injectedScript: scripts.join(';\n') });
+          else inspectedPage.reload();
           setStatus(uiText('statusStreamCaptureReload'));
           return true;
         } catch (_error) {
