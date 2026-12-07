@@ -45,6 +45,8 @@ These are limits on request rows, import staging, and the shared response-body c
 
 While recording with the DevTools panel visible or a compatible pop-out connected, the host samples the DevTools HAR for requests awaiting a response. A uniquely matched completion updates the same row by start time, method and URL. The finished event remains authoritative. Very short requests can finish between samples.
 
+DevTools loads the panel only when its tab is first shown, so requests that finished earlier never reach the finished event. The first sample adds the requests DevTools had already recorded, once, and the status bar says how many. WebSockets, event streams and requests still awaiting a response are left out. A seeded request that was still receiving its body is completed in the same row when its finished event arrives.
+
 ## Pop-out mirror
 
 - The 🪟 button opens `panel.html?view=window&src=<tabId>` as a normal browser tab. The DevTools panel (host) connects to it over a `chrome.runtime` port named `networkplus-mirror:<tabId>`; the tab (viewer) only listens.

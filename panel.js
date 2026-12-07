@@ -9144,6 +9144,10 @@ const _NetworkPlus = (function () {
       en: 'Restored {requests} from the last Clear.',
       ja: '直前のクリアからリクエスト {count} 件を復元しました。',
     },
+    statusSeededRequests: {
+      en: 'Added {requests} that DevTools recorded before Network+ opened.',
+      ja: 'Network+ を開く前に DevTools が記録したリクエスト {count} 件を追加しました。',
+    },
     statusRestoredRequestsWithEviction: {
       en: 'Restored {requests} from the last Clear; {missingRequests} had already been evicted by retention.',
       ja: '直前のクリアからリクエスト {count} 件を復元しました。{missingCount} 件は保持上限により削除済みでした。',
@@ -10018,7 +10022,9 @@ const _NetworkPlus = (function () {
     return uiTextFormat('mainSplitPercentValue', { percent: String(percent) });
   }
 
-  function applyLanguage(pref) {
+  // The stored preference is applied on every load; only a change the person
+  // made is announced, so the status bar does not open on a stale message.
+  function applyLanguage(pref, announce = true) {
     const normalized = LANGS.includes(pref) ? pref : 'system';
     activeLanguage = resolveLanguage(normalized);
     document.documentElement.lang = activeLanguage;
@@ -10056,7 +10062,7 @@ const _NetworkPlus = (function () {
     const currentStats = statsSummaryStructures.get(statsElement)?.stats;
     if (currentStats) renderStatsSummary(statsElement, currentStats);
     state.syncTrafficOverview?.();
-    setStatus(uiTextFormat('statusLanguageApplied', { language: normalized }));
+    if (announce) setStatus(uiTextFormat('statusLanguageApplied', { language: normalized }));
   }
 
   // The details pane is painted once per selection, so its toolbars, tab
@@ -21922,7 +21928,7 @@ const _NetworkPlus = (function () {
       });
     }
     loadLangPref((pref, warn) => {
-      applyLanguage(pref);
+      applyLanguage(pref, false);
       if (warn) setStatus(warn);
     });
     const langSelect = $('#langSelect');
@@ -24814,6 +24820,13 @@ const _NetworkPlus = (function () {
       // stay provisional instead of attaching another request's response.
       const pendingByKey = new Map();
       const finishedKeys = new Set();
+      // DevTools loads this panel only when its tab is first shown, so every
+      // request that finished earlier never reaches onRequestFinished. The
+      // first HAR sample seeds them once. A seeded entry that was still
+      // receiving its body is finished in place when its event arrives; keys
+      // shared by several entries stay ambiguous (null) and are left alone.
+      let startupSeedPending = !state.paused && !state.sampleCaptureActive;
+      const seededByKey = new Map();
       let finishedDuringPoll = null;
       const requestKey = (entry) => JSON.stringify([
         entry.startedDateTime, entry.request && entry.request.method, entry.request && entry.request.url,
@@ -24868,6 +24881,9 @@ const _NetworkPlus = (function () {
           else if (entry.response.status === 0 && entry.time === 0 && !entry._error && !entry.response._error) observed.set(key, entry);
           else observed.set(key, false);
         }
+        for (const [key, row] of seededByKey) {
+          if (row && !isCurrentPending(row)) seededByKey.delete(key);
+        }
         let removed = false;
         for (const [key, row] of pendingByKey) {
           if (!isCurrentPending(row)) {
@@ -24895,9 +24911,46 @@ const _NetworkPlus = (function () {
         if (removed) renderPendingChanges();
         if (added) scheduleLiveRows(false);
       };
+      const isEventStreamEntry = (entry) => {
+        const contentType = entry.response.content && entry.response.content.mimeType;
+        if (/^\s*text\/event-stream\b/i.test(String(contentType || ''))) return true;
+        const headers = Array.isArray(entry.response.headers) ? entry.response.headers : [];
+        return headers.some((header) => header && /^content-type$/i.test(String(header.name)) &&
+          /^\s*text\/event-stream\b/i.test(String(header.value)));
+      };
+      const seedStartupRequests = (log) => {
+        startupSeedPending = false;
+        if (state.paused || state.sampleCaptureActive || !log || !Array.isArray(log.entries)) return;
+        const seededRows = new Set();
+        for (const entry of log.entries) {
+          if (!entry || !entry.request || !entry.response || !entry.startedDateTime) continue;
+          if (isWebSocketRequest(entry.request.method, entry.request.url, entry.response.status, entry.response.headers)) continue;
+          // Requests still waiting for a response belong to the pending sample.
+          // Event streams are left to stream capture: the HAR does not tell an
+          // open stream from a closed one.
+          if (entry.response.status === 0 && entry.time === 0 && !entry._error && !entry.response._error) continue;
+          if (isEventStreamEntry(entry)) continue;
+          const key = requestKey(entry);
+          if (finishedKeys.has(key) || pendingByKey.has(key)) continue;
+          const row = buildRowFromRequest(entry);
+          seededByKey.set(key, seededByKey.has(key) ? null : row);
+          pendingLiveRows.push(row);
+          notifyMirrorRowCaptured(row);
+          seededRows.add(row);
+        }
+        if (seededRows.size === 0) return;
+        // Retention may drop the oldest rows at once; count only those kept.
+        const kept = commitPendingLiveRows().filter((row) => seededRows.has(row)).length;
+        scheduleLiveRows(false);
+        if (kept === 0) return;
+        setStatus(uiTextFormat('statusSeededRequests', { count: kept, requests: formatRequestCount(kept) }));
+      };
       if (typeof network.getHAR === 'function') {
         let pollInFlight = false;
         pollPendingRequests = () => {
+          // Recording that was paused or replaced by the sample before the
+          // first sample never seeds earlier traffic.
+          if (state.paused || state.sampleCaptureActive) startupSeedPending = false;
           if (pollInFlight || state.paused || state.sampleCaptureActive) return;
           pollInFlight = true;
           const cutoff = pendingCaptureCutoff;
@@ -24908,7 +24961,10 @@ const _NetworkPlus = (function () {
               pollInFlight = false;
               finishedDuringPoll = null;
               if (chrome.runtime && chrome.runtime.lastError) return;
+              // A Clear or navigation during the first sample ends seeding.
+              if (cutoff !== pendingCaptureCutoff) startupSeedPending = false;
               if (cutoff === pendingCaptureCutoff) {
+                if (startupSeedPending) seedStartupRequests(log);
                 samplePendingRequests(log, recentCompletions);
                 readNativeWebSocketSnapshot(log?.entries);
               }
@@ -24929,9 +24985,20 @@ const _NetworkPlus = (function () {
       chrome.devtools.network.onRequestFinished.addListener((request) => {
         const key = requestKey(request);
         rememberFinished(key);
-        const provisional = pendingByKey.get(key);
+        let provisional = pendingByKey.get(key);
         pendingByKey.delete(key);
         if (finishNativeWebSocket(request)) return;
+        if (!provisional && seededByKey.has(key)) {
+          const seeded = seededByKey.get(key);
+          if (seeded === null) return;
+          seededByKey.delete(key);
+          if (isCurrentPending(seeded)) {
+            // The seed may have read a partial body; read the finished one.
+            releaseResponseContent(seeded, 'not-loaded', false);
+            setResponseBodyIssue(seeded, null);
+            provisional = seeded;
+          }
+        }
         // Finish rows that were already captured before Pause or Clear.
         // Only newly encountered requests are suppressed while paused.
         if (provisional && isCurrentPending(provisional)) {
