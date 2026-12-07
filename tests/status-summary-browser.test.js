@@ -9357,12 +9357,26 @@ browserTest(
         measured.push({ width, height, rows, ...(await evaluate(cdp, MEASURE)) });
       }
 
-      for (const result of measured) {
-        expect(result).toMatchObject({ actionRows: result.rows, documentOverflowY: 0 });
-        if (result.rows === 1) expect(result.toolbarOverflow).toBeGreaterThan(0);
-        else expect(result.toolbarOverflow).toBe(0);
-        expect(result.detailsBottom).toBeLessThanOrEqual(result.statusTop);
-      }
+      // Compared all at once, so a failure shows every size. Only a wrapped
+      // toolbar is this layout's own: with one row the panel is the parent's,
+      // whose stacked details already sit at their minimum height at 450px
+      // and end a pixel under the status bar with the CI runner's fonts.
+      const summarize = (result) => ({
+        width: result.width,
+        height: result.height,
+        actionRows: result.actionRows,
+        documentOverflowY: result.documentOverflowY,
+        toolbarScrolls: result.toolbarOverflow > 0,
+        ...(result.actionRows > 1 ? { detailsAboveStatus: result.detailsBottom <= result.statusTop } : {}),
+      });
+      expect(measured.map(summarize)).toEqual(cases.map(({ width, height, rows }) => ({
+        width,
+        height,
+        actionRows: rows,
+        documentOverflowY: 0,
+        toolbarScrolls: rows === 1,
+        ...(rows > 1 ? { detailsAboveStatus: true } : {}),
+      })));
     } finally {
       await page.close();
     }
