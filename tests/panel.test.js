@@ -9078,6 +9078,108 @@ describe('websocket capture pieces', () => {
     expect(row._wsMessagesOmitted).toBe(count - 100);
   });
 
+  // Chat clients such as Copilot send the prompt once, then stream the answer
+  // as one received frame per update on the same or a fresh socket.
+  const copilotStyleEvents = (at, updates) => [
+    { kind: 'ws-sent', socketId: 1, at, preview: '{"protocol":"json","version":1}\u001e' },
+    { kind: 'ws-sent', socketId: 1, at: at + 1, preview: '{"target":"chat","message":{"text":"my prompt"}}\u001e' },
+    ...Array.from({ length: updates }, (_, index) => ({
+      kind: 'ws-received',
+      socketId: 1,
+      at: at + 2 + index,
+      preview: '{"type":1,"target":"update","n":' + (index + 1) + '}\u001e',
+    })),
+  ];
+
+  test('a long streamed reply cannot push the sent prompt out of the message history', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    np.ingestWsEvents(copilotStyleEvents(at, 150), { variant: 'ws', getRow: () => row });
+    expect(row._wsMessages).toHaveLength(100);
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual([
+      '{"protocol":"json","version":1}\u001e',
+      '{"target":"chat","message":{"text":"my prompt"}}\u001e',
+    ]);
+    const received = row._wsMessages.filter((frame) => frame.type === 'receive');
+    expect(received).toHaveLength(98);
+    expect(received[0].data).toContain('"n":53}');
+    expect(received.at(-1).data).toContain('"n":150}');
+    expect(row._wsMessagesOmitted).toBe(52);
+  });
+
+  test('when one direction floods the history, each direction keeps at least its latest 50 frames', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const events = [
+      ...Array.from({ length: 120 }, (_, index) => ({ kind: 'ws-sent', socketId: 1, at: at + index, preview: 's' + index })),
+      ...Array.from({ length: 200 }, (_, index) => ({ kind: 'ws-received', socketId: 1, at: at + 200 + index, preview: 'r' + index })),
+    ];
+    np.ingestWsEvents(events, { variant: 'ws', getRow: () => row });
+    const data = (type) => row._wsMessages.filter((frame) => frame.type === type).map((frame) => frame.data);
+    expect(data('send')).toEqual(Array.from({ length: 50 }, (_, index) => 's' + (70 + index)));
+    expect(data('receive')).toEqual(Array.from({ length: 50 }, (_, index) => 'r' + (150 + index)));
+    expect(row._wsMessagesOmitted).toBe(220);
+  });
+
+  test('a later prompt on a persistent chat socket keeps the earlier prompt in the message history', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const turn = (prompt, start) => [
+      { kind: 'ws-sent', socketId: 1, at: start, preview: prompt },
+      ...Array.from({ length: 150 }, (_, index) => ({
+        kind: 'ws-received', socketId: 1, at: start + 1 + index, preview: prompt + '-r' + (index + 1),
+      })),
+    ];
+    np.ingestWsEvents([...turn('p1', at), ...turn('p2', at + 1000)], { variant: 'ws', getRow: () => row });
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual(['p1', 'p2']);
+    const received = row._wsMessages.filter((frame) => frame.type === 'receive').map((frame) => frame.data);
+    expect(received).toEqual(Array.from({ length: 98 }, (_, index) => 'p2-r' + (53 + index)));
+    expect(row._wsMessagesOmitted).toBe(202);
+  });
+
+  test('stream memory accounting releases the frame the history actually evicts', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const charged = [];
+    const prompt = 'p'.repeat(600);
+    const events = [
+      { kind: 'ws-sent', socketId: 1, at, preview: prompt },
+      ...Array.from({ length: 100 }, (_, index) => ({ kind: 'ws-received', socketId: 1, at: at + 1 + index, preview: 'r' })),
+    ];
+    np.ingestWsEvents(events, {
+      variant: 'ws',
+      getRow: () => row,
+      allowMessage: (_row, bytes) => {
+        charged.push(bytes);
+        return true;
+      },
+    });
+    // The 101st frame replaces the oldest received frame of the same size,
+    // not the 600-character prompt, so it costs nothing extra.
+    expect(charged.at(-1)).toBe(0);
+    expect(row._wsMessages[0].data).toBe(prompt);
+    expect(row._wsMessagesOmitted).toBe(1);
+  });
+
+  test('HAR import keeps the prompt of a long Copilot-style conversation in the message history', () => {
+    const start = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'GET' };
+    const messages = copilotStyleEvents(start, 150).map((event) => ({
+      type: event.kind === 'ws-sent' ? 'send' : 'receive',
+      time: event.at / 1000,
+      opcode: 1,
+      data: event.preview,
+    }));
+    np.applyHarWebSocketMessages(row, messages);
+    expect(row._wsMessages).toHaveLength(100);
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual([
+      '{"protocol":"json","version":1}\u001e',
+      '{"target":"chat","message":{"text":"my prompt"}}\u001e',
+    ]);
+    expect(row._wsMessages.at(-1).data).toContain('"n":150}');
+    expect(row._wsMessagesOmitted).toBe(52);
+  });
+
   test('HAR message history orders mixed epoch units and preserves the latest bounded payload', () => {
     const start = Date.parse('2026-08-22T02:00:00.000Z');
     const row = { method: 'GET' };
@@ -9784,6 +9886,234 @@ describe('sse capture pieces', () => {
     // Observation only: the wrapped addEventListener always forwards to the native one.
     expect(source).toContain('return nativeAdd(type, listener, options);');
     expect(source).toContain('source.close = function () {');
+  });
+
+  describe('fetch event streams', () => {
+    const STREAM_URL = 'https://api.example.test/v1/subscribe';
+    const encoder = new TextEncoder();
+    // A network response keeps url, redirected and type in internal slots;
+    // a constructed stand-in pins them on the object instead.
+    const streamResponse = (chunks, options = {}) => {
+      const hooks = { cancelled: undefined };
+      const queue = chunks.map((chunk) => (typeof chunk === 'string' ? encoder.encode(chunk) : chunk));
+      const bytes = Buffer.concat(queue.map((chunk) => Buffer.from(chunk)));
+      const body = new ReadableStream({
+        pull(controller) {
+          if (queue.length > 0) controller.enqueue(queue.shift());
+          else if (options.error) controller.error(options.error);
+          else if (!options.open) controller.close();
+        },
+        cancel(reason) {
+          hooks.cancelled = reason;
+        },
+      });
+      const response = new Response(body, {
+        status: options.status || 200,
+        statusText: options.statusText ?? 'OK',
+        headers: { 'content-type': options.contentType || 'text/event-stream; charset=utf-8', 'x-trace': 'abc' },
+      });
+      Object.defineProperty(response, 'url', { value: options.url || STREAM_URL });
+      Object.defineProperty(response, 'redirected', { value: true });
+      Object.defineProperty(response, 'type', { value: 'cors' });
+      return { response, hooks, bytes };
+    };
+    const pageWindow = (results, extra = {}) => {
+      const calls = [];
+      const win = { Response, ReadableStream, TextDecoder, ...extra };
+      if (!('top' in extra)) win.top = win;
+      win.fetch = function () {
+        calls.push({ self: this, args: Array.from(arguments) });
+        const next = results.shift();
+        return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+      };
+      const install = () => new Function('window', 'return ' + np.buildSseWrapperSource())(win);
+      return { win, calls, install };
+    };
+    const drain = (win) => win.__networkPlusSSE__.drain().map(({ at, ...event }) => {
+      expect(Number.isFinite(at)).toBe(true);
+      return event;
+    });
+    const opened = (socketId = 1) => [
+      { kind: 'ws-open-attempt', socketId, url: STREAM_URL, protocols: '', transport: 'fetch' },
+      { kind: 'ws-open', socketId },
+    ];
+    const received = (preview, socketId = 1) => ({ kind: 'ws-received', socketId, preview });
+
+    test('records each event the page reads while the page gets the same bytes and response', async () => {
+      const stream = streamResponse([
+        ': keep-alive\n\n',
+        'data: hel',
+        'lo\n\nevent: update\r\ndata: {"n":1}\r\n\r',
+        '\ndata: line1\ndata:line2\n\nid: 7\nretry: 10\n\n',
+        new Uint8Array([...encoder.encode('data: caf'), 0xc3]),
+        new Uint8Array([0xa9, 0x0a, 0x0a]),
+        'data: cr-only\r\rdata\n\n',
+        'data: unterminated',
+      ]);
+      const page = pageWindow([stream.response]);
+      expect(page.install()).toBe('installed');
+      const init = { headers: { accept: 'text/event-stream' } };
+      const response = await page.win.fetch(STREAM_URL, init);
+      expect(page.calls).toEqual([{ self: page.win, args: [STREAM_URL, init] }]);
+      expect(response).not.toBe(stream.response);
+      expect(response).toBeInstanceOf(Response);
+      expect([response.status, response.statusText, response.ok, response.url, response.redirected, response.type])
+        .toEqual([200, 'OK', true, STREAM_URL, true, 'cors']);
+      expect(response.headers.get('x-trace')).toBe('abc');
+      expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+      const copy = response.clone();
+      expect([copy.url, copy.redirected, copy.type]).toEqual([STREAM_URL, true, 'cors']);
+      const [bytes, copied] = await Promise.all([response.arrayBuffer(), copy.arrayBuffer()]);
+      expect(Buffer.from(bytes).equals(stream.bytes)).toBe(true);
+      expect(Buffer.from(copied).equals(stream.bytes)).toBe(true);
+      // Comments, id/retry-only blocks and the unterminated tail are not events.
+      expect(drain(page.win)).toEqual([
+        ...opened(),
+        received('hello'),
+        received('update: {"n":1}'),
+        received('line1\nline2'),
+        received('café'),
+        received('cr-only'),
+        received(''),
+        { kind: 'ws-closed', socketId: 1 },
+      ]);
+    });
+
+    test('shows a stream while it is open, and a page cancel closes the network stream', async () => {
+      const stream = streamResponse(['data: first\n\n'], { open: true });
+      const page = pageWindow([stream.response]);
+      page.install();
+      const response = await page.win.fetch(STREAM_URL);
+      const reader = response.body.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toBe('data: first\n\n');
+      expect(drain(page.win)).toEqual([...opened(), received('first')]);
+      // The page cancels while its next read still waits for the network.
+      const waiting = reader.read();
+      await reader.cancel('page closed the stream');
+      expect(await waiting).toEqual({ done: true, value: undefined });
+      expect(stream.hooks.cancelled).toBe('page closed the stream');
+      expect(drain(page.win)).toEqual([{ kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('an aborted stream fails for the page with the same error and closes its row', async () => {
+      const failure = new DOMException('The operation was aborted.', 'AbortError');
+      const stream = streamResponse(['data: partial\n\n'], { error: failure });
+      const page = pageWindow([stream.response]);
+      page.install();
+      const reader = (await page.win.fetch(STREAM_URL)).body.getReader();
+      expect((await reader.read()).done).toBe(false);
+      await expect(reader.read()).rejects.toBe(failure);
+      expect(drain(page.win)).toEqual([...opened(), received('partial'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('a BYOB reader receives every byte', async () => {
+      const stream = streamResponse(['data: byob\n\n']);
+      const page = pageWindow([stream.response]);
+      page.install();
+      const reader = (await page.win.fetch(STREAM_URL)).body.getReader({ mode: 'byob' });
+      let text = '';
+      for (;;) {
+        const { done, value } = await reader.read(new Uint8Array(4));
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      expect(text).toBe('data: byob\n\n');
+      expect(drain(page.win)).toEqual([...opened(), received('byob'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('other responses and failures reach the page untouched', async () => {
+      const json = new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } });
+      const failed = streamResponse(['data: x\n\n'], { status: 503, statusText: 'Service Unavailable' }).response;
+      const blob = streamResponse(['data: x\n\n'], { url: 'blob:https://api.example.test/1' }).response;
+      const longUrl = streamResponse(['data: x\n\n'], { url: STREAM_URL + '?' + 'a'.repeat(16 * 1024) }).response;
+      const lookalike = streamResponse(['data: x\n\n'], { contentType: 'text/event-stream-ish' }).response;
+      const failure = new TypeError('Failed to fetch');
+      const page = pageWindow([json, failed, blob, longUrl, lookalike, failure]);
+      page.install();
+      for (const expected of [json, failed, blob, longUrl, lookalike]) {
+        expect(await page.win.fetch(STREAM_URL)).toBe(expected);
+      }
+      const init = { method: 'POST', body: 'prompt' };
+      await expect(page.win.fetch.call(page.win, 'https://api.example.test/v1/messages', init)).rejects.toBe(failure);
+      expect(page.calls[5]).toEqual({ self: page.win, args: ['https://api.example.test/v1/messages', init] });
+      expect(drain(page.win)).toEqual([]);
+    });
+
+    test('recording off hands back the native response, and reinstalling keeps one wrapper', async () => {
+      const first = streamResponse(['data: a\n\n']);
+      const second = streamResponse(['data: b\n\n']);
+      const page = pageWindow([first.response, second.response]);
+      page.install();
+      const wrapped = page.win.fetch;
+      page.win.__networkPlusSSE__.setEnabled(false);
+      expect(await page.win.fetch(STREAM_URL)).toBe(first.response);
+      expect(drain(page.win)).toEqual([]);
+      expect(page.install()).toBe('already-installed');
+      expect(page.win.fetch).toBe(wrapped);
+      await (await page.win.fetch(STREAM_URL)).text();
+      expect(drain(page.win).filter((event) => event.kind === 'ws-received')).toEqual([received('b')]);
+    });
+
+    test('bounds long lines to the preview and keeps parsing after them', async () => {
+      const long = 'x'.repeat(100000);
+      const stream = streamResponse([
+        'data: ' + long.slice(0, 50000),
+        long.slice(50000) + '\n\n',
+        'event: ' + 'e'.repeat(5000) + '\ndata: after\n\n',
+        'data: next\n\n',
+      ]);
+      const page = pageWindow([stream.response]);
+      page.install();
+      const text = await (await page.win.fetch(STREAM_URL)).text();
+      expect(text.length).toBe(stream.bytes.length);
+      const previews = drain(page.win).filter((event) => event.kind === 'ws-received').map((event) => event.preview);
+      expect(previews.length).toBe(3);
+      expect(previews[0]).toBe('x'.repeat(np.WS_FRAME_PREVIEW_CHARS));
+      expect(previews[1]).toBe('e'.repeat(64) + ': after');
+      expect(previews[2]).toBe('next');
+    });
+
+    test('a leading BOM is skipped, and a recording fault never reaches the page', async () => {
+      const stream = streamResponse(['\uFEFFdata: first\n\n', 'data: boom\n\n', 'data: after\n\n']);
+      // A decoder that fails on one chunk stands in for any fault while recording.
+      class FaultyDecoder extends TextDecoder {
+        decode(input, options) {
+          const text = super.decode(input, options);
+          if (text.includes('boom')) throw new Error('decoder fault');
+          return text;
+        }
+      }
+      const page = pageWindow([stream.response], { TextDecoder: FaultyDecoder });
+      page.install();
+      const bytes = await (await page.win.fetch(STREAM_URL)).arrayBuffer();
+      expect(Buffer.from(bytes).equals(stream.bytes)).toBe(true);
+      expect(drain(page.win)).toEqual([...opened(), received('first'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('installs for fetch without EventSource, and only in the top frame', () => {
+      const page = pageWindow([]);
+      expect(page.install()).toBe('installed');
+      expect(page.win.EventSource).toBeUndefined();
+      const framed = pageWindow([], { top: {} });
+      const nativeFetch = framed.win.fetch;
+      expect(framed.install()).toBe('not-top-frame');
+      expect(framed.win.fetch).toBe(nativeFetch);
+      expect(framed.win.__networkPlusSSE__).toBeUndefined();
+    });
+
+    test('the drain forwards the fetch transport and only SSE rows accept it', () => {
+      const event = { kind: 'ws-open-attempt', socketId: 1, at: 1000, url: STREAM_URL, protocols: '', transport: 'fetch' };
+      const win = { __networkPlusSSE__: { drain: () => [{ ...event, extra: 'dropped' }, { ...event, transport: 'xhr' }] } };
+      const wire = new Function('window', 'return ' + np.buildStreamDrainSource('__networkPlusSSE__'))(win);
+      expect(JSON.parse(wire)).toEqual([event, { ...event, transport: undefined }].map((item) => JSON.parse(JSON.stringify(item))));
+      const createRow = jest.fn();
+      np.ingestWsEvents([event], { variant: 'sse', createRow, getRow: () => null });
+      expect(createRow).toHaveBeenCalledTimes(1);
+      np.ingestWsEvents([{ ...event, url: 'wss://api.example.test/socket' }], { variant: 'ws', createRow, getRow: () => null });
+      np.ingestWsEvents([{ ...event, transport: 'xhr' }], { variant: 'sse', createRow, getRow: () => null });
+      expect(createRow).toHaveBeenCalledTimes(1);
+    });
   });
 
   test('keeps placeholder-like WebSocket text and rejects oversized or invalid incoming events', () => {

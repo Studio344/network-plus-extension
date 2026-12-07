@@ -1254,7 +1254,7 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
-      title: 'a short panel keeps Close in view in Settings and fits it in three columns when it is wide enough',
+      title: 'a short panel keeps Close in view in Settings and fits it in columns when it is wide enough',
     },
     {
       skipped: true,
