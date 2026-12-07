@@ -1198,6 +1198,14 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a URL change that keeps the page reads unread bodies back from DevTools page resources',
+    },
+    {
+      skipped: true,
+      title: 'a body read already under way when the URL changes is read back too',
+    },
+    {
+      skipped: true,
       title: 'request search finds archived response text outside the list filters and opens it without clearing them',
     },
     {

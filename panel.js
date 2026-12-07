@@ -4870,8 +4870,9 @@ const _NetworkPlus = (function () {
       if (!row || typeof row !== 'object') continue;
       if (typeof row._reqObj?.getContent !== 'function') continue;
       row._responseBodyNavigationObserved = true;
-      // Existing and in-flight bodies can still be available in DevTools.
-      if (row.responseContentState !== 'not-loaded') continue;
+      // Existing and in-flight bodies can still be available in DevTools, and
+      // a body read back after an earlier URL change is already in hand.
+      if (row.responseContentState !== 'not-loaded' || row._reqObj.holdsNavigatedBody) continue;
       row.responseContentState = 'unavailable';
       row.responseContentReason = NAVIGATION_BODY_UNAVAILABLE_REASON;
       row.responseContentError = null;
@@ -4891,7 +4892,83 @@ const _NetworkPlus = (function () {
     row.responseContentError = null;
     row._reqObj = null;
     setResponseBodyIssue(row, 'navigation');
+    state.onNavigatedBodyLost?.(row);
     return true;
+  }
+
+  // DevTools forgets every request it has handed to extensions whenever the
+  // inspected URL changes, a history.pushState or a fragment change included,
+  // so getContent() answers null for those requests even while the page and
+  // DevTools still hold their bodies. The page resources DevTools lists can
+  // still serve such a body, but they keep only the latest finished request
+  // for each URL. A marked row takes a body back only when the HAR, read both
+  // before and after the body, lists one request for the URL with the row's
+  // method and start time, and the body has the size DevTools recorded for
+  // the row. Anything else stays unavailable.
+  const NAVIGATED_BODY_READ_BATCH = 16;
+
+  function indexNavigatedRequests(harEntries) {
+    const requestsByUrl = new Map();
+    for (const entry of Array.isArray(harEntries) ? harEntries : []) {
+      const url = entry?.request?.url;
+      if (typeof url !== 'string') continue;
+      requestsByUrl.set(url, requestsByUrl.has(url) ? null : entry);
+    }
+    return requestsByUrl;
+  }
+
+  function canReadBackNavigatedBody(row) {
+    if (!row || row._retentionDisposed || row._reqObj !== null || row.responseContentState !== 'unavailable') return false;
+    if (row.responseContentReason !== NAVIGATION_BODY_UNAVAILABLE_REASON) return false;
+    const size = row.responseContentSize;
+    return Number.isFinite(size) && size > 0 && size <= MAX_RESPONSE_BODY_BYTES;
+  }
+
+  function namesNavigatedRequest(row, requestsByUrl) {
+    if (!canReadBackNavigatedBody(row)) return false;
+    const entry = requestsByUrl.get(row.url);
+    return !!entry && entry.request.method === row.method && entry.startedDateTime === row.startedDateTime;
+  }
+
+  function planNavigatedBodyReads(rows, harEntries) {
+    const requestsByUrl = indexNavigatedRequests(harEntries);
+    return (Array.isArray(rows) ? rows : []).filter((row) => namesNavigatedRequest(row, requestsByUrl));
+  }
+
+  // bodies[i] is what the page resource for rows[i] served, read after the
+  // HAR the plan came from and before harEntries. The row holds the body only
+  // until the response cache admits it.
+  function restoreNavigatedBodies(rows, bodies, harEntries) {
+    const requestsByUrl = indexNavigatedRequests(harEntries);
+    const restored = [];
+    (Array.isArray(rows) ? rows : []).forEach((row, index) => {
+      const body = Array.isArray(bodies) ? bodies[index] : null;
+      if (!namesNavigatedRequest(row, requestsByUrl)) return;
+      if (measureRecoveredBodyBytes(body?.content, body?.encoding) !== row.responseContentSize) return;
+      let held = { content: body.content, encoding: body.encoding };
+      row._reqObj = {
+        holdsNavigatedBody: true,
+        getContent(callback) {
+          callback(held ? held.content : null, held ? held.encoding : '');
+        },
+        releaseNavigatedBody() {
+          held = null;
+        },
+      };
+      row.responseContentState = 'not-loaded';
+      row.responseContentReason = '';
+      row.responseContentError = null;
+      setResponseBodyIssue(row, null);
+      restored.push(row);
+    });
+    return restored;
+  }
+
+  function measureRecoveredBodyBytes(content, encoding) {
+    if (typeof content !== 'string') return -1;
+    if (encoding !== 'base64') return getUtf8ByteLength(content);
+    const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
+    return Math.floor(content.length / 4) * 3 - padding;
   }
 
   function getUtf8ByteLength(value) {
@@ -5825,6 +5902,7 @@ const _NetworkPlus = (function () {
     highlightedRows: new Map(), // [U7] highlighted rows: row -> color class
     onResponseContentChanged: null,
     onResponseBodyIssueChanged: null,
+    onNavigatedBodyLost: null,
     publishResponseBodyIssue: null,
     syncSearchUI: null,
     syncSearchKeywordCounts: null,
@@ -6340,6 +6418,7 @@ const _NetworkPlus = (function () {
     row.responseContentReason = '';
     row.responseContentError = null;
     setResponseBodyIssue(row, null);
+    row._reqObj?.releaseNavigatedBody?.();
     if (state.automaticResponsePrefetchScheduler) {
       state.automaticResponsePrefetchScheduler.markRecovered(row);
     }
@@ -12990,6 +13069,7 @@ const _NetworkPlus = (function () {
         row.responseContentReason = '';
         row.responseContentError = null;
         setResponseBodyIssue(row, null);
+        row._reqObj?.releaseNavigatedBody?.();
         if (state.automaticResponsePrefetchScheduler) {
           state.automaticResponsePrefetchScheduler.markRecovered(row);
         }
@@ -25442,6 +25522,80 @@ const _NetworkPlus = (function () {
         chrome.devtools.network.onNavigated &&
         typeof chrome.devtools.network.onNavigated.addListener === 'function'
       ) {
+        const reportNavigation = (unreadBodies) => {
+          const retainedCount = state.rows.length + pendingLiveRows.length;
+          if (retainedCount === 0) return;
+          setStatus(
+            'Page navigated; kept ' +
+              formatRequestCount(retainedCount) +
+              (unreadBodies > 0
+                ? '; ' + unreadBodies + ' response bodies were not retrieved in time.'
+                : '.'),
+          );
+        };
+        // Resolves with the callback's arguments, or null when DevTools
+        // reports an error or does not answer in time.
+        const readFromDevtools = (start) =>
+          new Promise((resolve) => {
+            let settled = false;
+            const finish = (value) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeoutId);
+              resolve(value);
+            };
+            const timeoutId = setTimeout(() => finish(null), RESPONSE_CONTENT_TIMEOUT_MS);
+            start((...args) => finish(chrome.runtime?.lastError ? null : args));
+          });
+        // A URL change that kept the document, such as history.pushState,
+        // leaves its bodies in DevTools' page resources. Read back the ones
+        // the capture names unambiguously, a batch at a time. The status line
+        // counts only bodies actually read back, and changes only while it
+        // still shows this navigation.
+        const readBackNavigatedBodies = async (rows, reportedGeneration) => {
+          const inspectedWindow = chrome.devtools.inspectedWindow;
+          if (typeof network.getHAR !== 'function' || typeof inspectedWindow?.getResources !== 'function') return;
+          if (!rows.some(canReadBackNavigatedBody)) return;
+          const listed = await readFromDevtools((done) => inspectedWindow.getResources(done));
+          const resourcesByUrl = new Map();
+          for (const resource of Array.isArray(listed?.[0]) ? listed[0] : []) {
+            if (typeof resource?.url !== 'string' || typeof resource.getContent !== 'function') continue;
+            resourcesByUrl.set(resource.url, resourcesByUrl.has(resource.url) ? null : resource);
+          }
+          const before = await readFromDevtools((done) => network.getHAR(done));
+          const planned = planNavigatedBodyReads(rows, before?.[0]?.entries).filter((row) => resourcesByUrl.get(row.url));
+          let generation = reportedGeneration;
+          let restoredCount = 0;
+          for (let first = 0; first < planned.length; first += NAVIGATED_BODY_READ_BATCH) {
+            const batch = planned.slice(first, first + NAVIGATED_BODY_READ_BATCH);
+            const bodies = await Promise.all(batch.map(async (row) => {
+              const read = await readFromDevtools((done) => resourcesByUrl.get(row.url).getContent(done));
+              return read ? { content: read[0], encoding: read[1] } : null;
+            }));
+            const after = await readFromDevtools((done) => network.getHAR(done));
+            if (!after) return;
+            const restored = restoreNavigatedBodies(batch, bodies, after[0]?.entries);
+            for (const row of restored) state.automaticResponsePrefetchScheduler?.enqueue(row);
+            restoredCount += restored.length;
+            if (restored.length > 0 && statusGeneration === generation) {
+              reportNavigation(rows.length - restoredCount);
+              generation = statusGeneration;
+            }
+          }
+        };
+        // A read already under way when the URL changed fails afterwards.
+        // Such rows are read back the same way, leaving the status alone.
+        const lateNavigatedRows = new Set();
+        state.onNavigatedBodyLost = (row) => {
+          if (lateNavigatedRows.size === 0) {
+            setTimeout(() => {
+              const rows = [...lateNavigatedRows];
+              lateNavigatedRows.clear();
+              readBackNavigatedBodies(rows, null);
+            }, 0);
+          }
+          lateNavigatedRows.add(row);
+        };
         chrome.devtools.network.onNavigated.addListener(() => {
           // Navigation never clears the table. It only ends the browser's
           // willingness to serve the previous document's response bodies, so
@@ -25469,15 +25623,8 @@ const _NetworkPlus = (function () {
           const navigatedBodyRows = markUnfetchedRowsForNavigation(
             pendingLiveRows.concat(state.rows, heldSnapshotRows),
           );
-          const retainedCount = state.rows.length + pendingLiveRows.length;
-          if (retainedCount === 0) return;
-          setStatus(
-            'Page navigated; kept ' +
-              formatRequestCount(retainedCount) +
-              (navigatedBodyRows.length > 0
-                ? '; ' + navigatedBodyRows.length + ' response bodies were not retrieved in time.'
-                : '.'),
-          );
+          reportNavigation(navigatedBodyRows.length);
+          if (navigatedBodyRows.length > 0) readBackNavigatedBodies(navigatedBodyRows, statusGeneration);
         });
       }
       setStatus(uiText('statusCapturing'));
@@ -27409,6 +27556,8 @@ const _NetworkPlus = (function () {
     formatRetentionSummary,
     localizeTimingLimitation,
     markUnfetchedRowsForNavigation,
+    planNavigatedBodyReads,
+    restoreNavigatedBodies,
     planSelectedExportRows,
     extractOperationLabel,
     matchGraphQlOperation,
