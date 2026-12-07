@@ -9013,7 +9013,8 @@ browserTest(
       const rows = Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
       const inView = (row) => {
         const box = row.getBoundingClientRect();
-        return box.top >= top - 0.5 && box.bottom <= wrap.top + wrapElement.clientHeight + 0.5;
+        // clientHeight is whole pixels, the row edges are not: allow 1 px.
+        return box.top >= top - 1 && box.bottom <= wrap.top + wrapElement.clientHeight + 1;
       };
       const selected = document.querySelector('#tbody tr[aria-selected="true"]');
       const active = document.activeElement;
