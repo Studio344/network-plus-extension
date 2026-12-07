@@ -4228,6 +4228,17 @@ describe('stream capture contracts (WebSocket + SSE)', () => {
     expect(js).toContain("const sseDrain = buildStreamDrainSource('__networkPlusSSE__');");
     expect(js).toContain('if (streamCapture.enabled && !nativeWebSockets) injectWsWrapper();');
     expect(js).toContain('if (streamCapture.sseEnabled) inspectedEval(buildSseWrapperSource(), () => {});');
+    // Streams a page opens while loading need the wrapper before its scripts
+    // run; the SSE reload keeps the user's WebSocket choice.
+    expect(js).toContain('if (streamCapture.sseEnabled) scripts.push(buildSseWrapperSource());');
+    expect(js).toContain("if (scripts.length > 0) inspectedPage.reload({ injectedScript: scripts.join(';\\n') });");
+    expect(js).toContain("if (!streamCapture.enabled && options?.sseOnly !== true) wsCaptureBtn.click();");
+    expect(js).toContain("if (!$('#sseReloadActions').hidden) reloadWsCapture({ sseOnly: true });");
+    expect(js).toContain("done(reloadWsCapture({ sseOnly: args?.sseOnly === true }) ? '' : uiText('statusStreamCaptureReloadFailed'));");
+    expect(html).toMatch(/id="sseReloadActions"[^>]*hidden/);
+    expect(html).toContain('id="sseCaptureToggle" type="checkbox" aria-describedby="sseCaptureHelp"');
+    // Fetch-read streams say so in the initiator column.
+    expect(js).toContain("? { text: event.transport === 'fetch' ? 'fetch' : 'EventSource', typeLabel: 'SSE' }");
     // Recording discipline matches live capture: paused and sample sessions
     // drop drained events instead of recording them.
     expect(js).toContain('if (state.paused || state.sampleCaptureActive) return;');
