@@ -1214,6 +1214,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'the search count and note read one item in the singular and the note reads Japanese in Japanese',
+    },
+    {
+      skipped: true,
       title: 'matches-only grid navigation and range selection exclude hidden rows and comparison Escape restores focus',
     },
     {

@@ -1455,7 +1455,7 @@ describe('capture retention static contracts', () => {
     expect(js).toContain('state.visibleBytes = Math.max(0, state.visibleBytes - evictedVisibleBytes);');
     expect(js).toContain('if (!shouldRenderSelectedRow(state.selectedRow, row)) return;');
     expect(js).toContain('renderCachedResponseContent(row);');
-    expect(js).toContain("'payloadSearchCoverageTotal', { count: unsearchedBodies }");
+    expect(js).toContain("uiTextCount('payloadSearchCoverageTotal', unsearchedBodies)");
     expect(js).toContain('getUnsearchedResponseBodyReasons(state.rows, srch.fullResponses)');
     expect(js).toContain("releaseResponseContent(row, 'row-evicted', false);");
   });
@@ -3459,7 +3459,7 @@ describe('search matches-only toggle contracts', () => {
     expect(css).toMatch(/\.search-panel-notice\{[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
     // The top-bar count must not carry the variable-width body-progress text.
     expect(js).not.toMatch(/searchCount\.textContent \+= ' · ' \+ unsearchedBodies/);
-    expect(js).toContain("noticeParts.push(uiTextFormat('payloadSearchCoverageTotal', { count: unsearchedBodies }))");
+    expect(js).toContain("noticeParts.push(uiTextCount('payloadSearchCoverageTotal', unsearchedBodies))");
     expect(js).toContain('notice.title = text;');
     // The count box itself is fixed-width, so the trash/import/export icons
     // after it never move as match counts change during capture.

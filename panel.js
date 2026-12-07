@@ -9027,6 +9027,10 @@ const _NetworkPlus = (function () {
       en: 'Searching full text…',
       ja: '全文を検索中…',
     },
+    searchShowingMatchesOnly: {
+      en: 'Showing matches only',
+      ja: '一致のみ表示中',
+    },
     payloadSearchPartial: {
       en: 'Some text could not be searched',
       ja: '一部の本文を検索できませんでした',
@@ -9035,8 +9039,16 @@ const _NetworkPlus = (function () {
       en: '{count} bodies not searched',
       ja: '本文未検索 {count} 件',
     },
+    payloadSearchCoverageTotalOne: {
+      en: '{count} body not searched',
+      ja: '本文未検索 {count} 件',
+    },
     payloadSearchCoveragePending: {
       en: '{count} responses pending',
+      ja: '{count} 件はレスポンス待ち',
+    },
+    payloadSearchCoveragePendingOne: {
+      en: '{count} response pending',
       ja: '{count} 件はレスポンス待ち',
     },
     payloadSearchCoverageQueued: {
@@ -9047,6 +9059,10 @@ const _NetworkPlus = (function () {
       en: '{count} bodies unavailable',
       ja: '{count} 件は本文なし',
     },
+    payloadSearchCoverageMissingOne: {
+      en: '{count} body unavailable',
+      ja: '{count} 件は本文なし',
+    },
     payloadSearchCoverageOverBudget: {
       en: '{count} over the search limit',
       ja: '{count} 件は検索上限を超過',
@@ -9055,8 +9071,16 @@ const _NetworkPlus = (function () {
       en: '{count} binary bodies',
       ja: '{count} 件はバイナリ本文',
     },
+    payloadSearchCoverageBinaryOne: {
+      en: '{count} binary body',
+      ja: '{count} 件はバイナリ本文',
+    },
     payloadSearchCoverageTimeout: {
       en: '{count} searches timed out',
+      ja: '{count} 件は検索がタイムアウト',
+    },
+    payloadSearchCoverageTimeoutOne: {
+      en: '{count} search timed out',
       ja: '{count} 件は検索がタイムアウト',
     },
     payloadSearchCoverageFailed: {
@@ -10356,6 +10380,13 @@ const _NetworkPlus = (function () {
     return text;
   }
 
+  // A count of one reads from the entry's "<key>One" form where English
+  // needs a singular ("1 body unavailable"); other counts keep the entry.
+  function uiTextCount(key, count, replacements) {
+    const singular = count === 1 && UI_TEXT[key + 'One'] ? key + 'One' : key;
+    return uiTextFormat(singular, { ...replacements, count });
+  }
+
   // Rows keep their canonical English responseContentReason (it crosses the
   // mirror port and lands in exports); only these fixed reasons translate,
   // and only where they are rendered.
@@ -10490,6 +10521,9 @@ const _NetworkPlus = (function () {
     if (refreshStreamCaptureLabel) refreshStreamCaptureLabel();
     if (state.syncDomainSummary) state.syncDomainSummary();
     renderAnalysisBar();
+    // The note beside the search keywords is rewritten only as the search
+    // runs; repaint it so an active search does not keep the old language.
+    updateListSearchStatus();
     const statsElement = $('#statsSummary');
     const currentStats = statsSummaryStructures.get(statsElement)?.stats;
     if (currentStats) renderStatsSummary(statsElement, currentStats);
@@ -18962,7 +18996,8 @@ const _NetworkPlus = (function () {
     const active = srch.keywords.some((keyword) => isApplicableSearchKeyword(keyword, srch.options));
     const running = active && srch.fullResponses?.running;
     const noMatches = active && !srch.matches.length;
-    const countText = !active ? '' : noMatches ? (running ? '…' : 'No matches') : srch.matches.length + ' matches';
+    const countText = !active ? '' : noMatches ? (running ? '…' : 'No matches') :
+      srch.matches.length + (srch.matches.length === 1 ? ' match' : ' matches');
     const count = $('#searchCount');
     if (count) {
       count.textContent = countText;
@@ -18970,7 +19005,7 @@ const _NetworkPlus = (function () {
     }
     // Keep progress and incomplete-search notes out of the fixed-width count.
     const noticeParts = [];
-    if (srch.matchesOnly && active) noticeParts.push('Showing matches only');
+    if (srch.matchesOnly && active) noticeParts.push(uiText('searchShowingMatchesOnly'));
     if (active) {
       const outsideCount = srch.matches.length - countSearchMatchesInList();
       if (outsideCount > 0) {
@@ -18981,9 +19016,9 @@ const _NetworkPlus = (function () {
     if (active && srch.scope.resBody) {
       const reasons = getUnsearchedResponseBodyReasons(state.rows, srch.fullResponses);
       const unsearchedBodies = Object.values(reasons).reduce((total, count) => total + count, 0);
-      if (unsearchedBodies > 0) noticeParts.push(uiTextFormat('payloadSearchCoverageTotal', { count: unsearchedBodies }));
+      if (unsearchedBodies > 0) noticeParts.push(uiTextCount('payloadSearchCoverageTotal', unsearchedBodies));
       for (const [reason, count] of Object.entries(reasons)) {
-        noticeParts.push(uiTextFormat(RESPONSE_SEARCH_COVERAGE_KEYS[reason], { count }));
+        noticeParts.push(uiTextCount(RESPONSE_SEARCH_COVERAGE_KEYS[reason], count));
       }
     }
     const notice = $('#searchPanelNotice');
@@ -28012,6 +28047,7 @@ const _NetworkPlus = (function () {
     applyLanguage,
     uiText,
     uiTextFormat,
+    uiTextCount,
     menuColumnLabel,
     methodClassToken,
     DEFAULT_COLUMNS,

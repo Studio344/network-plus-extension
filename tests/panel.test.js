@@ -12302,3 +12302,40 @@ describe('panel density', () => {
     expect(np.uiText('densityHelp')).toContain('360 px');
   });
 });
+
+describe('search notice wording', () => {
+  const SINGULAR = {
+    payloadSearchCoverageTotal: ['1 body not searched', '3 bodies not searched'],
+    payloadSearchCoveragePending: ['1 response pending', '3 responses pending'],
+    payloadSearchCoverageMissing: ['1 body unavailable', '3 bodies unavailable'],
+    payloadSearchCoverageBinary: ['1 binary body', '3 binary bodies'],
+    payloadSearchCoverageTimeout: ['1 search timed out', '3 searches timed out'],
+  };
+
+  test('reads a count of one in the singular and other counts in the plural', () => {
+    np.applyLanguage('en');
+    for (const [key, [one, three]] of Object.entries(SINGULAR)) {
+      expect([np.uiTextCount(key, 1), np.uiTextCount(key, 3), np.uiTextCount(key, 0)])
+        .toEqual([one, three, three.replace('3', '0')]);
+    }
+    // Entries that read right for one keep a single form.
+    expect(np.uiTextCount('payloadSearchCoverageQueued', 1)).toBe('1 awaiting search');
+    expect(np.uiTextCount('payloadSearchCoverageOverBudget', 1)).toBe('1 over the search limit');
+    expect(np.uiText('searchShowingMatchesOnly')).toBe('Showing matches only');
+  });
+
+  test('keeps the Japanese note whole for one and many', () => {
+    try {
+      np.applyLanguage('ja');
+      expect(np.uiTextCount('payloadSearchCoverageTotal', 1)).toBe('本文未検索 1 件');
+      expect(np.uiTextCount('payloadSearchCoverageTotal', 3)).toBe('本文未検索 3 件');
+      expect(np.uiTextCount('payloadSearchCoverageMissing', 1)).toBe('1 件は本文なし');
+      expect(np.uiTextCount('payloadSearchCoverageBinary', 1)).toBe('1 件はバイナリ本文');
+      expect(np.uiTextCount('payloadSearchCoveragePending', 1)).toBe('1 件はレスポンス待ち');
+      expect(np.uiTextCount('payloadSearchCoverageTimeout', 1)).toBe('1 件は検索がタイムアウト');
+      expect(np.uiText('searchShowingMatchesOnly')).toBe('一致のみ表示中');
+    } finally {
+      np.applyLanguage('en');
+    }
+  });
+});
