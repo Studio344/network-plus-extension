@@ -133,7 +133,7 @@ Automated coverage lives in [tests/](../tests); see the test table in the [READM
 - [ ] With SSE enabled in Settings, a page that reads a `text/event-stream` response through `fetch` adds an SSE row with initiator `fetch` while the stream is still open. Its events appear and can be searched, and the page still works. A stream the page opened before SSE was enabled appears after **Reload and record** in the SSE settings, and that reload leaves WebSocket capture as it was.
 - [ ] A WebSocket or EventSource that connects and receives within the same second keeps every frame (nothing is lost while the row is still flushing into the grid).
 - [ ] Binary frames appear as `[binary N bytes]`; very long frame logs trim from the front with a visible `… earlier frames trimmed …` marker.
-- [ ] Turning capture off stops recording without removing existing rows; a navigation while capture is on marks unclosed connections `Navigated` and keeps recording connections created by the new page.
+- [ ] Turning capture off stops recording without removing existing rows; a navigation while capture is on marks unclosed connections `Navigated` and keeps recording connections created by the new page. A URL change inside the same page (`history.pushState`, `replaceState` or a new `#fragment`) leaves open WebSocket and SSE rows open and recording.
 - [ ] While paused or during the local sample, WebSocket and SSE events are not recorded.
 
 ## Edit and resend, and JWT decode
@@ -208,6 +208,7 @@ Automated coverage lives in [tests/](../tests); see the test table in the [READM
 
 ## Toolbar popups and the status bar
 
+- [ ] Dock DevTools on the right (Network+ 800px wide or less and at least 540px tall, or at least 610px tall when narrower than 510px): the toolbar wraps onto a second row (up to four rows when narrower than 510px) and every button, including Auto-scroll, WebSocket only, Columns, Settings, 🪟 and ?, is visible without scrolling the toolbar sideways; Tab still walks them in the same order. A shorter panel with a request selected, or one wider than 800px (usually docked at the bottom), keeps one toolbar row that scrolls sideways where it does not fit, and the details pane still ends above the status bar.
 - [ ] On a fresh panel, `Client start` and `Server done` are both ticked in `Columns` and shown in a wide grid. Untick either one and reopen DevTools: that choice persists; reticking restores it. `Reset` ticks both again.
 - [ ] After upgrading a saved v4 layout, column visibility resets once to the new defaults (`Server done` and `Client start` ticked), while saved order and widths stay intact; hiding either column afterward persists on reload.
 - [ ] The `Columns` menu opens anchored under its button with a `Select all · Deselect all · Reset` header row and its checkboxes grouped under `Identity` / `Timing` / `Payload`; `Reset` restores the default visibility and widths and says so in the status bar, and the menu scrolls rather than running past the bottom of the viewport.

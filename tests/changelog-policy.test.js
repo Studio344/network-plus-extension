@@ -7,6 +7,7 @@ const {
   ENTRY_MAX_LENGTH,
   USER_FACING_EXACT_PATHS,
   USER_FACING_PATH_PREFIXES,
+  entrySubject,
   extractUnreleasedBlocks,
   extractUnreleasedEntries,
   isUserFacingPath,
@@ -124,6 +125,66 @@ describe('changelog enforcement', () => {
         headChangelog: baseChangelog,
       }),
     ).toEqual({ addedEntries: [], errors: [], triggeringPaths: [] });
+  });
+
+  // A merge that settles a changelog conflict by keeping both sides leaves an
+  // edited entry twice, the old wording beside the new one.
+  const duplicateError = (subject) =>
+    `docs/CHANGELOG.md has more than one Unreleased entry named "${subject}" — a merge may have kept both sides of an edited entry; keep one line, or give separate changes distinct subjects`;
+
+  test('rejects a merge that adds the new wording beside the old one', () => {
+    expect(
+      validateChangelogPolicy({
+        changedPaths: ['panel.css', 'docs/CHANGELOG.md'],
+        baseChangelog: changelog('✨ **Panel density** — Tighten the toolbars and rows.'),
+        headChangelog: changelog(
+          '✨ **Panel density** — Tighten the toolbars and rows.',
+          '✨ **Panel density** — Tighten the toolbars, search panel and rows.',
+        ),
+      }).errors,
+    ).toEqual([duplicateError('Panel density')]);
+  });
+
+  test('rejects a merge that brings an old wording back beside the new one', () => {
+    expect(
+      validateChangelogPolicy({
+        changedPaths: ['panel.css', 'docs/CHANGELOG.md'],
+        baseChangelog: changelog('🐛 **Settings** — Show the sections in columns.', '✨ Existing entry.'),
+        headChangelog: changelog(
+          '🐛 **Settings** — Show the sections in columns.',
+          '🐛 **Settings** — Show the sections in three columns.',
+          '🔧 **Stacked split** — Open the details at 55%.',
+          '✨ Existing entry.',
+        ),
+      }).errors,
+    ).toEqual([duplicateError('Settings')]);
+  });
+
+  test('accepts an edit that replaces the old wording of an entry', () => {
+    expect(
+      validateChangelogPolicy({
+        changedPaths: ['panel.css', 'docs/CHANGELOG.md'],
+        baseChangelog: changelog('✨ **Panel density** — Tighten the toolbars and rows.'),
+        headChangelog: changelog('✨ **Panel density** — Tighten the toolbars, search panel and rows.'),
+      }).errors,
+    ).toEqual([]);
+  });
+
+  test('leaves a duplicate already in the base to the change that made it', () => {
+    expect(
+      validateChangelogPolicy({
+        changedPaths: ['panel.js', 'docs/CHANGELOG.md'],
+        baseChangelog: changelog('📝 **Docs** — One.', '📝 **Docs** — Two.'),
+        headChangelog: changelog('📝 **Docs** — One.', '📝 **Docs** — Two.', '🐛 **Other** — Three.'),
+      }).errors,
+    ).toEqual([]);
+  });
+
+  test('reads the bold subject of an entry', () => {
+    expect(entrySubject('- ✨ **Panel density** — Tighten the rows.')).toBe('Panel density');
+    expect(entrySubject('- 🔧 **Stacked split** — Open at 55%.')).toBe('Stacked split');
+    expect(entrySubject('- No changes have been recorded since v1.20.0.')).toBe(null);
+    expect(entrySubject('- ✨ New behavior.')).toBe(null);
   });
 
   test('deduplicates and sorts triggering paths in diagnostics', () => {
@@ -277,5 +338,13 @@ describe('Unreleased block extraction', () => {
   test('the checked-in changelog satisfies the format it now enforces', () => {
     const changelogSource = fs.readFileSync(path.join(__dirname, '..', 'docs', 'CHANGELOG.md'), 'utf8');
     expect(validateEntryFormat(extractUnreleasedBlocks(changelogSource))).toEqual([]);
+  });
+
+  // Runs on every npm test, so a merge that kept both sides of an entry fails
+  // before it is pushed, not only in the pull request's changelog check.
+  test('the checked-in Unreleased section names each entry once', () => {
+    const changelogSource = fs.readFileSync(path.join(__dirname, '..', 'docs', 'CHANGELOG.md'), 'utf8');
+    const subjects = extractUnreleasedEntries(changelogSource).map(entrySubject).filter(Boolean);
+    expect(subjects.filter((subject, index) => subjects.indexOf(subject) !== index)).toEqual([]);
   });
 });

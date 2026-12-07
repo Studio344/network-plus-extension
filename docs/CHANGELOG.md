@@ -19,6 +19,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Settings in a short panel** — Keep Close in view and show the sections in columns when DevTools is docked at the bottom, so Settings opens without scrolling.
 - 🔧 **Stacked list height** — With DevTools docked on the right, let the request list take the whole height until a request is selected, then open the details below it.
 - 🔧 **Stacked split** — Open the details at 55% of a stacked panel and keep a height dragged with the divider for next time.
+- 🔧 **Narrow toolbar** — In a narrow, tall panel such as DevTools docked on the right, wrap the toolbar so every button is visible without scrolling.
 - ✨ **Search inside the details** — Highlight request search keywords in every detail tab, mark the tabs that contain them, and step through matches from the header.
 - ✨ **WebSocket message matches** — Highlight the searched text in message previews and payloads, and jump to it when stepping between messages.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
@@ -26,6 +27,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.
 - 🔧 **Release safety** — Test the merged commit before publishing, skip versions already live on Edge, and submit to Chrome even when Edge fails.
 - 🐛 **WebSocket sent messages** — Keep sent messages such as chat prompts in Messages and its search after long streamed replies.
+- 🐛 **Streams in single-page apps** — Keep WebSocket and SSE rows open and recording when a page changes its URL without loading a new page.
 
 ## v1.20.0 - 2026-11-19
 

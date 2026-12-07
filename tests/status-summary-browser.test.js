@@ -16,8 +16,8 @@ const BROWSER_REQUIRED_IN_CI_MESSAGE =
   'Real-browser regression tests require an executable Chrome or Edge in CI. ' +
   'Set EDGE_BIN or CHROME_BIN to an executable browser path.';
 const TRANSIENT_PROFILE_CLEANUP_ERRORS = new Set(['ENOTEMPTY', 'EBUSY']);
-const TOOLBAR_VIEWPORT_WIDTHS = [375, 500, 800, 1254, 1255, 1280, 1500];
-const TOOLBAR_FOCUS_VIEWPORT_WIDTHS = [375, 500, 800, 1280];
+const TOOLBAR_VIEWPORT_WIDTHS = [375, 500, 800, 801, 1254, 1255, 1280, 1500];
+const TOOLBAR_FOCUS_VIEWPORT_WIDTHS = [375, 500, 800, 801, 1280];
 const GRID_FOCUS_VIEWPORT_WIDTHS = [300, 375, 500, 800, 1280];
 const STATUS_WORKSPACE_VIEWPORT_WIDTHS = [320, 375, 414, 768, 1280];
 const SEPARATOR_FOCUS_VIEWPORT_WIDTHS = [320, 375, 414, 768, 800, 801, 1280];
@@ -3965,9 +3965,22 @@ browserTest(
                   hidden: button.hidden === true,
                   disabled: button.disabled === true,
                   width: rect.width,
-                  fullyVisible: rect.left >= toolbarRect.left && rect.right <= toolbarRect.right,
+                  top: rect.top,
+                  fullyVisible:
+                    rect.left >= toolbarRect.left &&
+                    rect.right <= toolbarRect.right &&
+                    rect.top >= toolbarRect.top &&
+                    rect.bottom <= toolbarRect.bottom,
                 };
               });
+              // Rows of shown actions: a new row starts more than 12px below the last.
+              const shownTops = actions
+                .filter((action) => action.width > 0)
+                .map((action) => action.top)
+                .sort((a, b) => a - b);
+              const actionRows = shownTops.filter(
+                (top, index) => index === 0 || top - shownTops[index - 1] > 12,
+              ).length;
               const brand = document.querySelector('.brand');
               const brandStyle = getComputedStyle(brand);
               return {
@@ -3976,6 +3989,7 @@ browserTest(
                   document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
                 toolbarOverflowX: getComputedStyle(toolbar).overflowX,
+                actionRows,
                 actions,
                 brandWidth: brand.getBoundingClientRect().width,
                 brandDisplay: brandStyle.display,
@@ -4018,8 +4032,18 @@ browserTest(
         expect(popoutAction.hidden).toBe(true);
         expect(popoutAction.width).toBe(0);
       }
-      expect(viewportMeasurements.slice(0, 3).every((measurement) => measurement.toolbarOverflow > 0)).toBe(true);
       const measurementsByWidth = new Map(viewportMeasurements.map((measurement) => [measurement.width, measurement]));
+      // At 800px and below (DevTools docked on the right) the toolbar wraps
+      // onto more rows so every action is in view without sideways scrolling.
+      // Just past the breakpoint it keeps one row and scrolls sideways, which
+      // the focus and pointer checks below exercise at 801 and 1000px.
+      for (const measurement of viewportMeasurements.filter((entry) => entry.width <= 800)) {
+        expect(measurement.toolbarOverflow).toBe(0);
+        expect(measurement.actions.every((action) => action.hidden || action.fullyVisible)).toBe(true);
+        expect(measurement.actionRows).toBeGreaterThan(1);
+      }
+      expect(measurementsByWidth.get(801).toolbarOverflow).toBeGreaterThan(0);
+      expect(measurementsByWidth.get(801).actionRows).toBe(1);
       // The "for DevTools" sub-label hides only below the width where every
       // toolbar control still fits beside it (the full toolbar fits from
       // 1249px; 1254px adds margin for font-metric jitter). Wherever the
@@ -4285,8 +4309,10 @@ browserTest(
       );
       assertSynchronousToolbarFocusScroll(focusScrollTimingTrace);
 
+      // A locked toolbar scroll needs a toolbar that scrolls: 801px is the
+      // narrowest width that keeps one row.
       await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: 375,
+        width: 801,
         height: 800,
         deviceScaleFactor: 1,
         mobile: false,
@@ -4333,7 +4359,7 @@ browserTest(
           expect(traceEntry.id).toBe(expectedId);
           mutatedReverseTabTrace.push({
             ...traceEntry,
-            width: 375,
+            width: 801,
             direction: 'reverse',
           });
         }
@@ -4359,12 +4385,14 @@ browserTest(
       const pointerCases = [
         // Natural partial-visibility cases derive their viewport width from the
         // button's own measured midpoint, so brand or font metric changes can
-        // never silently push the cut line off the button.
-        { caseId: 'exportHarBtn@mid', actionId: 'exportHarBtn' },
-        { caseId: 'columnsBtn@mid', actionId: 'columnsBtn', referenceWidth: 600 },
+        // never silently push the cut line off the button. At 800px and below
+        // the toolbar wraps, so only buttons whose midpoint is past 800px can
+        // be cut by the edge.
+        { caseId: 'columnsBtn@mid', actionId: 'columnsBtn', referenceWidth: 1000 },
+        { caseId: 'settingsBtn@mid', actionId: 'settingsBtn', referenceWidth: 1000 },
         {
-          caseId: 'exportHarBtn@500-sub-4px',
-          width: 500,
+          caseId: 'exportHarBtn@1000-sub-4px',
+          width: 1000,
           actionId: 'exportHarBtn',
           forcedVisibleWidth: 2,
         },
@@ -4500,8 +4528,11 @@ browserTest(
               };
               window.__toolbarPointerProbeController.abort();
               document.querySelector('#${pointerCase.actionId}').style.transform = '';
-              if (document.querySelector('#dataSafetyDialog').open) {
-                document.querySelector('#dataSafetyDialog').close();
+              // Export opens the data-safety dialog and Settings its own dialog;
+              // Columns opens its menu. Close each so the next case starts clean.
+              for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+              if (document.querySelector('#columnsBtn').getAttribute('aria-expanded') === 'true') {
+                document.querySelector('#columnsBtn').click();
               }
               return measurement;
             })()`,
@@ -4515,7 +4546,7 @@ browserTest(
         ),
       ).toBe(true);
       expect(
-        pointerMeasurements.find((measurement) => measurement.caseId === 'exportHarBtn@500-sub-4px').visibleWidth,
+        pointerMeasurements.find((measurement) => measurement.caseId === 'exportHarBtn@1000-sub-4px').visibleWidth,
       ).toBe(2);
       expect(
         pointerMeasurements.map((measurement) => ({
@@ -4527,13 +4558,6 @@ browserTest(
         })),
       ).toEqual([
         {
-          caseId: 'exportHarBtn@mid',
-          actionId: 'exportHarBtn',
-          clickTargets: ['exportHarBtn'],
-          actionDeliveries: 1,
-          toolbarScrollLeft: 0,
-        },
-        {
           caseId: 'columnsBtn@mid',
           actionId: 'columnsBtn',
           clickTargets: ['columnsBtn'],
@@ -4541,7 +4565,14 @@ browserTest(
           toolbarScrollLeft: 0,
         },
         {
-          caseId: 'exportHarBtn@500-sub-4px',
+          caseId: 'settingsBtn@mid',
+          actionId: 'settingsBtn',
+          clickTargets: ['settingsBtn'],
+          actionDeliveries: 1,
+          toolbarScrollLeft: 0,
+        },
+        {
+          caseId: 'exportHarBtn@1000-sub-4px',
           actionId: 'exportHarBtn',
           clickTargets: ['exportHarBtn'],
           actionDeliveries: 1,
@@ -5307,15 +5338,16 @@ browserTest(
         await cdp.send('Emulation.setEmulatedMedia', {
           features: [{ name: 'prefers-color-scheme', value: theme.mediaColorScheme }],
         });
-        // 1200, not 800: the narrow widths in this matrix stack the workbench,
+        // 1400, not 800: the narrow widths in this matrix stack the workbench,
         // and at 800px of viewport the stacked details pane is short enough to
         // enter the short-pane column, where the inspector divider has no box
         // to focus or drag. The widths are the contract here; the height only
-        // has to keep every separator present, which 1200 does with room to
-        // spare at every width in the list.
+        // has to keep every separator present. At 320px the wrapped toolbar
+        // takes four rows and the stacked details 55% of what is left, so
+        // 1200 is no longer enough there; 1400 leaves room at every width.
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width,
-          height: 1200,
+          height: 1400,
           deviceScaleFactor: 1,
           mobile: false,
         });
@@ -8689,6 +8721,281 @@ browserTest(
 );
 
 browserTest(
+  'a same-document URL change keeps open WebSocket and SSE rows, and a new document still ends them',
+  async () => {
+    // DevTools reports pushState, replaceState and fragment changes through
+    // onNavigated too. The panel tells them apart by performance.timeOrigin.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__queues = { ws: [], sse: [] };
+        window.__navigation = [];
+        window.__origin = 1000.25;
+        window.__holdOrigin = false;
+        window.__heldOrigins = [];
+        window.__failReads = 0;
+        window.__wrapperless = false;
+        window.__holdDrains = false;
+        window.__heldDrains = [];
+        window.__drains = 0;
+        window.__wrappers = [];
+        chrome.devtools.network.onNavigated = { addListener: (listener) => window.__navigation.push(listener) };
+        chrome.devtools.inspectedWindow = { eval(source, callback) {
+          if (source.includes('function pageDrainStream')) {
+            window.__drains += 1;
+            const wire = JSON.stringify(window.__queues[source.includes('__networkPlusSSE__') ? 'sse' : 'ws'].splice(0));
+            if (window.__holdDrains) window.__heldDrains.push(() => callback(wire));
+            else callback(wire);
+          } else if (source.includes('performance.timeOrigin')) {
+            // The second read after an unanswered check names only a page
+            // that has the wrappers; __wrapperless stands for one without.
+            const wrappedOnly = source !== 'performance.timeOrigin';
+            const answer = (origin) => {
+              if (origin === 'error') callback(undefined, { isException: true, value: 'The inspected page is unavailable' });
+              else callback(wrappedOnly && window.__wrapperless ? null : origin);
+            };
+            if (window.__failReads > 0) {
+              window.__failReads -= 1;
+              answer('error');
+            } else if (window.__holdOrigin) window.__heldOrigins.push(answer);
+            else answer(window.__origin);
+          } else {
+            if (source.includes('function pageWebSocketWrapper')) window.__wrappers.push('ws');
+            if (source.includes('function pageEventSourceWrapper')) window.__wrappers.push('sse');
+            if (callback) callback(undefined);
+          }
+        } };
+      `,
+    });
+    // Each phase is its own evaluation so none nears the CDP command timeout.
+    const phase = (body) => evaluate(page.cdp, `(async () => {
+      const { sleep, waitFor, states, messages, push, open, navigate, holdOneDrainEach } = window.__phase;
+      ${body}
+    })()`, true);
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      await evaluate(page.cdp, `(() => {${WAIT_FOR_IN_PAGE}
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const states = () => rows().map((row) => row.querySelector('[data-col-id="status"]').textContent);
+        // The WebSocket row lists its frames under Messages; the SSE row
+        // keeps them as a transcript in the response Body.
+        const messages = async (index) => {
+          rows()[index].click();
+          await sleep(50);
+          if (index % 2 === 0) {
+            document.querySelector('#ws-tab-messages').click();
+            await sleep(50);
+            return Array.from(document.querySelectorAll('.ws-message-list .ws-message-snippet'), (item) => item.textContent);
+          }
+          document.querySelector('#res-tab-body').click();
+          await sleep(100);
+          return document.querySelector('#res-body').innerText.split('\\n').map((line) => line.trim())
+            .filter((line) => line.startsWith('↓')).map((line) => line.split(' ').slice(2).join(' '));
+        };
+        const push = (socketId, events) => {
+          for (const event of events) {
+            const at = Date.now();
+            window.__queues.ws.push({ socketId, at, ...event,
+              ...(event.url ? { url: 'wss://capture.example.test/socket/' + socketId } : {}) });
+            window.__queues.sse.push({ socketId, at, ...event,
+              ...(event.url ? { url: 'https://capture.example.test/events/' + socketId } : {}) });
+          }
+        };
+        const open = (socketId) => push(socketId, [{ kind: 'ws-open-attempt', url: true }, { kind: 'ws-open' },
+          { kind: 'ws-received', preview: 'before ' + socketId }]);
+        const navigate = () => window.__navigation.forEach((listener) => listener('https://capture.example.test/chat/next'));
+        const holdOneDrainEach = async () => {
+          window.__holdDrains = true;
+          if (!await waitFor(() => window.__heldDrains.length >= 2, 3000)) throw new Error('No drain was in flight');
+          window.__holdDrains = false;
+        };
+        window.__phase = { sleep, waitFor, states, messages, push, open, navigate, holdOneDrainEach };
+        return true;
+      })()`);
+      expect(await phase(`
+        const capture = document.querySelector('#wsCaptureBtn');
+        if (!await waitFor(() => !capture.hidden, 3000)) throw new Error('Stream capture is unavailable');
+        if (capture.getAttribute('aria-pressed') !== 'true') capture.click();
+        const sse = document.querySelector('#sseCaptureToggle');
+        sse.checked = true;
+        sse.dispatchEvent(new Event('change', { bubbles: true }));
+        open(1);
+        await waitFor(() => states().join() === 'Open,Open', 4000);
+        window.__wrappersBefore = window.__wrappers.length;
+        return states();
+      `)).toEqual(['Open', 'Open']);
+
+      // The same document: a drain answered during the check, and anything
+      // the page queued meanwhile, still reaches the open rows.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'in flight' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        push(1, [{ kind: 'ws-received', preview: 'during check' }]);
+        const drainsAtCheck = window.__drains;
+        await sleep(1300);
+        return { drains: window.__drains - drainsAtCheck, states: states() };
+      `)).toEqual({ drains: 0, states: ['Open', 'Open'] });
+      expect(await phase(`
+        window.__holdOrigin = false;
+        window.__heldOrigins.splice(0).forEach((answer) => answer(window.__origin));
+        let tries = 0;
+        while (tries < 30 && !(await messages(0)).includes('during check')) tries += 1;
+        while (tries < 60 && !(await messages(1)).includes('during check')) tries += 1;
+        return { states: states(), ws: await messages(0), sse: await messages(1),
+          wrappers: window.__wrappers.length - window.__wrappersBefore };
+      `)).toEqual({
+        states: ['Open', 'Open'],
+        ws: ['before 1', 'in flight', 'during check'],
+        sse: ['before 1', 'in flight', 'during check'],
+        wrappers: 0,
+      });
+
+      // Back-to-back navigations: only the latest check decides, and it takes
+      // over the drain answer the earlier one held.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'two checks' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        navigate();
+        const reads = window.__heldOrigins.splice(0);
+        window.__holdOrigin = false;
+        reads[0](9999.5);
+        await sleep(100);
+        const afterEarlier = states();
+        reads[1](window.__origin);
+        let tries = 0;
+        while (tries < 30 && !(await messages(0)).includes('two checks')) tries += 1;
+        while (tries < 60 && !(await messages(1)).includes('two checks')) tries += 1;
+        return { reads: reads.length, afterEarlier, states: states(), ws: await messages(0), sse: await messages(1) };
+      `)).toEqual({
+        reads: 2,
+        afterEarlier: ['Open', 'Open'],
+        states: ['Open', 'Open'],
+        ws: ['before 1', 'in flight', 'during check', 'two checks'],
+        sse: ['before 1', 'in flight', 'during check', 'two checks'],
+      });
+
+      // A new document: its open rows end, and an answer that was in flight
+      // for the old document is dropped.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'old document' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        window.__origin = 2000.5;
+        window.__holdOrigin = false;
+        window.__heldOrigins.splice(0).forEach((answer) => answer(window.__origin));
+        await waitFor(() => states().join() === 'Navigated,Navigated', 3000);
+        return { states: states(), ws: await messages(0), sse: await messages(1),
+          wrappers: window.__wrappers.slice(window.__wrappersBefore) };
+      `)).toEqual({
+        states: ['Navigated', 'Navigated'],
+        ws: ['before 1', 'in flight', 'during check', 'two checks'],
+        sse: ['before 1', 'in flight', 'during check', 'two checks'],
+        wrappers: ['ws', 'sse'],
+      });
+
+      // A failed read, a non-number and a check that never answers each count
+      // as a new document. After the failed read and the timeout, a second
+      // read names the new document, so its rows survive the next URL change.
+      expect(await phase(`
+        open(2);
+        await waitFor(() => states().slice(2).join() === 'Open,Open', 4000);
+        window.__origin = 2500.5;
+        window.__failReads = 1;
+        navigate();
+        await waitFor(() => states().slice(2).join() === 'Navigated,Navigated', 3000);
+        const failed = states().slice(2);
+        open(3);
+        await waitFor(() => states().slice(4).join() === 'Open,Open', 4000);
+        navigate();
+        await sleep(300);
+        return { failed, next: states().slice(4) };
+      `)).toEqual({ failed: ['Navigated', 'Navigated'], next: ['Open', 'Open'] });
+      expect(await phase(`
+        window.__origin = '2500.5';
+        navigate();
+        await waitFor(() => states().slice(4).join() === 'Navigated,Navigated', 3000);
+        return states().slice(4);
+      `)).toEqual(['Navigated', 'Navigated']);
+      expect(await phase(`
+        window.__origin = 3000.75;
+        navigate();
+        await sleep(200);
+        open(4);
+        await waitFor(() => states().slice(6).join() === 'Open,Open', 4000);
+        window.__holdOrigin = true;
+        navigate();
+        await sleep(500);
+        return states().slice(6);
+      `)).toEqual(['Open', 'Open']);
+      expect(await phase(`
+        await waitFor(() => states().slice(6).join() === 'Navigated,Navigated', 4000);
+        const timedOut = states().slice(6);
+        window.__holdOrigin = false;
+        const reads = window.__heldOrigins.splice(0);
+        reads.forEach((answer) => answer(window.__origin));
+        await sleep(200);
+        return { timedOut, reads: reads.length, all: states() };
+      `)).toEqual({ timedOut: ['Navigated', 'Navigated'], reads: 2, all: Array(8).fill('Navigated') });
+
+      // The late answer leaves nothing behind: drains resume for new rows,
+      // and the second read lets them survive the next URL change.
+      expect(await phase(`
+        open(5);
+        await waitFor(() => states().slice(8).join() === 'Open,Open', 4000);
+        navigate();
+        await sleep(300);
+        return { states: states().slice(8), ws: await messages(8), sse: await messages(9) };
+      `)).toEqual({ states: ['Open', 'Open'], ws: ['before 5'], sse: ['before 5'] });
+
+      // The second read counts only a page that has the wrappers, and only
+      // if no navigation was reported before it answered. Otherwise the
+      // document stays unknown and the next URL change ends the rows.
+      expect(await phase(`
+        window.__failReads = 1;
+        window.__wrapperless = true;
+        navigate();
+        await waitFor(() => states().slice(8).join() === 'Navigated,Navigated', 3000);
+        window.__wrapperless = false;
+        open(6);
+        await waitFor(() => states().slice(10).join() === 'Open,Open', 4000);
+        navigate();
+        await waitFor(() => states().slice(10).join() === 'Navigated,Navigated', 3000);
+        return states().slice(8);
+      `)).toEqual(Array(4).fill('Navigated'));
+      expect(await phase(`
+        open(7);
+        await waitFor(() => states().slice(12).join() === 'Open,Open', 4000);
+        window.__failReads = 1;
+        window.__holdOrigin = true;
+        navigate();
+        await waitFor(() => states().slice(12).join() === 'Navigated,Navigated', 3000);
+        open(8);
+        await waitFor(() => states().slice(14).join() === 'Open,Open', 4000);
+        navigate();
+        const reads = window.__heldOrigins.splice(0);
+        window.__holdOrigin = false;
+        reads.forEach((answer) => answer(window.__origin));
+        await waitFor(() => states().slice(14).join() === 'Navigated,Navigated', 3000);
+        return { reads: reads.length, states: states().slice(12) };
+      `)).toEqual({ reads: 2, states: Array(4).fill('Navigated') });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'pending requests update the same row and remain consistent across Clear and Undo',
   async () => {
     const page = await launchPanelPage({
@@ -9582,6 +9889,98 @@ browserTest(
       expect(tooTall.details).toBeGreaterThanOrEqual(160);
       expect(tooTall.list).toBeGreaterThanOrEqual(120);
       expect(Math.abs(unreadable.share - 45)).toBeLessThanOrEqual(1);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a narrow panel wraps the toolbar only when it is tall enough to keep the stacked panes in view',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 554,
+      height: 450,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const MEASURE = `(() => {
+      const toolbar = document.querySelector('.topbar');
+      const tops = Array.from(toolbar.querySelectorAll('button'))
+        .filter((button) => button.getClientRects().length)
+        .map((button) => button.getBoundingClientRect().top)
+        .sort((a, b) => a - b);
+      return {
+        toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
+        actionRows: tops.filter((top, index) => index === 0 || top - tops[index - 1] > 12).length,
+        documentOverflowY: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+        detailsBottom: Math.round(document.getElementById('details').getBoundingClientRect().bottom),
+        statusTop: Math.round(document.querySelector('.statusbar').getBoundingClientRect().top),
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (let id = 1; id <= 30; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/toolbar/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+        if (!(await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 30, 5000))) {
+          throw new Error('rows did not arrive');
+        }
+        document.querySelector('#tbody tr[data-row-id="3"]').click();
+      })()`, true);
+      await settleLayout(cdp);
+      // From 510px wide the toolbar wraps from 540px tall (two rows), narrower
+      // from 610px (up to four rows). A shorter panel keeps one row that
+      // scrolls sideways: more rows would squeeze the stacked list and details
+      // below their minimum heights and push the details under the status bar.
+      // 554x543 is DevTools docked on the right of a maximized 1069x657 window;
+      // at 510px the analysis bar below the toolbar wraps too.
+      const cases = [
+        { width: 554, height: 450, rows: 1 },
+        { width: 554, height: 539, rows: 1 },
+        { width: 554, height: 543, rows: 2 },
+        { width: 510, height: 540, rows: 2 },
+        { width: 375, height: 609, rows: 1 },
+        { width: 375, height: 610, rows: 3 },
+      ];
+      const measured = [];
+      for (const { width, height, rows } of cases) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        await settleLayout(cdp);
+        measured.push({ width, height, rows, ...(await evaluate(cdp, MEASURE)) });
+      }
+
+      // Compared all at once, so a failure shows every size. Only a wrapped
+      // toolbar is this layout's own: with one row the panel is the parent's,
+      // whose stacked details already sit at their minimum height at 450px
+      // and end a pixel under the status bar with the CI runner's fonts.
+      const summarize = (result) => ({
+        width: result.width,
+        height: result.height,
+        actionRows: result.actionRows,
+        documentOverflowY: result.documentOverflowY,
+        toolbarScrolls: result.toolbarOverflow > 0,
+        ...(result.actionRows > 1 ? { detailsAboveStatus: result.detailsBottom <= result.statusTop } : {}),
+      });
+      expect(measured.map(summarize)).toEqual(cases.map(({ width, height, rows }) => ({
+        width,
+        height,
+        actionRows: rows,
+        documentOverflowY: 0,
+        toolbarScrolls: rows === 1,
+        ...(rows > 1 ? { detailsAboveStatus: true } : {}),
+      })));
     } finally {
       await page.close();
     }

@@ -396,12 +396,12 @@ const replaceWithAlternateLayout = (source, pattern, layouts, mutationName) => {
 const VIEWPORT_CONTRACTS = [
   {
     constantName: 'TOOLBAR_VIEWPORT_WIDTHS',
-    expectedWidths: [375, 500, 800, 1254, 1255, 1280, 1500],
+    expectedWidths: [375, 500, 800, 801, 1254, 1255, 1280, 1500],
     journeyTitle: TOOLBAR_FOCUS_JOURNEY_TITLE,
   },
   {
     constantName: 'TOOLBAR_FOCUS_VIEWPORT_WIDTHS',
-    expectedWidths: [375, 500, 800, 1280],
+    expectedWidths: [375, 500, 800, 801, 1280],
     journeyTitle: TOOLBAR_FOCUS_JOURNEY_TITLE,
   },
   {
@@ -533,11 +533,11 @@ test.each([
 );
 
 test('locks toolbar branding coverage to both exact sides of the content breakpoint', () => {
-  assertExactViewportWidths(browserSuiteSource, 'TOOLBAR_VIEWPORT_WIDTHS', [375, 500, 800, 1254, 1255, 1280, 1500]);
+  assertExactViewportWidths(browserSuiteSource, 'TOOLBAR_VIEWPORT_WIDTHS', [375, 500, 800, 801, 1254, 1255, 1280, 1500]);
 });
 
 test('locks toolbar focus coverage to narrow, stacked, and split layouts', () => {
-  assertExactViewportWidths(browserSuiteSource, 'TOOLBAR_FOCUS_VIEWPORT_WIDTHS', [375, 500, 800, 1280]);
+  assertExactViewportWidths(browserSuiteSource, 'TOOLBAR_FOCUS_VIEWPORT_WIDTHS', [375, 500, 800, 801, 1280]);
 });
 
 test('locks request-grid focus coverage to narrow, stacked, and split layouts', () => {
@@ -1242,6 +1242,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a same-document URL change keeps open WebSocket and SSE rows, and a new document still ends them',
+    },
+    {
+      skipped: true,
       title: 'pending requests update the same row and remain consistent across Clear and Undo',
     },
     {
@@ -1271,6 +1275,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     {
       skipped: true,
       title: 'the stacked layout opens the details at 45 percent and remembers a dragged split',
+    },
+    {
+      skipped: true,
+      title: 'a narrow panel wraps the toolbar only when it is tall enough to keep the stacked panes in view',
     },
     {
       skipped: true,

@@ -164,6 +164,31 @@ const validateEntryFormat = (blocks) => {
   return errors;
 };
 
+// The bold subject of an entry ("- ✨ **Panel density** — …" gives "Panel density").
+const entrySubject = (entry) => {
+  const match = /^-\s+(?:\S+\s+)?\*\*(.+?)\*\*/u.exec(entry);
+  return match ? match[1].trim() : null;
+};
+
+// A merge that resolves a changelog conflict by keeping both sides leaves an
+// edited entry twice, its old wording beside the new one, and nothing else
+// notices: both lines pass the format check. So an entry this change adds may
+// not share its subject with another Unreleased entry. Duplicates already in
+// the base are left to the change that made them.
+const findDuplicateSubjects = (headEntries, addedEntries) => {
+  const counts = new Map();
+  for (const entry of headEntries) {
+    const subject = entrySubject(entry);
+    if (subject) counts.set(subject, (counts.get(subject) || 0) + 1);
+  }
+  const duplicates = new Set();
+  for (const entry of addedEntries) {
+    const subject = entrySubject(entry);
+    if (subject && counts.get(subject) > 1) duplicates.add(subject);
+  }
+  return Array.from(duplicates);
+};
+
 const validateChangelogPolicy = ({ changedPaths, baseChangelog, headChangelog }) => {
   const triggeringPaths = Array.from(new Set(changedPaths.map(normalizePath)))
     .filter((relativePath) => relativePath !== CHANGELOG_PATH && isUserFacingPath(relativePath))
@@ -178,6 +203,11 @@ const validateChangelogPolicy = ({ changedPaths, baseChangelog, headChangelog })
   // Format is enforced on what this change adds, whatever else it touched: a
   // documentation-only edit can drift the style just as easily as a feature.
   const errors = validateEntryFormat(addedBlocks);
+  for (const subject of findDuplicateSubjects(headEntries, addedEntries)) {
+    errors.push(
+      `${CHANGELOG_PATH} has more than one Unreleased entry named "${subject}" — a merge may have kept both sides of an edited entry; keep one line, or give separate changes distinct subjects`,
+    );
+  }
 
   if (triggeringPaths.length === 0) {
     return { addedEntries, errors, triggeringPaths };
@@ -269,6 +299,8 @@ module.exports = {
   USER_FACING_EXACT_PATHS,
   USER_FACING_PATH_PREFIXES,
   checkChangelog,
+  entrySubject,
+  findDuplicateSubjects,
   ENTRY_CATEGORIES,
   ENTRY_MAX_LENGTH,
   PLACEHOLDER_ENTRY_PATTERN,
