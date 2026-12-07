@@ -8834,6 +8834,127 @@ browserTest(
 );
 
 browserTest(
+  'a short panel keeps Close in view in Settings and fits it in three columns when it is wide enough',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1069,
+      height: 272,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const resize = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const MEASURE = `(() => {
+      const box = (element) => element.getBoundingClientRect();
+      const dialog = document.getElementById('settingsDialog');
+      const body = dialog.querySelector('.settings-body');
+      const outer = box(dialog);
+      const inside = (r, area) => r.left >= area.left - 0.5 && r.right <= area.right + 0.5 && r.top >= area.top - 0.5 && r.bottom <= area.bottom + 0.5;
+      const sections = Array.from(dialog.querySelectorAll('.settings-section')).filter((section) => section.getClientRects().length > 0);
+      const controls = Array.from(dialog.querySelectorAll('select, input, button')).filter((element) => element.getClientRects().length > 0);
+      const close = box(document.getElementById('settingsCloseBtn'));
+      const bodyScrolls = !!body && body.scrollHeight > body.clientHeight + 1;
+      return {
+        open: dialog.open,
+        width: Math.round(outer.width),
+        sections: sections.length,
+        columns: new Set(sections.map((section) => Math.round(box(section).left))).size,
+        dialogScrolls: dialog.scrollHeight > dialog.clientHeight + 1,
+        bodyScrolls,
+        bodyOverflow: body ? body.scrollHeight - body.clientHeight : 0,
+        closeInView: inside(close, outer) && close.bottom <= innerHeight,
+        closeBelowSections: close.top >= Math.max(...sections.map((section) => box(section).bottom)),
+        // Every control outside a scrolling section list lies inside the dialog.
+        outside: controls.filter((element) => !(bodyScrolls && body.contains(element)))
+          .filter((element) => !inside(box(element), outer)).map((element) => element.id),
+        smallTargets: controls.filter((element) => box(element).height < 24).map((element) => element.id),
+        warning: !document.getElementById('retentionWarning').hidden,
+        focus: document.activeElement && document.activeElement.id,
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      // Live DevTools sessions show the SSE section; this stub has no stream
+      // capture, so show it the same way to measure the full dialog.
+      await evaluate(cdp, `(() => {
+        document.getElementById('sseCaptureSettings').hidden = false;
+        document.getElementById('settingsBtn').click();
+      })()`);
+      await settleLayout(cdp);
+      const wide = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('langSelect');
+        select.value = 'ja';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+      const wideJa = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('langSelect');
+        select.value = 'en';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await resize(760, 272);
+      const middle = await evaluate(cdp, MEASURE);
+      await resize(554, 272);
+      const narrow = await evaluate(cdp, MEASURE);
+      // Scrolled to the end, Save is reachable and Close is still in view.
+      const narrowEnd = await evaluate(cdp, `(() => {
+        const body = document.querySelector('#settingsDialog .settings-body');
+        if (body) body.scrollTop = body.scrollHeight;
+        const save = document.getElementById('retentionSaveBtn').getBoundingClientRect();
+        const area = (body || document.getElementById('settingsDialog')).getBoundingClientRect();
+        return { saveInView: save.top >= area.top - 0.5 && save.bottom <= area.bottom + 0.5, measure: ${MEASURE} };
+      })()`);
+      await resize(1069, 900);
+      const tall = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => { document.getElementById('settingsCloseBtn').click(); })()`);
+      const closed = await evaluate(cdp, `document.getElementById('settingsDialog').open`);
+
+      const clear = { outside: [], smallTargets: [] };
+      // Five sections, the default unlimited-retention warning shown: the
+      // fullest dialog a live session opens.
+      expect(wide).toMatchObject({
+        open: true,
+        sections: 5,
+        columns: 3,
+        warning: true,
+        dialogScrolls: false,
+        bodyScrolls: false,
+        closeInView: true,
+        focus: 'langSelect',
+        ...clear,
+      });
+      // Japanese fits here too; the slack allows for other system fonts.
+      expect(wideJa).toMatchObject({ columns: 3, dialogScrolls: false, closeInView: true, smallTargets: [] });
+      expect(wideJa.bodyOverflow).toBeLessThanOrEqual(16);
+      // Narrower columns wrap more text; the sections may scroll, Close stays in view.
+      expect(middle).toMatchObject({ columns: 3, dialogScrolls: false, closeInView: true, ...clear });
+      // Too narrow for columns: the sections scroll under the title and Close.
+      expect(narrow).toMatchObject({ columns: 1, dialogScrolls: false, bodyScrolls: true, closeInView: true, ...clear });
+      expect(narrowEnd).toMatchObject({ saveInView: true, measure: { closeInView: true } });
+      // Tall enough for one column: today's dialog, Close under the sections.
+      expect(tall).toMatchObject({
+        width: 420,
+        columns: 1,
+        dialogScrolls: false,
+        bodyScrolls: false,
+        closeInView: true,
+        closeBelowSections: true,
+        ...clear,
+      });
+      expect(closed).toBe(false);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
   async () => {
     const page = await launchPanelPage({
