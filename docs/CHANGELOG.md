@@ -12,6 +12,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Bodies after URL changes** — Keep response bodies readable when a page changes its URL with pushState or opens a new page before DevTools reports it.
 - 🐛 **Sorted column header** — Keep the header of the sorted column pinned at the top of the grid with the others while the rows scroll.
 - ✨ **Cache and service worker responses** — Mark responses served from the memory cache, disk cache or a service worker, and leave them out of the transferred total.
+- ✨ **SSE over fetch** — Record event streams that pages read with fetch, such as chat replies, as SSE rows while they are still open.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.

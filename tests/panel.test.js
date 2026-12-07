@@ -9884,6 +9884,234 @@ describe('sse capture pieces', () => {
     expect(source).toContain('source.close = function () {');
   });
 
+  describe('fetch event streams', () => {
+    const STREAM_URL = 'https://api.example.test/v1/subscribe';
+    const encoder = new TextEncoder();
+    // A network response keeps url, redirected and type in internal slots;
+    // a constructed stand-in pins them on the object instead.
+    const streamResponse = (chunks, options = {}) => {
+      const hooks = { cancelled: undefined };
+      const queue = chunks.map((chunk) => (typeof chunk === 'string' ? encoder.encode(chunk) : chunk));
+      const bytes = Buffer.concat(queue.map((chunk) => Buffer.from(chunk)));
+      const body = new ReadableStream({
+        pull(controller) {
+          if (queue.length > 0) controller.enqueue(queue.shift());
+          else if (options.error) controller.error(options.error);
+          else if (!options.open) controller.close();
+        },
+        cancel(reason) {
+          hooks.cancelled = reason;
+        },
+      });
+      const response = new Response(body, {
+        status: options.status || 200,
+        statusText: options.statusText ?? 'OK',
+        headers: { 'content-type': options.contentType || 'text/event-stream; charset=utf-8', 'x-trace': 'abc' },
+      });
+      Object.defineProperty(response, 'url', { value: options.url || STREAM_URL });
+      Object.defineProperty(response, 'redirected', { value: true });
+      Object.defineProperty(response, 'type', { value: 'cors' });
+      return { response, hooks, bytes };
+    };
+    const pageWindow = (results, extra = {}) => {
+      const calls = [];
+      const win = { Response, ReadableStream, TextDecoder, ...extra };
+      if (!('top' in extra)) win.top = win;
+      win.fetch = function () {
+        calls.push({ self: this, args: Array.from(arguments) });
+        const next = results.shift();
+        return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+      };
+      const install = () => new Function('window', 'return ' + np.buildSseWrapperSource())(win);
+      return { win, calls, install };
+    };
+    const drain = (win) => win.__networkPlusSSE__.drain().map(({ at, ...event }) => {
+      expect(Number.isFinite(at)).toBe(true);
+      return event;
+    });
+    const opened = (socketId = 1) => [
+      { kind: 'ws-open-attempt', socketId, url: STREAM_URL, protocols: '', transport: 'fetch' },
+      { kind: 'ws-open', socketId },
+    ];
+    const received = (preview, socketId = 1) => ({ kind: 'ws-received', socketId, preview });
+
+    test('records each event the page reads while the page gets the same bytes and response', async () => {
+      const stream = streamResponse([
+        ': keep-alive\n\n',
+        'data: hel',
+        'lo\n\nevent: update\r\ndata: {"n":1}\r\n\r',
+        '\ndata: line1\ndata:line2\n\nid: 7\nretry: 10\n\n',
+        new Uint8Array([...encoder.encode('data: caf'), 0xc3]),
+        new Uint8Array([0xa9, 0x0a, 0x0a]),
+        'data: cr-only\r\rdata\n\n',
+        'data: unterminated',
+      ]);
+      const page = pageWindow([stream.response]);
+      expect(page.install()).toBe('installed');
+      const init = { headers: { accept: 'text/event-stream' } };
+      const response = await page.win.fetch(STREAM_URL, init);
+      expect(page.calls).toEqual([{ self: page.win, args: [STREAM_URL, init] }]);
+      expect(response).not.toBe(stream.response);
+      expect(response).toBeInstanceOf(Response);
+      expect([response.status, response.statusText, response.ok, response.url, response.redirected, response.type])
+        .toEqual([200, 'OK', true, STREAM_URL, true, 'cors']);
+      expect(response.headers.get('x-trace')).toBe('abc');
+      expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+      const copy = response.clone();
+      expect([copy.url, copy.redirected, copy.type]).toEqual([STREAM_URL, true, 'cors']);
+      const [bytes, copied] = await Promise.all([response.arrayBuffer(), copy.arrayBuffer()]);
+      expect(Buffer.from(bytes).equals(stream.bytes)).toBe(true);
+      expect(Buffer.from(copied).equals(stream.bytes)).toBe(true);
+      // Comments, id/retry-only blocks and the unterminated tail are not events.
+      expect(drain(page.win)).toEqual([
+        ...opened(),
+        received('hello'),
+        received('update: {"n":1}'),
+        received('line1\nline2'),
+        received('café'),
+        received('cr-only'),
+        received(''),
+        { kind: 'ws-closed', socketId: 1 },
+      ]);
+    });
+
+    test('shows a stream while it is open, and a page cancel closes the network stream', async () => {
+      const stream = streamResponse(['data: first\n\n'], { open: true });
+      const page = pageWindow([stream.response]);
+      page.install();
+      const response = await page.win.fetch(STREAM_URL);
+      const reader = response.body.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toBe('data: first\n\n');
+      expect(drain(page.win)).toEqual([...opened(), received('first')]);
+      // The page cancels while its next read still waits for the network.
+      const waiting = reader.read();
+      await reader.cancel('page closed the stream');
+      expect(await waiting).toEqual({ done: true, value: undefined });
+      expect(stream.hooks.cancelled).toBe('page closed the stream');
+      expect(drain(page.win)).toEqual([{ kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('an aborted stream fails for the page with the same error and closes its row', async () => {
+      const failure = new DOMException('The operation was aborted.', 'AbortError');
+      const stream = streamResponse(['data: partial\n\n'], { error: failure });
+      const page = pageWindow([stream.response]);
+      page.install();
+      const reader = (await page.win.fetch(STREAM_URL)).body.getReader();
+      expect((await reader.read()).done).toBe(false);
+      await expect(reader.read()).rejects.toBe(failure);
+      expect(drain(page.win)).toEqual([...opened(), received('partial'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('a BYOB reader receives every byte', async () => {
+      const stream = streamResponse(['data: byob\n\n']);
+      const page = pageWindow([stream.response]);
+      page.install();
+      const reader = (await page.win.fetch(STREAM_URL)).body.getReader({ mode: 'byob' });
+      let text = '';
+      for (;;) {
+        const { done, value } = await reader.read(new Uint8Array(4));
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      expect(text).toBe('data: byob\n\n');
+      expect(drain(page.win)).toEqual([...opened(), received('byob'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('other responses and failures reach the page untouched', async () => {
+      const json = new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } });
+      const failed = streamResponse(['data: x\n\n'], { status: 503, statusText: 'Service Unavailable' }).response;
+      const blob = streamResponse(['data: x\n\n'], { url: 'blob:https://api.example.test/1' }).response;
+      const longUrl = streamResponse(['data: x\n\n'], { url: STREAM_URL + '?' + 'a'.repeat(16 * 1024) }).response;
+      const lookalike = streamResponse(['data: x\n\n'], { contentType: 'text/event-stream-ish' }).response;
+      const failure = new TypeError('Failed to fetch');
+      const page = pageWindow([json, failed, blob, longUrl, lookalike, failure]);
+      page.install();
+      for (const expected of [json, failed, blob, longUrl, lookalike]) {
+        expect(await page.win.fetch(STREAM_URL)).toBe(expected);
+      }
+      const init = { method: 'POST', body: 'prompt' };
+      await expect(page.win.fetch.call(page.win, 'https://api.example.test/v1/messages', init)).rejects.toBe(failure);
+      expect(page.calls[5]).toEqual({ self: page.win, args: ['https://api.example.test/v1/messages', init] });
+      expect(drain(page.win)).toEqual([]);
+    });
+
+    test('recording off hands back the native response, and reinstalling keeps one wrapper', async () => {
+      const first = streamResponse(['data: a\n\n']);
+      const second = streamResponse(['data: b\n\n']);
+      const page = pageWindow([first.response, second.response]);
+      page.install();
+      const wrapped = page.win.fetch;
+      page.win.__networkPlusSSE__.setEnabled(false);
+      expect(await page.win.fetch(STREAM_URL)).toBe(first.response);
+      expect(drain(page.win)).toEqual([]);
+      expect(page.install()).toBe('already-installed');
+      expect(page.win.fetch).toBe(wrapped);
+      await (await page.win.fetch(STREAM_URL)).text();
+      expect(drain(page.win).filter((event) => event.kind === 'ws-received')).toEqual([received('b')]);
+    });
+
+    test('bounds long lines to the preview and keeps parsing after them', async () => {
+      const long = 'x'.repeat(100000);
+      const stream = streamResponse([
+        'data: ' + long.slice(0, 50000),
+        long.slice(50000) + '\n\n',
+        'event: ' + 'e'.repeat(5000) + '\ndata: after\n\n',
+        'data: next\n\n',
+      ]);
+      const page = pageWindow([stream.response]);
+      page.install();
+      const text = await (await page.win.fetch(STREAM_URL)).text();
+      expect(text.length).toBe(stream.bytes.length);
+      const previews = drain(page.win).filter((event) => event.kind === 'ws-received').map((event) => event.preview);
+      expect(previews.length).toBe(3);
+      expect(previews[0]).toBe('x'.repeat(np.WS_FRAME_PREVIEW_CHARS));
+      expect(previews[1]).toBe('e'.repeat(64) + ': after');
+      expect(previews[2]).toBe('next');
+    });
+
+    test('a leading BOM is skipped, and a recording fault never reaches the page', async () => {
+      const stream = streamResponse(['\uFEFFdata: first\n\n', 'data: boom\n\n', 'data: after\n\n']);
+      // A decoder that fails on one chunk stands in for any fault while recording.
+      class FaultyDecoder extends TextDecoder {
+        decode(input, options) {
+          const text = super.decode(input, options);
+          if (text.includes('boom')) throw new Error('decoder fault');
+          return text;
+        }
+      }
+      const page = pageWindow([stream.response], { TextDecoder: FaultyDecoder });
+      page.install();
+      const bytes = await (await page.win.fetch(STREAM_URL)).arrayBuffer();
+      expect(Buffer.from(bytes).equals(stream.bytes)).toBe(true);
+      expect(drain(page.win)).toEqual([...opened(), received('first'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('installs for fetch without EventSource, and only in the top frame', () => {
+      const page = pageWindow([]);
+      expect(page.install()).toBe('installed');
+      expect(page.win.EventSource).toBeUndefined();
+      const framed = pageWindow([], { top: {} });
+      const nativeFetch = framed.win.fetch;
+      expect(framed.install()).toBe('not-top-frame');
+      expect(framed.win.fetch).toBe(nativeFetch);
+      expect(framed.win.__networkPlusSSE__).toBeUndefined();
+    });
+
+    test('the drain forwards the fetch transport and only SSE rows accept it', () => {
+      const event = { kind: 'ws-open-attempt', socketId: 1, at: 1000, url: STREAM_URL, protocols: '', transport: 'fetch' };
+      const win = { __networkPlusSSE__: { drain: () => [{ ...event, extra: 'dropped' }, { ...event, transport: 'xhr' }] } };
+      const wire = new Function('window', 'return ' + np.buildStreamDrainSource('__networkPlusSSE__'))(win);
+      expect(JSON.parse(wire)).toEqual([event, { ...event, transport: undefined }].map((item) => JSON.parse(JSON.stringify(item))));
+      const createRow = jest.fn();
+      np.ingestWsEvents([event], { variant: 'sse', createRow, getRow: () => null });
+      expect(createRow).toHaveBeenCalledTimes(1);
+      np.ingestWsEvents([{ ...event, url: 'wss://api.example.test/socket' }], { variant: 'ws', createRow, getRow: () => null });
+      np.ingestWsEvents([{ ...event, transport: 'xhr' }], { variant: 'sse', createRow, getRow: () => null });
+      expect(createRow).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test('keeps placeholder-like WebSocket text and rejects oversized or invalid incoming events', () => {
     const row = { method: 'WS' };
     const createRow = jest.fn();
