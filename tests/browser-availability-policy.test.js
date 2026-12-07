@@ -1121,6 +1121,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'auto-scroll keeps following after the list grows below the reader without a scroll',
+    },
+    {
+      skipped: true,
       title: 'same-frame live bursts batch retention cleanup and prefetch only retained rows',
     },
     {

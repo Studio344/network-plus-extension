@@ -1352,7 +1352,7 @@ describe('recoverable Clear Undo static contracts', () => {
     );
 
     const liveStart = js.indexOf('chrome.devtools.network.onRequestFinished.addListener');
-    const liveEnd = js.indexOf('scheduleLiveRows(wasAtBottom);', liveStart);
+    const liveEnd = js.indexOf('scheduleLiveRows();', liveStart);
     const liveBlock = js.slice(liveStart, liveEnd);
     const commitStart = js.indexOf('function commitPendingLiveRows');
     const commitEnd = js.indexOf('function recordSkippedImportRows', commitStart);
@@ -2089,8 +2089,8 @@ describe('scale trust static contracts', () => {
       label: 'frame commit deletion',
       mutate: (source) =>
         source.replace(
-          '        pendingScrollToBottom = false;\n        commitPendingLiveRows();',
-          '        pendingScrollToBottom = false;',
+          '        pendingLiveFrame = false;\n        commitPendingLiveRows();',
+          '        pendingLiveFrame = false;',
         ),
     },
   ])('rejects live fallback $label', ({ mutate }) => {

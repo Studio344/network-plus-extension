@@ -36,7 +36,6 @@ const _NetworkPlus = (function () {
   const DATA_SAFETY_ANNOUNCE_MS = 500;
   const CLEAR_UNDO_TIMEOUT_MS = 10000;
   const COPY_FEEDBACK_DURATION_MS = 1800;
-  const SCROLL_THRESHOLD = 10;
   const TRUNCATE_LIMIT = 2000;
   const INSPECTOR_PAYLOAD_PREVIEW_BYTES = 16 * 1024;
   const PAYLOAD_DOWNLOAD_CHUNK_CHARS = 256 * 1024;
@@ -23544,7 +23543,6 @@ const _NetworkPlus = (function () {
 
     const pendingLiveRows = state.pendingLiveRows;
     let pendingLiveFrame = false;
-    let pendingScrollToBottom = false;
     let pendingCaptureCutoff = 0;
     // Clear alone, not navigation: a page's own requests can start a moment
     // before its navigation reaches the panel.
@@ -23556,7 +23554,6 @@ const _NetworkPlus = (function () {
     const resetPendingLiveRows = () => {
       pendingLiveRows.length = 0;
       state.liveRowsAwaitingRender.length = 0;
-      pendingScrollToBottom = false;
     };
 
     // Theme and language init; both selects live in the Settings dialog
@@ -26497,8 +26494,7 @@ const _NetworkPlus = (function () {
     let resendPageEpoch = 0;
     let mirrorHostResendDispatch = null;
 
-    const scheduleLiveRows = (scrollToBottom) => {
-      if (scrollToBottom) pendingScrollToBottom = true;
+    const scheduleLiveRows = () => {
       if (pendingLiveRows.length >= LIVE_PENDING_HIGH_WATER_MARK) {
         commitPendingLiveRows();
       }
@@ -26509,8 +26505,6 @@ const _NetworkPlus = (function () {
       pendingLiveFrame = true;
       scheduleCaptureRender(() => {
         pendingLiveFrame = false;
-        const shouldScrollToBottom = pendingScrollToBottom && state.autoScroll;
-        pendingScrollToBottom = false;
         commitPendingLiveRows();
         const liveRows = state.liveRowsAwaitingRender
           .splice(0, state.liveRowsAwaitingRender.length)
@@ -26524,7 +26518,10 @@ const _NetworkPlus = (function () {
           state.renderedSearchKey,
         );
         if (!fastPathEligible || !appendIncrementalRows(liveRows)) renderBody();
-        if (shouldScrollToBottom && state.autoScroll) {
+        // Auto-scroll follows every new row while it is on, and scrolling up
+        // turns it off. Following only a list already at the bottom stopped
+        // for good once in-flight or stream rows grew it without scrolling.
+        if (state.autoScroll) {
           tableWrap.scrollTop = tableWrap.scrollHeight;
           previousTableScrollTop = tableWrap.scrollTop;
         }
@@ -26684,7 +26681,7 @@ const _NetworkPlus = (function () {
           added = true;
         }
         if (removed) renderPendingChanges();
-        if (added) scheduleLiveRows(false);
+        if (added) scheduleLiveRows();
         if (completedRows.size > 0) repaintCompletedRows();
         // A growing duration or size repaints only its own row. An active
         // search then checks whether a new status or header changed its matches.
@@ -26749,7 +26746,7 @@ const _NetworkPlus = (function () {
         if (seededRows.size === 0) return;
         // Retention may drop the oldest rows at once; count only those kept.
         const kept = commitPendingLiveRows().filter((row) => seededRows.has(row)).length;
-        scheduleLiveRows(false);
+        scheduleLiveRows();
         if (kept === 0) return;
         setStatus(uiTextFormat('statusSeededRequests', { count: kept, requests: formatRequestCount(kept) }));
       };
@@ -26829,12 +26826,9 @@ const _NetworkPlus = (function () {
         );
         const row = buildRowFromRequest(request);
         notifyMirrorRowCaptured(row);
-        const wasAtBottom =
-          state.autoScroll &&
-          tableWrap.scrollTop + tableWrap.clientHeight >= tableWrap.scrollHeight - SCROLL_THRESHOLD;
         pendingLiveRows.push(row);
 
-        scheduleLiveRows(wasAtBottom);
+        scheduleLiveRows();
       });
       if (
         chrome.devtools.network.onNavigated &&
@@ -27188,11 +27182,8 @@ const _NetworkPlus = (function () {
         applyResponseBodyIssueFromWire(row, wireRow.responseBodyIssue);
         mirrorRowsById.set(row.id, row);
         bumpNextId(row.id);
-        const wasAtBottom =
-          state.autoScroll &&
-          tableWrap.scrollTop + tableWrap.clientHeight >= tableWrap.scrollHeight - SCROLL_THRESHOLD;
         pendingLiveRows.push(row);
-        scheduleLiveRows(wasAtBottom);
+        scheduleLiveRows();
       };
       const applyWireSnapshot = (wireRows, options) => {
         commitPendingLiveRows();
@@ -28177,7 +28168,7 @@ const _NetworkPlus = (function () {
           if (entry) updateNativeWebSocket(entry, key, finished, changed, queued, () => { limited = true; });
         }
         publishStreamRows(changed);
-        if (queued.size > previousQueueSize) scheduleLiveRows(false);
+        if (queued.size > previousQueueSize) scheduleLiveRows();
         if (limited) setStatus(uiText('statusStreamMemoryBudget'));
       };
       if (nativeWebSockets) {
@@ -28300,7 +28291,7 @@ const _NetworkPlus = (function () {
           },
         });
         publishStreamRows(new Set([...createdRows, ...changedRows]));
-        if (createdRows.size > 0) scheduleLiveRows(false);
+        if (createdRows.size > 0) scheduleLiveRows();
         if (memoryLimited) setStatus(uiText('statusStreamMemoryBudget'));
       };
       // Swallowing every eval failure left the toggle claiming capture was on

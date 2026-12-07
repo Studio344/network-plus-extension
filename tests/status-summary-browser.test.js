@@ -1641,6 +1641,95 @@ browserTest(
 );
 
 browserTest(
+  'auto-scroll keeps following after the list grows below the reader without a scroll',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1280,
+      height: 480,
+      initScript: `(() => {
+        const chromeApi = globalThis.chrome || {};
+        chromeApi.storage = {
+          local: { get(_keys, callback) { callback({}); }, set(_value, callback) { if (callback) callback(); } },
+        };
+        chromeApi.runtime = { lastError: null, getManifest() { return { version: '1.6.0' }; } };
+        chromeApi.devtools = {
+          network: {
+            onRequestFinished: { addListener(listener) { globalThis.__networkPlusLiveListener = listener; } },
+            onNavigated: { addListener(listener) { globalThis.__networkPlusNavigatedListener = listener; } },
+          },
+          panels: { openResource() {} },
+        };
+        globalThis.chrome = chromeApi;
+      })();`,
+    });
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      const result = await evaluate(
+        page.cdp,
+        `(async () => {
+          const settle = async () => {
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+          };
+          const tableWrap = document.querySelector('#tableWrap');
+          const emitRange = (start, count) => {
+            for (let id = start; id < start + count; id += 1) {
+              globalThis.__networkPlusLiveListener({
+                startedDateTime: new Date(1704067200000 + id).toISOString(),
+                time: 10,
+                request: { method: 'GET', url: 'https://api.example.test/grow/' + id, headers: [] },
+                response: {
+                  status: 200, statusText: 'OK', httpVersion: 'HTTP/2', headers: [],
+                  bodySize: 0, content: { size: 0, mimeType: 'text/plain' },
+                },
+                timings: { wait: 10 },
+                getContent(callback) { callback('', ''); },
+              });
+            }
+          };
+          const snapshot = () => ({
+            pressed: document.querySelector('#autoScrollBtn').getAttribute('aria-pressed'),
+            atBottom: tableWrap.scrollTop + tableWrap.clientHeight >= tableWrap.scrollHeight - 2,
+            lastRowVisible: (() => {
+              const last = document.querySelector('#tbody tr[data-row-id]:last-child');
+              if (!last) return false;
+              const rowRect = last.getBoundingClientRect();
+              const wrapRect = tableWrap.getBoundingClientRect();
+              return rowRect.bottom <= wrapRect.bottom + 1 && rowRect.top >= wrapRect.top;
+            })(),
+          });
+
+          emitRange(1, 40);
+          await settle();
+          const following = snapshot();
+          // Rows that grow taller extend the list below the reader without a
+          // scroll event, as rows added in place or a layout change do.
+          const taller = document.createElement('style');
+          taller.textContent = '#tbody tr[data-row-id] td { height: 48px; }';
+          document.head.append(taller);
+          await settle();
+          const grown = snapshot();
+          emitRange(41, 3);
+          await settle();
+          const afterLive = snapshot();
+          return { following, grown, afterLive };
+        })()`,
+        true,
+      );
+
+      expect(result.following).toEqual({ pressed: 'true', atBottom: true, lastRowVisible: true });
+      // The reader did not scroll: Auto-scroll stays on with the list short of its end.
+      expect(result.grown).toMatchObject({ pressed: 'true', atBottom: false });
+      expect(result.afterLive).toEqual({ pressed: 'true', atBottom: true, lastRowVisible: true });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'same-frame live bursts batch retention cleanup and prefetch only retained rows',
   async () => {
     const fixtureDirectory = createInstrumentedPanelFixture();
