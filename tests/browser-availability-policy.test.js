@@ -1262,6 +1262,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a receiving row is marked in the Status and Duration columns and the search note tells it from a pending one',
+    },
+    {
+      skipped: true,
       title: 'a receiving row whose status changes in place is repainted for an active search',
     },
     {

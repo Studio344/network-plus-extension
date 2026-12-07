@@ -727,6 +727,17 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .grid tbody tr.status-5xx .status-cell{color:var(--status-5xx-text);font-weight:700}
 .grid tbody tr.status-pending .status-cell{color:var(--status-3xx-text);font-weight:600}
 .grid tbody tr.request-failed .status-cell{color:var(--status-5xx-text);font-weight:700}
+/* A response that is still arriving: a dot after its status code, which pulses
+   unless reduced motion is asked for. The Status column is never auto-hidden. */
+.grid tbody tr .status-cell.status-receiving::after{content:'';display:inline-block;width:6px;height:6px;margin-inline-start:5px;border-radius:50%;background:currentColor;vertical-align:middle}
+@media (prefers-reduced-motion:no-preference){
+  .grid tbody tr .status-cell.status-receiving::after{animation:status-receiving-pulse 1.4s ease-in-out infinite}
+}
+@keyframes status-receiving-pulse{50%{opacity:.3}}
+/* Forced colors would paint the dot's background as Canvas and hide it. */
+@media (forced-colors:active){
+  .grid tbody tr .status-cell.status-receiving::after{forced-color-adjust:none;background:CanvasText}
+}
 
 /* Method colors */
 .grid tbody tr .method-cell{font-weight:600;font-size:11px}
