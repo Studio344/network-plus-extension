@@ -4,12 +4,28 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- 🐛 **Requests before opening** — Show the requests DevTools recorded before the Network+ tab was first opened.
+- 🐛 **Startup status** — Stop announcing the stored language and theme each time the panel opens.
+- 🐛 **Unfinished responses** — List responses DevTools has not finished, including fetches whose body the page never reads, and finish them in place.
+- 🐛 **Failed requests** — Show refused, CORS-blocked and canceled requests as Failed or Canceled with their network error, not as status 0 or 200.
+- ⚡ **Search while streaming** — Keep the panel responsive with a search keyword active as traffic and response bodies arrive.
+- 🐛 **Bodies after URL changes** — Keep response bodies readable when a page changes its URL with pushState or opens a new page before DevTools reports it.
+- 🐛 **Sorted column header** — Keep the header of the sorted column pinned at the top of the grid with the others while the rows scroll.
+- ✨ **Cache and service worker responses** — Mark responses served from the memory cache, disk cache or a service worker, and leave them out of the transferred total.
+- ✨ **SSE over fetch** — Record event streams that pages read with fetch, such as chat replies, as SSE rows while they are still open.
+- ✨ **Panel density** — Tighten the toolbars, search panel and rows automatically when the panel is 360 px tall or less, or choose Auto, Standard or Compact in Settings.
+- 🐛 **Search note wording** — Read one match or body in the singular, and show the note beside the search keywords in Japanese, even when the language changes mid-search.
+- 🐛 **Receiving rows** — Mark a response still arriving with a dot by its status code and receiving in the Duration column, and count it apart from pending ones in the search note.
+- 🐛 **Settings in a short panel** — Keep Close in view and show the sections in columns when DevTools is docked at the bottom, so Settings opens without scrolling.
+- 🔧 **Stacked list height** — With DevTools docked on the right, let the request list take the whole height until a request is selected, then open the details below it.
+- 🔧 **Stacked split** — Open the details at 55% of a stacked panel and keep a height dragged with the divider for next time.
 - ✨ **Search inside the details** — Highlight request search keywords in every detail tab, mark the tabs that contain them, and step through matches from the header.
 - ✨ **WebSocket message matches** — Highlight the searched text in message previews and payloads, and jump to it when stepping between messages.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.
 - 🔧 **Release safety** — Test the merged commit before publishing, skip versions already live on Edge, and submit to Chrome even when Edge fails.
+- 🐛 **WebSocket sent messages** — Keep sent messages such as chat prompts in Messages and its search after long streamed replies.
 
 ## v1.20.0 - 2026-11-19
 

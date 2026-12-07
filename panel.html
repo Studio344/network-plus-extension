@@ -260,45 +260,66 @@
   <dialog id="settingsDialog" aria-labelledby="settingsDialogTitle">
     <form method="dialog" class="settings-form">
       <h2 id="settingsDialogTitle" data-i18n="settingsTitle">Settings</h2>
-      <section class="settings-section" aria-labelledby="langSectionTitle">
-        <h3 id="langSectionTitle" data-i18n="settingsLanguageSection">🌐 Language</h3>
-        <select id="langSelect" aria-labelledby="langSectionTitle" aria-describedby="langHelp">
-          <option value="system" data-i18n="settingsOptionSystem">System</option>
-          <option value="en">English</option>
-          <option value="ja">日本語</option>
-        </select>
-        <p id="langHelp" data-i18n="langHelp">Applies to explanations and to every dialog, item names included; toolbar buttons and column headers stay in English.</p>
-      </section>
-      <section class="settings-section" aria-labelledby="themeSectionTitle">
-        <h3 id="themeSectionTitle" data-i18n="settingsThemeSection">🌗 Theme</h3>
-        <select id="themeSelect" aria-labelledby="themeSectionTitle">
-          <option value="system" data-i18n="settingsOptionSystem">System</option>
-          <option value="dark" data-i18n="settingsOptionDark">Dark</option>
-          <option value="light" data-i18n="settingsOptionLight">Light</option>
-        </select>
-      </section>
-      <section id="sseCaptureSettings" class="settings-section" aria-labelledby="sseCaptureTitle" hidden>
-        <h3 id="sseCaptureTitle" data-i18n="settingsSseSection">Server-Sent Events (SSE)</h3>
-        <label class="retention-unlimited">
-          <input id="sseCaptureToggle" type="checkbox">
-          <span data-i18n="settingsSseCapture">Record SSE in this session</span>
-        </label>
-      </section>
-      <section class="settings-section" aria-labelledby="retentionSectionTitle">
-        <h3 id="retentionSectionTitle" data-i18n="settingsRetentionSection">🗃️ Retention</h3>
-        <label for="retentionLimit" data-i18n="settingsRetentionLimitLabel">Maximum retained requests</label>
-        <input id="retentionLimit" type="number" min="100" max="100000" step="100" inputmode="numeric" aria-describedby="retentionHelp retentionError" />
-        <p id="retentionHelp" data-i18n="retentionHelp">Oldest requests are removed after this limit. Response bodies use a separate 1 MiB per-body and 32 MiB total cache.</p>
-        <p id="retentionError" class="retention-error" role="alert" hidden></p>
-        <label class="retention-unlimited" for="retentionUnlimited">
-          <input id="retentionUnlimited" type="checkbox" aria-describedby="retentionWarning" />
-          <span data-i18n="settingsRetentionUnlimitedLabel">Keep unlimited requests</span>
-        </label>
-        <p id="retentionWarning" class="retention-warning" role="alert" hidden data-i18n="retentionWarning">Unlimited request retention can exhaust DevTools memory. Response-body limits remain active.</p>
-        <div class="retention-actions">
-          <button id="retentionSaveBtn" type="button" data-i18n="settingsRetentionSave">Save retention</button>
+      <div class="settings-body">
+        <div class="settings-column">
+          <section class="settings-section" aria-labelledby="langSectionTitle">
+            <h3 id="langSectionTitle" data-i18n="settingsLanguageSection">🌐 Language</h3>
+            <select id="langSelect" aria-labelledby="langSectionTitle" aria-describedby="langHelp">
+              <option value="system" data-i18n="settingsOptionSystem">System</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+            </select>
+            <p id="langHelp" data-i18n="langHelp">Applies to explanations and to every dialog, item names included; toolbar buttons and column headers stay in English.</p>
+          </section>
+          <section class="settings-section" aria-labelledby="themeSectionTitle">
+            <h3 id="themeSectionTitle" data-i18n="settingsThemeSection">🌗 Theme</h3>
+            <select id="themeSelect" aria-labelledby="themeSectionTitle">
+              <option value="system" data-i18n="settingsOptionSystem">System</option>
+              <option value="dark" data-i18n="settingsOptionDark">Dark</option>
+              <option value="light" data-i18n="settingsOptionLight">Light</option>
+            </select>
+          </section>
         </div>
-      </section>
+        <div class="settings-column">
+          <section class="settings-section" aria-labelledby="densitySectionTitle">
+            <h3 id="densitySectionTitle" data-i18n="settingsDensitySection">📏 Density</h3>
+            <select id="densitySelect" aria-labelledby="densitySectionTitle" aria-describedby="densityHelp">
+              <option value="auto" data-i18n="settingsDensityAuto">Auto</option>
+              <option value="standard" data-i18n="settingsDensityStandard">Standard</option>
+              <option value="compact" data-i18n="settingsDensityCompact">Compact</option>
+            </select>
+            <p id="densityHelp" data-i18n="densityHelp">Compact tightens the toolbars and rows so more requests fit. Auto uses it while the panel is 360 px tall or less, as when DevTools is docked at the bottom.</p>
+          </section>
+          <section id="sseCaptureSettings" class="settings-section" aria-labelledby="sseCaptureTitle" hidden>
+            <h3 id="sseCaptureTitle" data-i18n="settingsSseSection">Server-Sent Events (SSE)</h3>
+            <label class="retention-unlimited">
+              <input id="sseCaptureToggle" type="checkbox" aria-describedby="sseCaptureHelp">
+              <span data-i18n="settingsSseCapture">Record SSE in this session</span>
+            </label>
+            <p id="sseCaptureHelp" data-i18n="settingsSseHelp">Records EventSource and fetch event streams. A stream the page opened before recording started appears only after a reload.</p>
+            <div id="sseReloadActions" class="retention-actions" hidden>
+              <button id="sseReloadBtn" type="button" data-i18n="wsReloadCapture">Reload and record</button>
+            </div>
+          </section>
+        </div>
+        <div class="settings-column">
+          <section class="settings-section retention-section" aria-labelledby="retentionSectionTitle">
+            <h3 id="retentionSectionTitle" data-i18n="settingsRetentionSection">🗃️ Retention</h3>
+            <label for="retentionLimit" data-i18n="settingsRetentionLimitLabel">Maximum retained requests</label>
+            <input id="retentionLimit" type="number" min="100" max="100000" step="100" inputmode="numeric" aria-describedby="retentionHelp retentionError" />
+            <p id="retentionHelp" data-i18n="retentionHelp">Oldest requests are removed after this limit. Response bodies use a separate 1 MiB per-body and 32 MiB total cache.</p>
+            <p id="retentionError" class="retention-error" role="alert" hidden></p>
+            <label class="retention-unlimited" for="retentionUnlimited">
+              <input id="retentionUnlimited" type="checkbox" aria-describedby="retentionWarning" />
+              <span data-i18n="settingsRetentionUnlimitedLabel">Keep unlimited requests</span>
+            </label>
+            <p id="retentionWarning" class="retention-warning" role="alert" hidden data-i18n="retentionWarning">Unlimited request retention can exhaust DevTools memory. Response-body limits remain active.</p>
+            <div class="retention-actions">
+              <button id="retentionSaveBtn" type="button" data-i18n="settingsRetentionSave">Save retention</button>
+            </div>
+          </section>
+        </div>
+      </div>
       <div class="settings-actions">
         <button id="settingsCloseBtn" type="button" data-i18n="dialogClose">Close</button>
       </div>
