@@ -5431,10 +5431,26 @@ const _NetworkPlus = (function () {
     row._wsFrames.push(frame);
   }
 
+  // When the bounded history is full, the oldest frame of whichever direction
+  // holds the majority of the history plus the incoming frame leaves. A chat
+  // client sends its prompt once and then receives the answer as a long run
+  // of update frames; evicting by age alone pushed the prompt out. With an odd
+  // total there is never a tie, so each direction keeps at least its latest
+  // half of the limit, and evenly mixed traffic still keeps the latest frames.
+  function getWsMessageEvictionIndex(messages, incomingType, typeOf = (message) => message.type) {
+    let sent = incomingType === 'send' ? 1 : 0;
+    for (const message of messages) {
+      if (typeOf(message) === 'send') sent += 1;
+    }
+    const type = sent * 2 > messages.length + 1 ? 'send' : 'receive';
+    const index = messages.findIndex((message) => typeOf(message) === type);
+    return index >= 0 ? index : 0;
+  }
+
   function recordWsMessage(row, frame) {
     if (!row._wsMessages) row._wsMessages = [];
     if (row._wsMessages.length === WS_MESSAGE_HISTORY_LIMIT) {
-      row._wsMessages.shift();
+      row._wsMessages.splice(getWsMessageEvictionIndex(row._wsMessages, frame.type), 1);
       row._wsMessagesOmitted = (row._wsMessagesOmitted || 0) + 1;
     }
     row._wsMessageId = (row._wsMessageId || 0) + 1;
@@ -5494,7 +5510,14 @@ const _NetworkPlus = (function () {
       }
       applied += 1;
     }
-    const recent = usable.slice(-WS_MESSAGE_HISTORY_LIMIT);
+    // Select the same frames live capture would have kept.
+    const recent = [];
+    for (const item of usable) {
+      if (recent.length === WS_MESSAGE_HISTORY_LIMIT) {
+        recent.splice(getWsMessageEvictionIndex(recent, item.message.type, ({ message }) => message.type), 1);
+      }
+      recent.push(item);
+    }
     for (const { message, fullIndex } of recent) {
       const binary = message.opcode === 2;
       const data = binary ? '' : normalizeImportString(message.data);
@@ -11972,9 +11995,11 @@ const _NetworkPlus = (function () {
           data: binary ? '' : event.preview,
         };
         if (keepTranscript) recordWsFrame(row, frame);
-        // The messages pane retains the latest history, independently of
-        // the full HAR's existing first-frames retention.
-        const evicted = row._wsMessages?.length === WS_MESSAGE_HISTORY_LIMIT ? row._wsMessages[0] : null;
+        // The messages pane retains a bounded recent history per
+        // getWsMessageEvictionIndex, independently of the full HAR's
+        // existing first-frames retention.
+        const evicted = row._wsMessages?.length === WS_MESSAGE_HISTORY_LIMIT
+          ? row._wsMessages[getWsMessageEvictionIndex(row._wsMessages, frame.type)] : null;
         const historyBytes = evicted ? 2 * (frame.data.length - evicted.data.length) : 128 + 2 * frame.data.length;
         if (!context.allowMessage || context.allowMessage(row, historyBytes)) {
           const binaryLength = binary ? /^\[binary (\d+) bytes\]$/.exec(event.preview) : null;

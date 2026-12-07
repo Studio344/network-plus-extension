@@ -9074,6 +9074,108 @@ describe('websocket capture pieces', () => {
     expect(row._wsMessagesOmitted).toBe(count - 100);
   });
 
+  // Chat clients such as Copilot send the prompt once, then stream the answer
+  // as one received frame per update on the same or a fresh socket.
+  const copilotStyleEvents = (at, updates) => [
+    { kind: 'ws-sent', socketId: 1, at, preview: '{"protocol":"json","version":1}\u001e' },
+    { kind: 'ws-sent', socketId: 1, at: at + 1, preview: '{"target":"chat","message":{"text":"my prompt"}}\u001e' },
+    ...Array.from({ length: updates }, (_, index) => ({
+      kind: 'ws-received',
+      socketId: 1,
+      at: at + 2 + index,
+      preview: '{"type":1,"target":"update","n":' + (index + 1) + '}\u001e',
+    })),
+  ];
+
+  test('a long streamed reply cannot push the sent prompt out of the message history', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    np.ingestWsEvents(copilotStyleEvents(at, 150), { variant: 'ws', getRow: () => row });
+    expect(row._wsMessages).toHaveLength(100);
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual([
+      '{"protocol":"json","version":1}\u001e',
+      '{"target":"chat","message":{"text":"my prompt"}}\u001e',
+    ]);
+    const received = row._wsMessages.filter((frame) => frame.type === 'receive');
+    expect(received).toHaveLength(98);
+    expect(received[0].data).toContain('"n":53}');
+    expect(received.at(-1).data).toContain('"n":150}');
+    expect(row._wsMessagesOmitted).toBe(52);
+  });
+
+  test('when one direction floods the history, each direction keeps at least its latest 50 frames', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const events = [
+      ...Array.from({ length: 120 }, (_, index) => ({ kind: 'ws-sent', socketId: 1, at: at + index, preview: 's' + index })),
+      ...Array.from({ length: 200 }, (_, index) => ({ kind: 'ws-received', socketId: 1, at: at + 200 + index, preview: 'r' + index })),
+    ];
+    np.ingestWsEvents(events, { variant: 'ws', getRow: () => row });
+    const data = (type) => row._wsMessages.filter((frame) => frame.type === type).map((frame) => frame.data);
+    expect(data('send')).toEqual(Array.from({ length: 50 }, (_, index) => 's' + (70 + index)));
+    expect(data('receive')).toEqual(Array.from({ length: 50 }, (_, index) => 'r' + (150 + index)));
+    expect(row._wsMessagesOmitted).toBe(220);
+  });
+
+  test('a later prompt on a persistent chat socket keeps the earlier prompt in the message history', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const turn = (prompt, start) => [
+      { kind: 'ws-sent', socketId: 1, at: start, preview: prompt },
+      ...Array.from({ length: 150 }, (_, index) => ({
+        kind: 'ws-received', socketId: 1, at: start + 1 + index, preview: prompt + '-r' + (index + 1),
+      })),
+    ];
+    np.ingestWsEvents([...turn('p1', at), ...turn('p2', at + 1000)], { variant: 'ws', getRow: () => row });
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual(['p1', 'p2']);
+    const received = row._wsMessages.filter((frame) => frame.type === 'receive').map((frame) => frame.data);
+    expect(received).toEqual(Array.from({ length: 98 }, (_, index) => 'p2-r' + (53 + index)));
+    expect(row._wsMessagesOmitted).toBe(202);
+  });
+
+  test('stream memory accounting releases the frame the history actually evicts', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const charged = [];
+    const prompt = 'p'.repeat(600);
+    const events = [
+      { kind: 'ws-sent', socketId: 1, at, preview: prompt },
+      ...Array.from({ length: 100 }, (_, index) => ({ kind: 'ws-received', socketId: 1, at: at + 1 + index, preview: 'r' })),
+    ];
+    np.ingestWsEvents(events, {
+      variant: 'ws',
+      getRow: () => row,
+      allowMessage: (_row, bytes) => {
+        charged.push(bytes);
+        return true;
+      },
+    });
+    // The 101st frame replaces the oldest received frame of the same size,
+    // not the 600-character prompt, so it costs nothing extra.
+    expect(charged.at(-1)).toBe(0);
+    expect(row._wsMessages[0].data).toBe(prompt);
+    expect(row._wsMessagesOmitted).toBe(1);
+  });
+
+  test('HAR import keeps the prompt of a long Copilot-style conversation in the message history', () => {
+    const start = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'GET' };
+    const messages = copilotStyleEvents(start, 150).map((event) => ({
+      type: event.kind === 'ws-sent' ? 'send' : 'receive',
+      time: event.at / 1000,
+      opcode: 1,
+      data: event.preview,
+    }));
+    np.applyHarWebSocketMessages(row, messages);
+    expect(row._wsMessages).toHaveLength(100);
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual([
+      '{"protocol":"json","version":1}\u001e',
+      '{"target":"chat","message":{"text":"my prompt"}}\u001e',
+    ]);
+    expect(row._wsMessages.at(-1).data).toContain('"n":150}');
+    expect(row._wsMessagesOmitted).toBe(52);
+  });
+
   test('HAR message history orders mixed epoch units and preserves the latest bounded payload', () => {
     const start = Date.parse('2026-08-22T02:00:00.000Z');
     const row = { method: 'GET' };
