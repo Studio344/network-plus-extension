@@ -1274,6 +1274,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'the stored theme applies quietly on load and a change in Settings is announced',
+    },
+    {
+      skipped: true,
       title: 'the details header names the request in parts and the summary strip survives tab changes',
     },
     {

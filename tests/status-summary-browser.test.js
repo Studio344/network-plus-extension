@@ -9186,6 +9186,42 @@ browserTest(
 );
 
 browserTest(
+  'the stored theme applies quietly on load and a change in Settings is announced',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        // chrome.storage answers after init, as it does in DevTools.
+        chrome.storage.local.get = (_keys, callback) => {
+          setTimeout(() => callback({ 'networkPlus.theme': 'dark', 'networkPlus.lang': 'en' }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.documentElement.getAttribute('data-theme') === 'dark', 3000);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const onLoad = {
+          status: document.querySelector('#statusText').textContent,
+          select: document.getElementById('themeSelect').value,
+        };
+        const select = document.getElementById('themeSelect');
+        select.value = 'light';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.getAttribute('data-theme') === 'light', 3000);
+        return { onLoad, onChange: document.querySelector('#statusText').textContent };
+      })()`, true);
+      expect(result.onLoad.select).toBe('dark');
+      expect(result.onLoad.status).not.toContain('Theme set to');
+      expect(result.onChange).toBe('Theme set to light.');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'the details header names the request in parts and the summary strip survives tab changes',
   async () => {
     const page = await launchPanelPage({

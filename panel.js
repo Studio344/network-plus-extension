@@ -7007,14 +7007,16 @@ const _NetworkPlus = (function () {
     saveStoredPref(THEME_KEY, 'Theme', v);
   }
 
-  function applyTheme(pref) {
+  // The stored theme applies quietly when the panel opens; a choice in
+  // Settings, or one made in the other page, is announced.
+  function applyTheme(pref, announce = true) {
     const html = document.documentElement;
     html.removeAttribute('data-theme');
     if (pref === 'light') html.setAttribute('data-theme', 'light');
     if (pref === 'dark') html.setAttribute('data-theme', 'dark');
     const select = $('#themeSelect');
     if (select) select.value = THEMES.includes(pref) ? pref : 'system';
-    setStatus(uiTextFormat('statusThemeApplied', { theme: pref }));
+    if (announce) setStatus(uiTextFormat('statusThemeApplied', { theme: pref }));
   }
 
   // ============================================================
@@ -22503,7 +22505,7 @@ const _NetworkPlus = (function () {
     // Theme and language init; both selects live in the Settings dialog
     // and apply immediately on change (retention keeps its explicit Save).
     loadThemePref((pref, warn) => {
-      applyTheme(pref);
+      applyTheme(pref, false);
       if (warn) setStatus(warn);
     });
     const themeSelect = $('#themeSelect');
