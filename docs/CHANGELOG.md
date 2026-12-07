@@ -28,6 +28,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🔧 **Release safety** — Test the merged commit before publishing, skip versions already live on Edge, and submit to Chrome even when Edge fails.
 - 🐛 **WebSocket sent messages** — Keep sent messages such as chat prompts in Messages and its search after long streamed replies.
 - 🐛 **Streams in single-page apps** — Keep WebSocket and SSE rows open and recording when a page changes its URL without loading a new page.
+- 🐛 **Copy as cURL, fetch and PowerShell** — Leave out HTTP/2 pseudo-headers and the headers each tool sets itself, so copies of HTTP/2 requests run as they are.
 
 ## v1.20.0 - 2026-11-19
 

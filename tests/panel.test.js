@@ -4915,7 +4915,7 @@ describe('outbound sensitive-data policy', () => {
     expect(curl).toContain("--header 'Authorization: [REDACTED]'");
     expect(() => new Function(fetch)).not.toThrow();
     expect(fetch).toMatch(/^fetch\("https:\/\//);
-    expect(powershell).toMatch(/^Invoke-WebRequest -Uri 'https:\/\//);
+    expect(powershell).toMatch(/^Invoke-WebRequest -UseBasicParsing -Uri 'https:\/\//);
     expect(powershell).toContain("'Authorization' = '[REDACTED]'");
     for (const secret of [
       'login-secret',
@@ -4930,6 +4930,133 @@ describe('outbound sensitive-data policy', () => {
     ]) {
       expect(combined).not.toContain(secret);
     }
+  });
+
+  // Request headers as Chrome reports an HTTP/2 POST: pseudo-headers first.
+  const makeHttp2Row = () => ({
+    method: 'POST',
+    url: 'https://example.com/api/items',
+    protocol: 'h2',
+    requestHeaders: [
+      { name: ':authority', value: 'example.com' },
+      { name: ':method', value: 'POST' },
+      { name: ':path', value: '/api/items' },
+      { name: ':scheme', value: 'https' },
+      { name: 'accept', value: 'application/json' },
+      { name: 'accept-encoding', value: 'gzip, deflate, br, zstd' },
+      { name: 'content-length', value: '9' },
+      { name: 'content-type', value: 'application/json' },
+      { name: 'cookie', value: 'sid=1' },
+      { name: 'origin', value: 'https://example.com' },
+      { name: 'referer', value: 'https://example.com/list' },
+      { name: 'sec-fetch-mode', value: 'cors' },
+      { name: 'user-agent', value: 'Mozilla/5.0 Test' },
+      { name: 'x-empty', value: '' },
+    ],
+    requestPostData: { mimeType: 'application/json', text: '{"a":"b"}' },
+  });
+
+  test('copies an HTTP/2 request as cURL without pseudo-headers or the headers curl sets itself', () => {
+    const curl = np.generateCurl(makeHttp2Row());
+
+    expect(curl).toBe(
+      "curl --request 'POST' 'https://example.com/api/items'" +
+        " --header 'accept: application/json'" +
+        " --header 'content-type: application/json'" +
+        " --header 'cookie: sid=1'" +
+        " --header 'origin: https://example.com'" +
+        " --header 'referer: https://example.com/list'" +
+        " --header 'sec-fetch-mode: cors'" +
+        " --header 'user-agent: Mozilla/5.0 Test'" +
+        " --header 'x-empty;'" +
+        " --data-raw '{\"a\":\"b\"}'",
+    );
+    // Fill from cURL reads the copy back, the empty header included.
+    const parsed = np.parseCurlCommand(curl);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.spec.headers).toContainEqual({ name: 'x-empty', value: '' });
+    expect(parsed.spec.headers.map(({ name }) => name)).not.toContain('accept-encoding');
+  });
+
+  test('copies an HTTP/1.1 request as cURL without a redacted Host or a stale Content-Length', () => {
+    const row = {
+      method: 'POST',
+      url: 'https://example.com/login',
+      requestHeaders: [
+        { name: 'Host', value: 'example.com' },
+        { name: 'Content-Length', value: '24' },
+        { name: 'Content-Type', value: 'application/json' },
+      ],
+      requestPostData: { mimeType: 'application/json', text: '{"password":"hunter2"}' },
+    };
+    const sanitized = np.buildClipboardPayload('curl', row).text;
+
+    expect(sanitized).not.toMatch(/Host|Content-Length/i);
+    expect(sanitized).toContain("--header 'Content-Type: application/json'");
+    expect(sanitized).not.toContain('hunter2');
+  });
+
+  test('turns curl URL globbing off only for a URL with brackets or braces', () => {
+    const bracketed = np.generateCurl({ method: 'GET', url: 'https://example.com/?filter[name]=a&ids={1,2}' });
+    expect(bracketed).toBe("curl --globoff --request 'GET' 'https://example.com/?filter[name]=a&ids={1,2}'");
+    expect(np.parseCurlCommand(bracketed).spec.url).toBe('https://example.com/?filter[name]=a&ids={1,2}');
+    expect(np.generateCurl({ method: 'GET', url: 'https://example.com/?a=1' })).not.toContain('--globoff');
+  });
+
+  test('copies an HTTP/2 request as fetch with only the headers fetch can set', () => {
+    const code = np.generateFetch(makeHttp2Row());
+    let call = null;
+    new Function('fetch', code)((url, options) => {
+      call = { url, options };
+    });
+
+    expect(call.url).toBe('https://example.com/api/items');
+    expect(call.options).toEqual({
+      method: 'POST',
+      headers: [
+        ['accept', 'application/json'],
+        ['content-type', 'application/json'],
+        ['user-agent', 'Mozilla/5.0 Test'],
+        ['x-empty', ''],
+      ],
+      body: '{"a":"b"}',
+      referrer: 'https://example.com/list',
+      credentials: 'include',
+    });
+    // fetch() throws "Invalid name" on a pseudo-header such as :authority.
+    expect(() => new Headers(call.options.headers)).not.toThrow();
+  });
+
+  test('leaves fetch credentials and referrer alone when the request had none', () => {
+    const code = np.generateFetch({ method: 'GET', url: 'https://example.com/', requestHeaders: [{ name: ':path', value: '/' }] });
+    let options = null;
+    new Function('fetch', code)((_url, value) => {
+      options = value;
+    });
+    expect(options).toEqual({ method: 'GET' });
+  });
+
+  test('copies an HTTP/2 request as PowerShell with the parameters Invoke-WebRequest expects', () => {
+    const powershell = np.generatePowerShell(makeHttp2Row());
+
+    expect(powershell).toBe(
+      "Invoke-WebRequest -UseBasicParsing -Uri 'https://example.com/api/items' -Method 'POST'" +
+        " -UserAgent 'Mozilla/5.0 Test'" +
+        " -Headers @{ 'accept' = 'application/json'; 'cookie' = 'sid=1';" +
+        " 'origin' = 'https://example.com'; 'referer' = 'https://example.com/list';" +
+        " 'sec-fetch-mode' = 'cors'; 'x-empty' = '' }" +
+        " -ContentType 'application/json'" +
+        " -Body '{\"a\":\"b\"}'",
+    );
+  });
+
+  test('sends a non-ASCII PowerShell body as UTF-8 bytes', () => {
+    const row = { method: 'POST', url: 'https://example.com/', requestPostData: { text: '{"name":"ネットワーク"}' } };
+    expect(np.generatePowerShell(row)).toContain(
+      "-Body ([System.Text.Encoding]::UTF8.GetBytes('{\"name\":\"ネットワーク\"}'))",
+    );
+    const ascii = { method: 'POST', url: 'https://example.com/', requestPostData: { text: 'a=1\nb=2' } };
+    expect(np.generatePowerShell(ascii)).toContain("-Body 'a=1\nb=2'");
   });
 
   test('blocks full clipboard builders until explicit per-action confirmation', () => {
