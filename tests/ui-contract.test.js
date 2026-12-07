@@ -651,6 +651,19 @@ describe('guided sample capture static contracts', () => {
     );
   });
 
+  test('opens the stacked details at 45/55 and restores a dragged stacked share', () => {
+    const narrowStart = css.indexOf('@media (max-width:800px)');
+    const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
+    expect(narrow).toContain('.tableWrap{flex:1 1 45%;min-height:120px}');
+    expect(narrow).toContain('.details{flex:1 1 55%;min-width:0;min-height:160px;');
+    expect(js).toContain("const STACKED_SPLIT_KEY = 'networkPlus.stackedSplit.v1';");
+    expect(js).toContain('else saveStackedSplitPref(split.primaryPercent);');
+    expect(js).toContain('if (isNarrow) restoreStackedSplit();\n        else restoreDetailsWidth();');
+    expect(js).toContain(
+      'if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) restoreDetailsWidth();\n    else restoreStackedSplit();',
+    );
+  });
+
   test('skips empty grid controls and restores them for filtered, sample, and live rows', () => {
     const syncBlock = js.slice(
       js.indexOf('function syncGridControlTabStops'),

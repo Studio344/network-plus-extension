@@ -9151,6 +9151,116 @@ browserTest(
 );
 
 browserTest(
+  'the stacked layout opens the details at 45 percent and remembers a dragged split',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 554,
+      height: 543,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const KEY = 'networkPlus.stackedSplit.v1';
+    const resize = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    // A fresh panel document with 30 live rows and the third one selected.
+    const openWithSelection = async () => {
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (let id = 1; id <= 30; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/split/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+        if (!(await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 30, 5000))) {
+          throw new Error('rows did not arrive');
+        }
+        document.getElementById('tableWrap').scrollTop = 0;
+        document.querySelector('#tbody tr[data-row-id="3"]').click();
+      })()`, true);
+      await settleLayout(cdp);
+    };
+    const reload = async () => {
+      await evaluate(cdp, 'window.__beforeReload = true');
+      await cdp.send('Page.reload', {});
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        try {
+          if (await evaluate(cdp, "!window.__beforeReload && typeof window.__networkPlusLiveListener === 'function'")) break;
+        } catch (error) {
+          if (!error.message.includes('Execution context was destroyed')) throw error;
+        }
+        await delay(50);
+      }
+      await openWithSelection();
+    };
+    const MEASURE = `(() => {
+      const height = (id) => document.getElementById(id).getBoundingClientRect().height;
+      const list = height('tableWrap');
+      const details = height('details');
+      return {
+        share: Math.round((list / (list + height('resizer') + details)) * 100),
+        list: Math.round(list),
+        details: Math.round(details),
+        ariaValueNow: Number(document.getElementById('resizer').getAttribute('aria-valuenow')),
+        stored: localStorage.getItem(${JSON.stringify(KEY)}),
+        storedWidth: localStorage.getItem('networkPlus.detailsWidth.v1'),
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await openWithSelection();
+      const first = await evaluate(cdp, MEASURE);
+      // Three steps down with the keyboard give the list 30 px more, and that share is stored.
+      await evaluate(cdp, `document.getElementById('resizer').focus()`);
+      for (let step = 0; step < 3; step += 1) await pressKey(cdp, 'ArrowDown', 'ArrowDown', 40);
+      await settleLayout(cdp);
+      const keyed = await evaluate(cdp, MEASURE);
+      // The next panel document restores it.
+      await reload();
+      const reopened = await evaluate(cdp, MEASURE);
+      // Side by side the width preference is untouched; stacked again, the share returns.
+      await resize(1069, 543);
+      const wide = await evaluate(cdp, MEASURE);
+      await resize(554, 543);
+      const narrowAgain = await evaluate(cdp, MEASURE);
+      // A stored share the panel cannot fit still leaves the details their 160 px.
+      await evaluate(cdp, `localStorage.setItem(${JSON.stringify(KEY)}, '95')`);
+      await reload();
+      const tooTall = await evaluate(cdp, MEASURE);
+      // Anything unreadable falls back to the default.
+      await evaluate(cdp, `localStorage.setItem(${JSON.stringify(KEY)}, 'tall')`);
+      await reload();
+      const unreadable = await evaluate(cdp, MEASURE);
+
+      expect(first).toMatchObject({ stored: null, storedWidth: null });
+      expect(Math.abs(first.share - 45)).toBeLessThanOrEqual(1);
+      expect(Math.abs(first.ariaValueNow - 45)).toBeLessThanOrEqual(1);
+      expect(keyed.list).toBe(first.list + 30);
+      expect(keyed.stored).toBe(String(keyed.ariaValueNow));
+      expect(keyed.storedWidth).toBe(null);
+      expect(Math.abs(reopened.share - keyed.ariaValueNow)).toBeLessThanOrEqual(1);
+      expect(Math.abs(reopened.list - keyed.list)).toBeLessThanOrEqual(2);
+      expect(wide).toMatchObject({ stored: keyed.stored, storedWidth: null });
+      expect(Math.abs(narrowAgain.list - keyed.list)).toBeLessThanOrEqual(2);
+      expect(tooTall.details).toBeGreaterThanOrEqual(160);
+      expect(tooTall.list).toBeGreaterThanOrEqual(120);
+      expect(Math.abs(unreadable.share - 45)).toBeLessThanOrEqual(1);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
   async () => {
     const page = await launchPanelPage({
