@@ -8391,6 +8391,335 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+// The request search narrows the list to a request; inside it, every
+// occurrence is painted with the CSS Custom Highlight API (no <mark>, so the
+// panes' text nodes stay whole), the tabs that hold one carry a dot, and the
+// details header steps through them in tab order, switching tabs and
+// scrolling each one into view.
+browserTest(
+  'request search keywords are highlighted across the detail panes and stepped through in tab order',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const errors = [];
+    cdp.onEvent('Runtime.exceptionThrown', ({ exceptionDetails }) => {
+      errors.push(exceptionDetails.exception?.description || exceptionDetails.text);
+    });
+    const read = () => evaluate(cdp, `(() => {
+      const current = CSS.highlights.get('np-keyword-current');
+      const range = current ? [...current][0] : null;
+      let visible = null;
+      if (range) {
+        const rect = range.getBoundingClientRect();
+        const scroller = range.startContainer.parentElement.closest('.tab-content-area');
+        const box = scroller.getBoundingClientRect();
+        visible = rect.height > 0 && rect.top >= box.top && rect.bottom <= box.bottom;
+      }
+      return {
+        painted: [...CSS.highlights.keys()].filter((name) => name.startsWith('np-keyword-'))
+          .map((name) => [name, CSS.highlights.get(name).size]).sort(),
+        tabs: [...document.querySelectorAll('#details .tab-btn[data-search-hits]')]
+          .map((button) => [button.id, button.dataset.searchHits, button.getAttribute('aria-description')]),
+        navHidden: document.querySelector('#detailsSearchNav').hidden,
+        count: document.querySelector('#detailsSearchCount').textContent,
+        announced: document.querySelector('#detailsSearchStatus').textContent,
+        stepDisabled: document.querySelector('#detailsSearchNext').disabled,
+        marks: document.querySelectorAll('#details .tab-pane mark').length,
+        selected: [...document.querySelectorAll('#details .tab-btn[data-tab][aria-selected="true"]')].map((button) => button.id),
+        current: range && {
+          text: range.toString(),
+          pane: range.startContainer.parentElement.closest('.tab-pane').id,
+          clamped: !!range.startContainer.parentElement.closest('.val--clamped'),
+          visible,
+        },
+      };
+    })()`);
+    const search = (query) => evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+      const input = document.querySelector('.search-keyword-input');
+      input.value = ${JSON.stringify(query)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor(() => false, 400);
+      return true;
+    })()`, true);
+    const step = (direction, times = 1) => evaluate(cdp, `(() => {
+      for (let index = 0; index < ${times}; index++) document.querySelector('#detailsSearch${direction}').click();
+      return true;
+    })()`);
+    const selectRow = (index) => evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+      document.querySelectorAll('#tbody tr[data-row-id]')[${index}].click();
+      await waitFor(() => false, 100);
+      return true;
+    })()`, true);
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const responseBody = JSON.stringify({
+        filler: Array.from({ length: 120 }, (_, index) => 'line ' + index),
+        deep: { session: { token: 'abc-session-token' } },
+      }, null, 2);
+      const plainBody = 'token '.repeat(1600);
+      await evaluate(cdp, `(() => {
+        window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 25,
+          request: {
+            method: 'POST', url: 'https://api.example.test/v1/login?token_hint=1',
+            headers: [
+              { name: 'X-Auth-Token', value: 'secret' },
+              { name: 'Content-Type', value: 'application/json' },
+              // Past KV_CLAMP_CHARS: four lines show, the match is below them.
+              { name: 'X-Trace', value: 'x'.repeat(600) + '-token' },
+            ],
+            postData: { mimeType: 'application/json', text: '{"username":"ada","remember_token":true}' },
+          },
+          response: { status: 200, headers: [{ name: 'Content-Type', value: 'application/json' }],
+            content: { size: ${responseBody.length}, mimeType: 'application/json' } },
+          getContent(callback) { callback(${JSON.stringify(responseBody)}, ''); },
+        });
+        window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 25,
+          request: { method: 'GET', url: 'https://api.example.test/v1/many', headers: [] },
+          response: { status: 200, headers: [{ name: 'Content-Type', value: 'text/plain' }],
+            content: { size: ${plainBody.length}, mimeType: 'text/plain' } },
+          getContent(callback) { callback(${JSON.stringify(plainBody)}, ''); },
+        });
+        document.querySelector('#searchToggleBtn').click();
+        return true;
+      })()`);
+      await search('token');
+      await selectRow(0);
+      await settleLayout(cdp);
+      const initial = await read();
+      expect(initial).toMatchObject({
+        navHidden: false,
+        count: '13 matches',
+        announced: '',
+        stepDisabled: false,
+        marks: 0,
+        current: null,
+        painted: [['np-keyword-0', 13]],
+      });
+      expect(initial.tabs).toEqual([
+        ['req-tab-headers', '3', '3 search matches in this tab'],
+        ['req-tab-body', '1', '1 search match in this tab'],
+        ['req-tab-query', '1', '1 search match in this tab'],
+        ['req-tab-raw', '4', '4 search matches in this tab'],
+        ['res-tab-body', '2', '2 search matches in this tab'],
+        ['res-tab-raw', '2', '2 search matches in this tab'],
+      ]);
+
+      // Headers first, then the next tab with a match: the tab is opened by
+      // the step and the match is the current one, scrolled into its pane.
+      await step('Next');
+      expect(await read()).toMatchObject({
+        count: '1 / 13',
+        announced: '1 / 13',
+        current: { text: 'token', pane: 'req-headers', visible: true },
+        painted: [['np-keyword-0', 13], ['np-keyword-current', 1]],
+      });
+      // The X-Trace match sits past the value's four-line clamp; the step
+      // unclamps that value and nothing else.
+      await step('Next', 2);
+      expect(await read()).toMatchObject({
+        count: '3 / 13',
+        current: { text: 'token', pane: 'req-headers', clamped: false, visible: true },
+      });
+      await step('Next');
+      expect(await read()).toMatchObject({
+        count: '4 / 13',
+        selected: ['req-tab-body', 'res-tab-headers'],
+        current: { text: 'token', pane: 'req-body', visible: true },
+      });
+      // The response body's match sits past 120 lines of filler.
+      await step('Next', 6);
+      expect(await read()).toMatchObject({
+        count: '10 / 13',
+        selected: ['req-tab-raw', 'res-tab-body'],
+        current: { text: 'token', pane: 'res-body', visible: true },
+      });
+      await step('Next', 3);
+      expect((await read()).count).toBe('13 / 13');
+      await step('Next');
+      expect(await read()).toMatchObject({ count: '1 / 13', current: { pane: 'req-headers' } });
+      await step('Prev');
+      expect(await read()).toMatchObject({ count: '13 / 13', current: { pane: 'res-raw', visible: true } });
+
+      // The Body/Raw pane search splits text nodes with its <mark>s; the
+      // keyword ranges follow the re-rendered text, and the current match
+      // stays the same occurrence.
+      const paneSearch = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const input = document.querySelector('#res-raw .pane-search-input');
+        input.value = 'session';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await waitFor(() => document.querySelectorAll('#res-raw mark.pane-search-hit').length > 0, 600);
+        // Live ranges into split nodes shrink or shift until the next frame's
+        // pass replaces them.
+        await waitFor(() => [...CSS.highlights.get('np-keyword-0')]
+          .every((range) => range.startContainer.isConnected && range.toString().toLowerCase() === 'token'), 600);
+        const ranges = [...CSS.highlights.get('np-keyword-0')];
+        const current = [...CSS.highlights.get('np-keyword-current')][0];
+        return {
+          marks: document.querySelectorAll('#res-raw mark.pane-search-hit').length,
+          texts: [...new Set(ranges.map((range) => range.toString().toLowerCase()))],
+          connected: ranges.every((range) => range.startContainer.isConnected),
+          size: ranges.length,
+          count: document.querySelector('#detailsSearchCount').textContent,
+          // "abc-session-token": the pane search's mark now sits right in
+          // front of the current match's text node.
+          current: [current.startContainer.previousSibling?.textContent, current.toString()],
+        };
+      })()`, true);
+      expect(paneSearch).toEqual({
+        marks: 2, texts: ['token'], connected: true, size: 13, count: '13 / 13', current: ['session', 'token'],
+      });
+
+      // Match case drops the two "Token" spellings of X-Auth-Token.
+      await evaluate(cdp, "document.querySelector('#searchOptCaseBtn').click()");
+      await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE} await waitFor(() => false, 400); return true; })()`, true);
+      expect(await read()).toMatchObject({ count: '11 matches', current: null });
+      await evaluate(cdp, "document.querySelector('#searchOptCaseBtn').click()");
+      await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE} await waitFor(() => false, 400); return true; })()`, true);
+
+      // Another request starts from its own count. A pane past the hit cap
+      // says so instead of passing the cap off as the whole count.
+      await selectRow(1);
+      const many = await read();
+      expect(many).toMatchObject({ navHidden: false, current: null });
+      expect(many.count).toMatch(/^[\d,]+\+ matches$/);
+      expect(many.tabs).toContainEqual(['res-tab-raw', '1500', '1,500+ search matches in this tab']);
+      await selectRow(0);
+      expect(await read()).toMatchObject({ count: '13 matches', current: null });
+
+      // A keyword with no match leaves no dots, no ranges and no header control.
+      await search('nothing-matches-this');
+      expect(await read()).toMatchObject({ navHidden: true, tabs: [], painted: [] });
+      await search('example');
+      expect(await read()).toMatchObject({ navHidden: false, count: '1 match', tabs: [['req-tab-headers', '1', '1 search match in this tab']] });
+      await search('');
+      expect(await read()).toMatchObject({ navHidden: true, tabs: [], painted: [] });
+
+      // The comparison covers the panes, so their highlights go with it.
+      await search('token');
+      expect((await read()).painted).toEqual([['np-keyword-0', 13]]);
+      const compared = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        // A click can repaint the rows, so each gesture looks its row up again.
+        const row = (index) => document.querySelectorAll('#tbody tr[data-row-id]')[index];
+        row(0).click();
+        for (const index of [0, 1]) row(index).dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        row(0).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 100 }));
+        const compare = [...document.querySelectorAll('.context-menu-item')]
+          .find((item) => item.textContent === 'Compare 2 selected requests');
+        if (!compare) return [...document.querySelectorAll('.context-menu-item')].map((item) => item.textContent);
+        compare.click();
+        return waitFor(() => !document.querySelector('#comparePanel').hidden, 1000);
+      })()`, true);
+      expect(compared).toBe(true);
+      expect(await read()).toMatchObject({ navHidden: true, tabs: [], painted: [] });
+      await evaluate(cdp, "document.querySelector('.compare-close-btn').click()");
+      await selectRow(0);
+      expect(await read()).toMatchObject({ navHidden: false, count: '13 matches' });
+
+      // Closing the details drops the highlights with it.
+      await evaluate(cdp, "document.querySelector('#detailsCloseBtn').click()");
+      expect(await read()).toMatchObject({ navHidden: true, tabs: [], painted: [] });
+      expect(errors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+// The message search keeps the messages that match; the match itself is
+// painted in each preview and, once a step opens the message, in its payload.
+browserTest(
+  'WebSocket message search highlights the matched text and steps into the opened payload',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');" + `
+        window.__harEntries = [];
+        chrome.devtools.network.getHAR = (callback) => callback({ entries: window.__harEntries });
+        window.__wsNavigated = [];
+        chrome.devtools.network.onNavigated = { addListener: (listener) => window.__wsNavigated.push(listener) };
+        chrome.devtools.inspectedWindow = { eval(_expression, callback) { callback('[]'); } };
+      `,
+    });
+    const { cdp } = page;
+    const read = () => evaluate(cdp, `(() => {
+      const all = CSS.highlights.get('np-ws-search');
+      const current = CSS.highlights.get('np-ws-search-current');
+      const range = current ? [...current][0] : null;
+      return {
+        texts: all ? [...all].map((hit) => hit.toString()) : [],
+        current: range && {
+          text: range.toString(),
+          inPayload: !!range.startContainer.parentElement.closest('.ws-message-payload'),
+          open: range.startContainer.parentElement.closest('details').open,
+        },
+      };
+    })()`);
+    try {
+      const opened = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const capture = document.querySelector('#wsCaptureBtn');
+        if (!await waitFor(() => capture.getAttribute('aria-pressed') === 'true', 2000)) return 'capture off';
+        const start = Date.now();
+        await waitFor(() => Date.now() > start + 5, 100);
+        window.__wsNavigated.forEach((listener) => listener('https://example.test'));
+        const stamp = Date.now() + 5;
+        const frame = (type, data) => ({ type, opcode: 1, time: stamp / 1000, data });
+        window.__harEntries = [{
+          startedDateTime: new Date(stamp).toISOString(), time: 0,
+          request: { method: 'GET', url: 'wss://example.test/messages',
+            headers: [{ name: 'Sec-WebSocket-Key', value: 'A'.repeat(22) + '==' }] },
+          response: { status: 101, headers: [], content: {} },
+          _webSocketMessages: [
+            frame('send', 'hello Needle world'),
+            frame('receive', 'nothing to see'),
+            frame('receive', JSON.stringify({ id: 1, payload: { label: 'needle in json' } })),
+          ],
+        }];
+        const rows = () => document.querySelectorAll('#tbody tr[data-row-id]');
+        if (!await waitFor(() => rows().length === 1, 3000)) return 'no row';
+        rows()[0].click();
+        if (!await waitFor(() => document.querySelectorAll('.ws-message-list .ws-message').length === 3, 3000)) return 'no messages';
+        document.querySelector('#ws-message-search-toggle').click();
+        const input = document.querySelector('#ws-message-query');
+        input.value = 'needle';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await waitFor(() => document.querySelectorAll('.ws-message-list .ws-message:not([hidden])').length === 2, 2000);
+        // Hits are painted on the next frame after the list renders.
+        if (!await waitFor(() => CSS.highlights.get('np-ws-search')?.size === 2, 1000)) return 'not painted';
+        return 'ok';
+      })()`, true);
+      expect(opened).toBe('ok');
+      expect(await read()).toEqual({ texts: ['Needle', 'needle'], current: null });
+
+      await evaluate(cdp, "document.querySelector('#ws-message-next').click()");
+      await delay(200);
+      expect(await read()).toEqual({
+        texts: ['Needle', 'Needle', 'needle'],
+        current: { text: 'Needle', inPayload: true, open: true },
+      });
+      await evaluate(cdp, "document.querySelector('#ws-message-next').click()");
+      await delay(200);
+      expect((await read()).current).toEqual({ text: 'needle', inPayload: true, open: true });
+
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#ws-message-query');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await delay(200);
+      expect(await read()).toEqual({ texts: [], current: null });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
 browserTest(
   'a same-document URL change keeps open WebSocket and SSE rows, and a new document still ends them',
   async () => {

@@ -3669,8 +3669,12 @@ describe('detail pane search contracts', () => {
       "    '.json-tree-str:not(.json-tree-str--expanded), .val-text.val--clamped';",
     );
     expect(js).toContain('    if (longString) setJsonTreeStringExpanded(longString, true);');
-    expect(js).toContain("    const clamped = mark.parentElement ? mark.parentElement.closest('.val--clamped') : null;");
-    expect(js).not.toContain("mark.parentElement.closest('.url-breakdown-address')");
+    expect(js).toContain('    unfoldPaneSearchTarget(mark.parentElement, pane);');
+    expect(js).toContain("    const clamped = element.closest('.val--clamped');");
+    // Lifting the Headers address clip belongs to the request-search step in
+    // the details, not to the Body/Raw pane search's shared unfold.
+    const unfold = js.slice(js.indexOf('  function unfoldPaneSearchTarget('), js.indexOf('  function expandPaneTruncations('));
+    expect(unfold).not.toContain('url-breakdown-address');
   });
 
   test('renders hits through safe DOM APIs with theme-token styling', () => {

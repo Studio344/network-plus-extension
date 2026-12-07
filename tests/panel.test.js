@@ -8211,6 +8211,74 @@ describe('getWrappedMatchIndex', () => {
   });
 });
 
+describe('planDetailsKeywordSearch', () => {
+  test('keeps only keywords that can highlight, with their colours', () => {
+    const plan = np.planDetailsKeywordSearch(
+      [
+        { query: 'token', colorIdx: 0 },
+        { query: '   ', colorIdx: 1 },
+        { query: 'Bearer', colorIdx: 2 },
+      ],
+      { caseSensitive: true },
+    );
+    expect(plan.keywords).toEqual([
+      { query: 'token', colorIdx: 0 },
+      { query: 'Bearer', colorIdx: 2 },
+    ]);
+    expect(plan.options).toEqual({ caseSensitive: true, regex: false, wholeWord: false });
+  });
+
+  test('returns null when nothing would highlight', () => {
+    expect(np.planDetailsKeywordSearch([], {})).toBeNull();
+    expect(np.planDetailsKeywordSearch(null, {})).toBeNull();
+    expect(np.planDetailsKeywordSearch([{ query: '  ', colorIdx: 0 }], {})).toBeNull();
+    // An invalid pattern is not applicable in regex mode, as in the request list.
+    expect(np.planDetailsKeywordSearch([{ query: '(', colorIdx: 0 }], { regex: true })).toBeNull();
+    expect(np.planDetailsKeywordSearch([{ query: '(', colorIdx: 0 }], {})).not.toBeNull();
+  });
+
+  test('changes its key exactly when a keyword, colour or option changes', () => {
+    const keywords = [{ query: 'id', colorIdx: 0, extra: 'ignored' }];
+    const base = np.planDetailsKeywordSearch(keywords, {}).key;
+    expect(np.planDetailsKeywordSearch([{ query: 'id', colorIdx: 0 }], { caseSensitive: false }).key).toBe(base);
+    expect(np.planDetailsKeywordSearch([{ query: 'ID', colorIdx: 0 }], {}).key).not.toBe(base);
+    expect(np.planDetailsKeywordSearch([{ query: 'id', colorIdx: 1 }], {}).key).not.toBe(base);
+    expect(np.planDetailsKeywordSearch(keywords, { wholeWord: true }).key).not.toBe(base);
+  });
+});
+
+describe('planDetailsKeywordStep', () => {
+  test('starts at the first or last match across panes', () => {
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], null, 'next')).toEqual({ pane: 1, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], null, 'prev')).toEqual({ pane: 3, hit: 0 });
+  });
+
+  test('steps across panes in tab order, passing empty panes', () => {
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 1, hit: 0 }, 'next')).toEqual({ pane: 1, hit: 1 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 1, hit: 1 }, 'next')).toEqual({ pane: 3, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 3, hit: 0 }, 'prev')).toEqual({ pane: 1, hit: 1 });
+  });
+
+  test('wraps at both ends', () => {
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 3, hit: 0 }, 'next')).toEqual({ pane: 1, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 1, hit: 0 }, 'prev')).toEqual({ pane: 3, hit: 0 });
+  });
+
+  test('treats a stale current match as no current match', () => {
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 2, hit: 0 }, 'next')).toEqual({ pane: 1, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 1, hit: 5 }, 'prev')).toEqual({ pane: 3, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2], { pane: 9, hit: 0 }, 'next')).toEqual({ pane: 1, hit: 0 });
+  });
+
+  test('returns null without matches or with an unknown direction', () => {
+    expect(np.planDetailsKeywordStep([0, 0, 0], null, 'next')).toBeNull();
+    expect(np.planDetailsKeywordStep([], null, 'prev')).toBeNull();
+    expect(np.planDetailsKeywordStep(null, null, 'next')).toBeNull();
+    expect(np.planDetailsKeywordStep([1], null, 'sideways')).toBeNull();
+    expect(np.planDetailsKeywordStep([-1, 1.5, 2], null, 'next')).toEqual({ pane: 2, hit: 0 });
+  });
+});
+
 describe('SAZ body charset decoding', () => {
   const buildMessageBytes = (headerText, bodyBytes) =>
     new Uint8Array([...Buffer.from(headerText, 'latin1'), ...bodyBytes]);

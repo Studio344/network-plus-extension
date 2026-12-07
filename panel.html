@@ -158,6 +158,12 @@
     <aside class="details" id="details" aria-label="Request details">
       <div class="details-header">
         <div id="detailsTitle"><span class="details-title-text">Select a request...</span></div>
+        <div id="detailsSearchNav" class="details-search-nav" role="group" aria-label="Search matches in this request" data-i18n-aria-label="detailsSearchNavLabel" hidden>
+          <span id="detailsSearchCount" class="details-search-count"></span>
+          <span id="detailsSearchStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
+          <button id="detailsSearchPrev" class="details-close-btn details-search-step" type="button" title="Previous search match in this request" data-i18n-title="detailsSearchPrev" aria-label="Previous search match in this request" data-i18n-aria-label="detailsSearchPrev">&#8593;</button>
+          <button id="detailsSearchNext" class="details-close-btn details-search-step" type="button" title="Next search match in this request" data-i18n-title="detailsSearchNext" aria-label="Next search match in this request" data-i18n-aria-label="detailsSearchNext">&#8595;</button>
+        </div>
         <button id="detailsCopyUrlBtn" class="details-close-btn details-copy-url-btn" type="button" title="Copy sanitized URL" data-i18n-title="titleDetailsCopyUrl" aria-label="Copy sanitized URL" data-i18n-aria-label="titleDetailsCopyUrl" hidden>⧉</button>
         <button id="detailsCloseBtn" class="details-close-btn" type="button" title="Close request details" data-i18n-title="titleDetailsClose" aria-label="Close request details" data-i18n-aria-label="titleDetailsClose">✕</button>
       </div>

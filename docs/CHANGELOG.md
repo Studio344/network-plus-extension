@@ -20,6 +20,8 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🔧 **Stacked list height** — With DevTools docked on the right, let the request list take the whole height until a request is selected, then open the details below it.
 - 🔧 **Stacked split** — Open the details at 55% of a stacked panel and keep a height dragged with the divider for next time.
 - 🔧 **Narrow toolbar** — In a narrow, tall panel such as DevTools docked on the right, wrap the toolbar so every button is visible without scrolling.
+- ✨ **Search inside the details** — Highlight request search keywords in every detail tab, mark the tabs that contain them, and step through matches from the header.
+- ✨ **WebSocket message matches** — Highlight the searched text in message previews and payloads, and jump to it when stepping between messages.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.
