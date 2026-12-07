@@ -9065,14 +9065,46 @@ browserTest(
       await evaluate(cdp, `document.getElementById('detailsCloseBtn').focus()`);
       await emit(61, 101);
       await waitForRows('(ids) => ids.length === 100 && !ids.includes(1)', 'row 1 evicted');
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.activeElement && document.activeElement !== document.body &&
+          !document.getElementById('details').contains(document.activeElement), 2000);
+      })()`, true);
       await settleLayout(cdp);
-      await delay(50);
       const evicted = await evaluate(cdp, MEASURE);
       // A window resize while nothing is selected keeps the split for the next selection.
       await resize(554, 500);
       await resize(554, 543);
+      await evaluate(cdp, `document.querySelector('#tbody tr[data-row-id="50"]').scrollIntoView({ block: 'center' })`);
+      await settleLayout(cdp);
       await clickRow(50);
       const reopened = await evaluate(cdp, MEASURE);
+      // Closing a comparison empties the pane but keeps the selection; a later
+      // repaint (here a language change) leaves the hidden pane closed.
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (const id of [50, 51]) {
+          document.querySelector('#tbody tr[data-row-id="' + id + '"]')
+            .dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        }
+        document.getElementById('analysisCompareBtn').click();
+        if (!(await waitFor(() => document.activeElement?.classList.contains('compare-close-btn'), 2000))) {
+          throw new Error('The comparison did not open.');
+        }
+      })()`, true);
+      await settleLayout(cdp);
+      const comparing = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        document.querySelector('.compare-close-btn')
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const select = document.getElementById('langSelect');
+        select.value = 'ja';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        select.value = 'en';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+      const afterComparison = await evaluate(cdp, MEASURE);
       // Clear ends the selection; focus stays on Clear. Side by side, the pane
       // stays open with its guidance when nothing is selected.
       await evaluate(cdp, `document.getElementById('clearBtn').click()`);
@@ -9092,6 +9124,8 @@ browserTest(
       expect(evicted).toMatchObject({ details: false, resizer: false, selected: null, focus: 'row' });
       expect(evicted.listShare).toBe(100);
       expect(reopened).toMatchObject({ details: true, resizer: true, selected: '50', selectedInView: true, basis: resized.basis });
+      expect(comparing).toMatchObject({ details: true, resizer: true });
+      expect(afterComparison).toMatchObject({ details: false, resizer: false });
       expect(cleared).toMatchObject({ details: false, resizer: false, selected: null, focus: 'clearBtn' });
       expect(wide).toMatchObject({ details: true, resizer: true, guidance: true, selected: null });
     } finally {

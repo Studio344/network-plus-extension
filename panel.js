@@ -10539,7 +10539,7 @@ const _NetworkPlus = (function () {
       renderComparisonPanel(state.comparedRows[0], state.comparedRows[1]);
       return;
     }
-    if (!state.selectedRow) return;
+    if (!state.selectedRow || !detailsPaneShowsSelectedRow()) return;
     renderRowDetails(state.selectedRow);
   }
 
@@ -19204,6 +19204,8 @@ const _NetworkPlus = (function () {
     // An eviction that empties the pane is still removing its rows from the
     // grid here, so the focus target is picked once the grid has re-rendered.
     setTimeout(() => {
+      // A selection in the same task reopened the pane, or the panel widened.
+      if (!content.classList.contains('inspector-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
       const active = document.activeElement;
       if (active && active !== document.body && !details.contains(active)) return;
       const tbody = $('#tbody');
@@ -19214,6 +19216,17 @@ const _NetworkPlus = (function () {
       if (focusTarget) focusTarget.focus({ preventScroll: true });
       if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
     }, 0);
+  }
+
+  // Whether the pane is open on the selected request: not closed with ✕ and
+  // not in its empty state. Closing a comparison empties the pane but keeps
+  // the selection, so a late repaint (a finished body, a stream frame, a
+  // language change) must not bring that request back on its own, nor, in
+  // the stacked layout, open the hidden pane over the list.
+  function detailsPaneShowsSelectedRow() {
+    const details = $('#details');
+    const content = $('#content');
+    return !!details && !details.hidden && !(content && content.classList.contains('inspector-empty'));
   }
 
   // Before any selection the pane shows one line of guidance instead of two
@@ -21573,7 +21586,7 @@ const _NetworkPlus = (function () {
 
   function refreshSelectedStreamDetails() {
     const row = state.selectedRow;
-    if (!row || state.comparedRows || $('#details').hidden ||
+    if (!row || state.comparedRows || !detailsPaneShowsSelectedRow() ||
         (!isLiveStreamRow(row) && row._mirrorStreamRevision == null)) return;
     const focused = document.activeElement;
     if (focused?.closest('#details .pane-search-bar')) {
@@ -25593,7 +25606,7 @@ const _NetworkPlus = (function () {
             const restoreFocus = comparison.contains(document.activeElement);
             renderComparisonPanel(...state.comparedRows);
             if (restoreFocus) comparison.querySelector('.compare-close-btn')?.focus({ preventScroll: true });
-          } else if (changed.has(state.selectedRow) && !state.comparedRows && !$('#details').hidden) {
+          } else if (changed.has(state.selectedRow) && !state.comparedRows && detailsPaneShowsSelectedRow()) {
             renderRowDetails(state.selectedRow);
           }
         });
@@ -26145,7 +26158,7 @@ const _NetworkPlus = (function () {
           const restoreFocus = comparison.contains(document.activeElement);
           renderComparisonPanel(...state.comparedRows);
           if (restoreFocus) comparison.querySelector('.compare-close-btn')?.focus({ preventScroll: true });
-        } else if (changed.has(state.selectedRow) && !state.comparedRows && !$('#details').hidden) {
+        } else if (changed.has(state.selectedRow) && !state.comparedRows && detailsPaneShowsSelectedRow()) {
           if (state.selectedRow._mirrorStreamRevision != null) refreshSelectedStreamDetails();
           else renderRowDetails(state.selectedRow);
         }

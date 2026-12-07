@@ -632,6 +632,13 @@ describe('guided sample capture static contracts', () => {
     );
     expect(comparisonBlock).toContain('setStackedDetailsEmpty(false);\n    showDetailsPanel();');
     expect(js).toContain('if (details.hidden || !details.getClientRects().length) return;');
+    // The deferred focus move rechecks, and passive repaints leave an empty pane empty.
+    expect(emptyBlock).toContain(
+      "if (!content.classList.contains('inspector-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;",
+    );
+    // The definition and the four repaint guards (language, stream, finished body, mirror).
+    expect(js.split('detailsPaneShowsSelectedRow()').length - 1).toBe(5);
+    expect(js).toContain('if (!state.selectedRow || !detailsPaneShowsSelectedRow()) return;');
 
     const narrowStart = css.indexOf('@media (max-width:800px)');
     const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
