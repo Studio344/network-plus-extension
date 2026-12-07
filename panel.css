@@ -1524,6 +1524,9 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
   .topbar .separator{margin-inline:2px}
   .topbar .search-count:empty{display:none}
   .topbar #filterBtn,.topbar #webSocketOnlyBtn{flex:none;padding-inline:8px}
+  /* Docked on the right the panel has height to spare: the toolbar wraps onto more rows so every action stays in view, both groups flowing as one row of controls. Wider, it keeps one row and scrolls sideways. */
+  .topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}
+  .topbar .left,.topbar .right{display:contents}
   /* Stacked: the details pane takes a little more than half; the request grid keeps a scrollable queue. A dragged share is restored from panel.js. */
   .content{flex-direction:column}
   .tableWrap{flex:1 1 45%;min-height:120px}
@@ -1538,7 +1541,7 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
 /* === Compact status bar === */
 @media (max-width:460px){
   .topbar{padding-inline:5px}
-  .topbar .left{gap:4px}
+  .topbar{column-gap:4px}
   .topbar .left .separator{display:none}
   .topbar button.brand,.topbar #searchToggleBtn,.topbar #filterBtn{padding-inline:5px}
   .brand-support-mark{width:23px}

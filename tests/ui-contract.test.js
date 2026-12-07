@@ -534,6 +534,18 @@ describe('accessible workbench static contracts', () => {
     expect(js).toContain("isNarrow ? 'horizontal' : 'vertical'");
   });
 
+  test('wraps the toolbar at 800px so every action stays in view', () => {
+    const narrowStart = css.indexOf('@media (max-width:800px)');
+    const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:460px)', narrowStart));
+    expect(narrow).toContain('.topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}');
+    expect(narrow).toContain('.topbar .left,.topbar .right{display:contents}');
+    // Wider, the toolbar keeps one row and scrolls sideways.
+    expect(css).toMatch(/\n\.topbar\{[^}]*overflow-x:auto/);
+    expect(css.slice(0, narrowStart)).not.toMatch(/\.topbar\{[^}]*flex-wrap:wrap/);
+    const small = css.slice(css.indexOf('@media (max-width:460px)'));
+    expect(small).toContain('.topbar{column-gap:4px}');
+  });
+
   test('provides polite atomic status regions without exposing the visual count twice', () => {
     expect(html).toMatch(/<header class="topbar" aria-label="Network controls">/);
     expect(html).not.toMatch(/<header[^>]*role="toolbar"/);

@@ -16,8 +16,8 @@ const BROWSER_REQUIRED_IN_CI_MESSAGE =
   'Real-browser regression tests require an executable Chrome or Edge in CI. ' +
   'Set EDGE_BIN or CHROME_BIN to an executable browser path.';
 const TRANSIENT_PROFILE_CLEANUP_ERRORS = new Set(['ENOTEMPTY', 'EBUSY']);
-const TOOLBAR_VIEWPORT_WIDTHS = [375, 500, 800, 1254, 1255, 1280, 1500];
-const TOOLBAR_FOCUS_VIEWPORT_WIDTHS = [375, 500, 800, 1280];
+const TOOLBAR_VIEWPORT_WIDTHS = [375, 500, 800, 801, 1254, 1255, 1280, 1500];
+const TOOLBAR_FOCUS_VIEWPORT_WIDTHS = [375, 500, 800, 801, 1280];
 const GRID_FOCUS_VIEWPORT_WIDTHS = [300, 375, 500, 800, 1280];
 const STATUS_WORKSPACE_VIEWPORT_WIDTHS = [320, 375, 414, 768, 1280];
 const SEPARATOR_FOCUS_VIEWPORT_WIDTHS = [320, 375, 414, 768, 800, 801, 1280];
@@ -3965,9 +3965,22 @@ browserTest(
                   hidden: button.hidden === true,
                   disabled: button.disabled === true,
                   width: rect.width,
-                  fullyVisible: rect.left >= toolbarRect.left && rect.right <= toolbarRect.right,
+                  top: rect.top,
+                  fullyVisible:
+                    rect.left >= toolbarRect.left &&
+                    rect.right <= toolbarRect.right &&
+                    rect.top >= toolbarRect.top &&
+                    rect.bottom <= toolbarRect.bottom,
                 };
               });
+              // Rows of shown actions: a new row starts more than 12px below the last.
+              const shownTops = actions
+                .filter((action) => action.width > 0)
+                .map((action) => action.top)
+                .sort((a, b) => a - b);
+              const actionRows = shownTops.filter(
+                (top, index) => index === 0 || top - shownTops[index - 1] > 12,
+              ).length;
               const brand = document.querySelector('.brand');
               const brandStyle = getComputedStyle(brand);
               return {
@@ -3976,6 +3989,7 @@ browserTest(
                   document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
                 toolbarOverflowX: getComputedStyle(toolbar).overflowX,
+                actionRows,
                 actions,
                 brandWidth: brand.getBoundingClientRect().width,
                 brandDisplay: brandStyle.display,
@@ -4018,8 +4032,18 @@ browserTest(
         expect(popoutAction.hidden).toBe(true);
         expect(popoutAction.width).toBe(0);
       }
-      expect(viewportMeasurements.slice(0, 3).every((measurement) => measurement.toolbarOverflow > 0)).toBe(true);
       const measurementsByWidth = new Map(viewportMeasurements.map((measurement) => [measurement.width, measurement]));
+      // At 800px and below (DevTools docked on the right) the toolbar wraps
+      // onto more rows so every action is in view without sideways scrolling.
+      // Just past the breakpoint it keeps one row and scrolls sideways, which
+      // the focus and pointer checks below exercise at 801 and 1000px.
+      for (const measurement of viewportMeasurements.filter((entry) => entry.width <= 800)) {
+        expect(measurement.toolbarOverflow).toBe(0);
+        expect(measurement.actions.every((action) => action.hidden || action.fullyVisible)).toBe(true);
+        expect(measurement.actionRows).toBeGreaterThan(1);
+      }
+      expect(measurementsByWidth.get(801).toolbarOverflow).toBeGreaterThan(0);
+      expect(measurementsByWidth.get(801).actionRows).toBe(1);
       // The "for DevTools" sub-label hides only below the width where every
       // toolbar control still fits beside it (the full toolbar fits from
       // 1249px; 1254px adds margin for font-metric jitter). Wherever the
@@ -4285,8 +4309,10 @@ browserTest(
       );
       assertSynchronousToolbarFocusScroll(focusScrollTimingTrace);
 
+      // A locked toolbar scroll needs a toolbar that scrolls: 801px is the
+      // narrowest width that keeps one row.
       await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: 375,
+        width: 801,
         height: 800,
         deviceScaleFactor: 1,
         mobile: false,
@@ -4333,7 +4359,7 @@ browserTest(
           expect(traceEntry.id).toBe(expectedId);
           mutatedReverseTabTrace.push({
             ...traceEntry,
-            width: 375,
+            width: 801,
             direction: 'reverse',
           });
         }
@@ -4359,12 +4385,14 @@ browserTest(
       const pointerCases = [
         // Natural partial-visibility cases derive their viewport width from the
         // button's own measured midpoint, so brand or font metric changes can
-        // never silently push the cut line off the button.
-        { caseId: 'exportHarBtn@mid', actionId: 'exportHarBtn' },
-        { caseId: 'columnsBtn@mid', actionId: 'columnsBtn', referenceWidth: 600 },
+        // never silently push the cut line off the button. At 800px and below
+        // the toolbar wraps, so only buttons whose midpoint is past 800px can
+        // be cut by the edge.
+        { caseId: 'columnsBtn@mid', actionId: 'columnsBtn', referenceWidth: 1000 },
+        { caseId: 'settingsBtn@mid', actionId: 'settingsBtn', referenceWidth: 1000 },
         {
-          caseId: 'exportHarBtn@500-sub-4px',
-          width: 500,
+          caseId: 'exportHarBtn@1000-sub-4px',
+          width: 1000,
           actionId: 'exportHarBtn',
           forcedVisibleWidth: 2,
         },
@@ -4500,9 +4528,8 @@ browserTest(
               };
               window.__toolbarPointerProbeController.abort();
               document.querySelector('#${pointerCase.actionId}').style.transform = '';
-              if (document.querySelector('#dataSafetyDialog').open) {
-                document.querySelector('#dataSafetyDialog').close();
-              }
+              // Export opens the data-safety dialog and Settings its own dialog.
+              for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
               return measurement;
             })()`,
             true,
@@ -4515,7 +4542,7 @@ browserTest(
         ),
       ).toBe(true);
       expect(
-        pointerMeasurements.find((measurement) => measurement.caseId === 'exportHarBtn@500-sub-4px').visibleWidth,
+        pointerMeasurements.find((measurement) => measurement.caseId === 'exportHarBtn@1000-sub-4px').visibleWidth,
       ).toBe(2);
       expect(
         pointerMeasurements.map((measurement) => ({
@@ -4527,13 +4554,6 @@ browserTest(
         })),
       ).toEqual([
         {
-          caseId: 'exportHarBtn@mid',
-          actionId: 'exportHarBtn',
-          clickTargets: ['exportHarBtn'],
-          actionDeliveries: 1,
-          toolbarScrollLeft: 0,
-        },
-        {
           caseId: 'columnsBtn@mid',
           actionId: 'columnsBtn',
           clickTargets: ['columnsBtn'],
@@ -4541,7 +4561,14 @@ browserTest(
           toolbarScrollLeft: 0,
         },
         {
-          caseId: 'exportHarBtn@500-sub-4px',
+          caseId: 'settingsBtn@mid',
+          actionId: 'settingsBtn',
+          clickTargets: ['settingsBtn'],
+          actionDeliveries: 1,
+          toolbarScrollLeft: 0,
+        },
+        {
+          caseId: 'exportHarBtn@1000-sub-4px',
           actionId: 'exportHarBtn',
           clickTargets: ['exportHarBtn'],
           actionDeliveries: 1,

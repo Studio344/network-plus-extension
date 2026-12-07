@@ -18,6 +18,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Settings in a short panel** — Keep Close in view and show the sections in three columns when DevTools is docked at the bottom, so Settings opens without scrolling.
 - 🔧 **Stacked list height** — With DevTools docked on the right, let the request list take the whole height until a request is selected, then open the details below it.
 - 🔧 **Stacked split** — Open the details at 55% of a stacked panel and keep a height dragged with the divider for next time.
+- 🔧 **Narrow toolbar** — With DevTools docked on the right, wrap the toolbar onto a second row so every button is visible without scrolling.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.
