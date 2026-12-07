@@ -1470,7 +1470,7 @@ browserTest(
       );
 
       expect(result.searched).toMatchObject({
-        rows: ['1', '2', '3'], matched: ['2'], searchCount: '1 matches', keywordCount: '0/1',
+        rows: ['1', '2', '3'], matched: ['2'], searchCount: '1 match', keywordCount: '0/1',
         nextDisabled: false,
       });
       // Streamed rows are appended next to the rows already painted, and the
@@ -7791,7 +7791,7 @@ browserTest(
         input.dispatchEvent(new Event('input', { bubbles: true }));
         const count = document.querySelector('#searchCount');
         const notice = document.querySelector('#searchPanelNotice');
-        if (!await waitFor(() => count.textContent === '2 matches' && notice.textContent.includes('1 binary bodies'), 5000)) {
+        if (!await waitFor(() => count.textContent === '2 matches' && notice.textContent.includes('1 binary body'), 5000)) {
           throw new Error('Unexpected global search result: ' + count.textContent + ' ' + notice.textContent);
         }
         const searched = {
@@ -7835,6 +7835,80 @@ browserTest(
         displayedExportCount: '1',
       });
       expect(observed.restored).toEqual({ ids: ['1', '2'], filter: 'true' });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the search count and note read one item in the singular and the note reads Japanese in Japanese',
+  async () => {
+    const page = await launchPanelPage({ executable: browserExecutable, query: '?view=offline' });
+    try {
+      const observed = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const query = 'singular note marker';
+        const entry = (path, content) => ({
+          startedDateTime: '2026-01-15T12:00:00Z', time: 1,
+          request: { method: 'GET', url: 'https://example.test/' + path, headers: [] },
+          response: { status: 200, headers: [], content: { size: content.text.length, mimeType: 'text/plain', ...content } },
+          timings: { send: 0, wait: 1, receive: 0 },
+        });
+        const load = async (entries, name) => {
+          const transfer = new DataTransfer();
+          transfer.items.add(new File([JSON.stringify({ log: { version: '1.2', entries } })], name));
+          const fileInput = document.querySelector('#importFile');
+          fileInput.files = transfer.files;
+          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+          const rows = () => document.querySelectorAll('#tbody tr[data-row-id]').length;
+          if (!await waitFor(() => rows() === entries.length, 4000)) throw new Error('The HAR did not load: ' + rows());
+        };
+        const count = document.querySelector('#searchCount');
+        const notice = document.querySelector('#searchPanelNotice');
+        const search = async (expectedCount) => {
+          const input = document.querySelector('.search-keyword-input');
+          input.value = query;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          if (!await waitFor(() => count.textContent === expectedCount && notice.textContent.length > 0, 5000)) {
+            throw new Error('Unexpected search result: ' + count.textContent + ' | ' + notice.textContent);
+          }
+          return { count: count.textContent, notice: notice.textContent };
+        };
+        document.querySelector('#searchToggleBtn').click();
+        await load([
+          entry('hit', { text: query }),
+          entry('binary', { text: 'AAECAwQF', encoding: 'base64' }),
+        ], 'one.har');
+        const one = await search('1 match');
+        document.querySelector('#searchMatchesOnlyToggle').click();
+        await waitFor(() => notice.textContent.startsWith('Showing matches only'), 2000);
+        const oneMatchesOnly = notice.textContent;
+        const lang = document.getElementById('langSelect');
+        lang.value = 'ja';
+        lang.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        // The language change alone repaints the note; no new keystroke.
+        await waitFor(() => notice.textContent.startsWith('一致のみ表示中'), 2000);
+        const japanese = { count: count.textContent, notice: notice.textContent };
+        lang.value = 'en';
+        lang.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'en', 3000);
+        document.querySelector('#searchMatchesOnlyToggle').click();
+        await load([
+          entry('hit-a', { text: query }),
+          entry('hit-b', { text: query + ' again' }),
+          entry('binary-a', { text: 'AAECAwQF', encoding: 'base64' }),
+          entry('binary-b', { text: 'BQQDAgEA', encoding: 'base64' }),
+        ], 'two.har');
+        const two = await search('2 matches');
+        return { one, oneMatchesOnly, japanese, two };
+      })()`, true);
+      expect(observed.one).toEqual({ count: '1 match', notice: '1 body not searched · 1 binary body' });
+      expect(observed.oneMatchesOnly).toBe('Showing matches only · 1 body not searched · 1 binary body');
+      // The count beside the keywords stays English, like the request counter.
+      expect(observed.japanese).toEqual({ count: '1 match', notice: '一致のみ表示中 · 本文未検索 1 件 · 1 件はバイナリ本文' });
+      expect(observed.two).toEqual({ count: '2 matches', notice: '2 bodies not searched · 2 binary bodies' });
     } finally {
       await page.close();
     }
@@ -8956,7 +9030,7 @@ browserTest(
         return { before, after: read() };
       })()`, true);
       expect(result.before).toEqual({ status: '200', matched: false, searchCount: 'No matches', keywordCount: '0' });
-      expect(result.after).toEqual({ status: '206', matched: true, searchCount: '1 matches', keywordCount: '0/1' });
+      expect(result.after).toEqual({ status: '206', matched: true, searchCount: '1 match', keywordCount: '0/1' });
     } finally {
       await page.close();
     }
