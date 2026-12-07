@@ -13,7 +13,6 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Sorted column header** — Keep the header of the sorted column pinned at the top of the grid with the others while the rows scroll.
 - ✨ **Cache and service worker responses** — Mark responses served from the memory cache, disk cache or a service worker, and leave them out of the transferred total.
 - ✨ **SSE over fetch** — Record event streams that pages read with fetch, such as chat replies, as SSE rows while they are still open.
-- ✨ **Panel density** — Tighten the toolbars and rows automatically when the panel is 360 px tall or less, or choose Auto, Standard or Compact in Settings.
 - ✨ **Panel density** — Tighten the toolbars, search panel and rows automatically when the panel is 360 px tall or less, or choose Auto, Standard or Compact in Settings.
 - 🐛 **Search note wording** — Read one match or body in the singular, and show the note beside the search keywords in Japanese, even when the language changes mid-search.
 - 🐛 **Receiving rows** — Mark a response still arriving with a dot by its status code and receiving in the Duration column, and count it apart from pending ones in the search note.
