@@ -8871,6 +8871,21 @@ browserTest(
         outside: controls.filter((element) => !(bodyScrolls && body.contains(element)))
           .filter((element) => !inside(box(element), outer)).map((element) => element.id),
         smallTargets: controls.filter((element) => box(element).height < 24).map((element) => element.id),
+        // No control, label or line of text sits on another (a nowrap Save
+        // once overflowed its column onto the checkbox label).
+        overlaps: (() => {
+          const items = Array.from(dialog.querySelectorAll('select, input, button, label, p, h2, h3')).filter((element) => element.getClientRects().length > 0);
+          const found = [];
+          items.forEach((a, index) => items.slice(index + 1).forEach((b) => {
+            if (a.contains(b) || b.contains(a)) return;
+            const r = box(a);
+            const q = box(b);
+            if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1) {
+              found.push((a.id || a.className || a.tagName) + ' / ' + (b.id || b.className || b.tagName));
+            }
+          }));
+          return found;
+        })(),
         warning: !document.getElementById('retentionWarning').hidden,
         focus: document.activeElement && document.activeElement.id,
       };
@@ -8914,7 +8929,7 @@ browserTest(
       await evaluate(cdp, `(() => { document.getElementById('settingsCloseBtn').click(); })()`);
       const closed = await evaluate(cdp, `document.getElementById('settingsDialog').open`);
 
-      const clear = { outside: [], smallTargets: [] };
+      const clear = { outside: [], smallTargets: [], overlaps: [] };
       // Five sections, the default unlimited-retention warning shown: the
       // fullest dialog a live session opens.
       expect(wide).toMatchObject({
@@ -8929,7 +8944,7 @@ browserTest(
         ...clear,
       });
       // Japanese fits here too; the slack allows for other system fonts.
-      expect(wideJa).toMatchObject({ columns: 3, dialogScrolls: false, closeInView: true, smallTargets: [] });
+      expect(wideJa).toMatchObject({ columns: 3, dialogScrolls: false, closeInView: true, smallTargets: [], overlaps: [] });
       expect(wideJa.bodyOverflow).toBeLessThanOrEqual(16);
       // Narrower columns wrap more text; the sections may scroll, Close stays in view.
       expect(middle).toMatchObject({ columns: 3, dialogScrolls: false, closeInView: true, ...clear });

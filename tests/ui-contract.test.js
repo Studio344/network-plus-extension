@@ -1345,6 +1345,9 @@ describe('capture retention static contracts', () => {
     expect(wide).toContain('.settings-body{grid-template-columns:repeat(3,minmax(0,1fr));');
     expect(wide).toContain('.settings-column{display:grid;gap:6px}');
     expect(wide).toContain('grid-auto-flow:row dense');
+    // The label column gives way; Save's column fits the button, so it never
+    // overflows onto the checkbox label.
+    expect(wide).toContain('.retention-section{grid-template-columns:minmax(0,1fr) auto;');
     // Every control keeps a 24px target.
     const heights = [...(short + wide).matchAll(/min-height:(\d+)px/g)].map((match) => Number(match[1]));
     expect(heights.length).toBeGreaterThan(0);
