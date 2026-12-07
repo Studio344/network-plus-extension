@@ -16,8 +16,8 @@ const BROWSER_REQUIRED_IN_CI_MESSAGE =
   'Real-browser regression tests require an executable Chrome or Edge in CI. ' +
   'Set EDGE_BIN or CHROME_BIN to an executable browser path.';
 const TRANSIENT_PROFILE_CLEANUP_ERRORS = new Set(['ENOTEMPTY', 'EBUSY']);
-const TOOLBAR_VIEWPORT_WIDTHS = [375, 500, 800, 1254, 1255, 1280, 1500];
-const TOOLBAR_FOCUS_VIEWPORT_WIDTHS = [375, 500, 800, 1280];
+const TOOLBAR_VIEWPORT_WIDTHS = [375, 500, 800, 801, 1254, 1255, 1280, 1500];
+const TOOLBAR_FOCUS_VIEWPORT_WIDTHS = [375, 500, 800, 801, 1280];
 const GRID_FOCUS_VIEWPORT_WIDTHS = [300, 375, 500, 800, 1280];
 const STATUS_WORKSPACE_VIEWPORT_WIDTHS = [320, 375, 414, 768, 1280];
 const SEPARATOR_FOCUS_VIEWPORT_WIDTHS = [320, 375, 414, 768, 800, 801, 1280];
@@ -3965,9 +3965,22 @@ browserTest(
                   hidden: button.hidden === true,
                   disabled: button.disabled === true,
                   width: rect.width,
-                  fullyVisible: rect.left >= toolbarRect.left && rect.right <= toolbarRect.right,
+                  top: rect.top,
+                  fullyVisible:
+                    rect.left >= toolbarRect.left &&
+                    rect.right <= toolbarRect.right &&
+                    rect.top >= toolbarRect.top &&
+                    rect.bottom <= toolbarRect.bottom,
                 };
               });
+              // Rows of shown actions: a new row starts more than 12px below the last.
+              const shownTops = actions
+                .filter((action) => action.width > 0)
+                .map((action) => action.top)
+                .sort((a, b) => a - b);
+              const actionRows = shownTops.filter(
+                (top, index) => index === 0 || top - shownTops[index - 1] > 12,
+              ).length;
               const brand = document.querySelector('.brand');
               const brandStyle = getComputedStyle(brand);
               return {
@@ -3976,6 +3989,7 @@ browserTest(
                   document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
                 toolbarOverflowX: getComputedStyle(toolbar).overflowX,
+                actionRows,
                 actions,
                 brandWidth: brand.getBoundingClientRect().width,
                 brandDisplay: brandStyle.display,
@@ -4018,8 +4032,18 @@ browserTest(
         expect(popoutAction.hidden).toBe(true);
         expect(popoutAction.width).toBe(0);
       }
-      expect(viewportMeasurements.slice(0, 3).every((measurement) => measurement.toolbarOverflow > 0)).toBe(true);
       const measurementsByWidth = new Map(viewportMeasurements.map((measurement) => [measurement.width, measurement]));
+      // At 800px and below (DevTools docked on the right) the toolbar wraps
+      // onto more rows so every action is in view without sideways scrolling.
+      // Just past the breakpoint it keeps one row and scrolls sideways, which
+      // the focus and pointer checks below exercise at 801 and 1000px.
+      for (const measurement of viewportMeasurements.filter((entry) => entry.width <= 800)) {
+        expect(measurement.toolbarOverflow).toBe(0);
+        expect(measurement.actions.every((action) => action.hidden || action.fullyVisible)).toBe(true);
+        expect(measurement.actionRows).toBeGreaterThan(1);
+      }
+      expect(measurementsByWidth.get(801).toolbarOverflow).toBeGreaterThan(0);
+      expect(measurementsByWidth.get(801).actionRows).toBe(1);
       // The "for DevTools" sub-label hides only below the width where every
       // toolbar control still fits beside it (the full toolbar fits from
       // 1249px; 1254px adds margin for font-metric jitter). Wherever the
@@ -4285,8 +4309,10 @@ browserTest(
       );
       assertSynchronousToolbarFocusScroll(focusScrollTimingTrace);
 
+      // A locked toolbar scroll needs a toolbar that scrolls: 801px is the
+      // narrowest width that keeps one row.
       await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: 375,
+        width: 801,
         height: 800,
         deviceScaleFactor: 1,
         mobile: false,
@@ -4333,7 +4359,7 @@ browserTest(
           expect(traceEntry.id).toBe(expectedId);
           mutatedReverseTabTrace.push({
             ...traceEntry,
-            width: 375,
+            width: 801,
             direction: 'reverse',
           });
         }
@@ -4359,12 +4385,14 @@ browserTest(
       const pointerCases = [
         // Natural partial-visibility cases derive their viewport width from the
         // button's own measured midpoint, so brand or font metric changes can
-        // never silently push the cut line off the button.
-        { caseId: 'exportHarBtn@mid', actionId: 'exportHarBtn' },
-        { caseId: 'columnsBtn@mid', actionId: 'columnsBtn', referenceWidth: 600 },
+        // never silently push the cut line off the button. At 800px and below
+        // the toolbar wraps, so only buttons whose midpoint is past 800px can
+        // be cut by the edge.
+        { caseId: 'columnsBtn@mid', actionId: 'columnsBtn', referenceWidth: 1000 },
+        { caseId: 'settingsBtn@mid', actionId: 'settingsBtn', referenceWidth: 1000 },
         {
-          caseId: 'exportHarBtn@500-sub-4px',
-          width: 500,
+          caseId: 'exportHarBtn@1000-sub-4px',
+          width: 1000,
           actionId: 'exportHarBtn',
           forcedVisibleWidth: 2,
         },
@@ -4500,8 +4528,11 @@ browserTest(
               };
               window.__toolbarPointerProbeController.abort();
               document.querySelector('#${pointerCase.actionId}').style.transform = '';
-              if (document.querySelector('#dataSafetyDialog').open) {
-                document.querySelector('#dataSafetyDialog').close();
+              // Export opens the data-safety dialog and Settings its own dialog;
+              // Columns opens its menu. Close each so the next case starts clean.
+              for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+              if (document.querySelector('#columnsBtn').getAttribute('aria-expanded') === 'true') {
+                document.querySelector('#columnsBtn').click();
               }
               return measurement;
             })()`,
@@ -4515,7 +4546,7 @@ browserTest(
         ),
       ).toBe(true);
       expect(
-        pointerMeasurements.find((measurement) => measurement.caseId === 'exportHarBtn@500-sub-4px').visibleWidth,
+        pointerMeasurements.find((measurement) => measurement.caseId === 'exportHarBtn@1000-sub-4px').visibleWidth,
       ).toBe(2);
       expect(
         pointerMeasurements.map((measurement) => ({
@@ -4527,13 +4558,6 @@ browserTest(
         })),
       ).toEqual([
         {
-          caseId: 'exportHarBtn@mid',
-          actionId: 'exportHarBtn',
-          clickTargets: ['exportHarBtn'],
-          actionDeliveries: 1,
-          toolbarScrollLeft: 0,
-        },
-        {
           caseId: 'columnsBtn@mid',
           actionId: 'columnsBtn',
           clickTargets: ['columnsBtn'],
@@ -4541,7 +4565,14 @@ browserTest(
           toolbarScrollLeft: 0,
         },
         {
-          caseId: 'exportHarBtn@500-sub-4px',
+          caseId: 'settingsBtn@mid',
+          actionId: 'settingsBtn',
+          clickTargets: ['settingsBtn'],
+          actionDeliveries: 1,
+          toolbarScrollLeft: 0,
+        },
+        {
+          caseId: 'exportHarBtn@1000-sub-4px',
           actionId: 'exportHarBtn',
           clickTargets: ['exportHarBtn'],
           actionDeliveries: 1,
@@ -5307,15 +5338,16 @@ browserTest(
         await cdp.send('Emulation.setEmulatedMedia', {
           features: [{ name: 'prefers-color-scheme', value: theme.mediaColorScheme }],
         });
-        // 1200, not 800: the narrow widths in this matrix stack the workbench,
+        // 1400, not 800: the narrow widths in this matrix stack the workbench,
         // and at 800px of viewport the stacked details pane is short enough to
         // enter the short-pane column, where the inspector divider has no box
         // to focus or drag. The widths are the contract here; the height only
-        // has to keep every separator present, which 1200 does with room to
-        // spare at every width in the list.
+        // has to keep every separator present. At 320px the wrapped toolbar
+        // takes four rows and the stacked details 55% of what is left, so
+        // 1200 is no longer enough there; 1400 leaves room at every width.
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width,
-          height: 1200,
+          height: 1400,
           deviceScaleFactor: 1,
           mobile: false,
         });
@@ -9253,6 +9285,98 @@ browserTest(
       expect(tooTall.details).toBeGreaterThanOrEqual(160);
       expect(tooTall.list).toBeGreaterThanOrEqual(120);
       expect(Math.abs(unreadable.share - 45)).toBeLessThanOrEqual(1);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a narrow panel wraps the toolbar only when it is tall enough to keep the stacked panes in view',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 554,
+      height: 450,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const MEASURE = `(() => {
+      const toolbar = document.querySelector('.topbar');
+      const tops = Array.from(toolbar.querySelectorAll('button'))
+        .filter((button) => button.getClientRects().length)
+        .map((button) => button.getBoundingClientRect().top)
+        .sort((a, b) => a - b);
+      return {
+        toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
+        actionRows: tops.filter((top, index) => index === 0 || top - tops[index - 1] > 12).length,
+        documentOverflowY: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+        detailsBottom: Math.round(document.getElementById('details').getBoundingClientRect().bottom),
+        statusTop: Math.round(document.querySelector('.statusbar').getBoundingClientRect().top),
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (let id = 1; id <= 30; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/toolbar/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+        if (!(await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 30, 5000))) {
+          throw new Error('rows did not arrive');
+        }
+        document.querySelector('#tbody tr[data-row-id="3"]').click();
+      })()`, true);
+      await settleLayout(cdp);
+      // From 510px wide the toolbar wraps from 540px tall (two rows), narrower
+      // from 610px (up to four rows). A shorter panel keeps one row that
+      // scrolls sideways: more rows would squeeze the stacked list and details
+      // below their minimum heights and push the details under the status bar.
+      // 554x543 is DevTools docked on the right of a maximized 1069x657 window;
+      // at 510px the analysis bar below the toolbar wraps too.
+      const cases = [
+        { width: 554, height: 450, rows: 1 },
+        { width: 554, height: 539, rows: 1 },
+        { width: 554, height: 543, rows: 2 },
+        { width: 510, height: 540, rows: 2 },
+        { width: 375, height: 609, rows: 1 },
+        { width: 375, height: 610, rows: 3 },
+      ];
+      const measured = [];
+      for (const { width, height, rows } of cases) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        await settleLayout(cdp);
+        measured.push({ width, height, rows, ...(await evaluate(cdp, MEASURE)) });
+      }
+
+      // Compared all at once, so a failure shows every size. Only a wrapped
+      // toolbar is this layout's own: with one row the panel is the parent's,
+      // whose stacked details already sit at their minimum height at 450px
+      // and end a pixel under the status bar with the CI runner's fonts.
+      const summarize = (result) => ({
+        width: result.width,
+        height: result.height,
+        actionRows: result.actionRows,
+        documentOverflowY: result.documentOverflowY,
+        toolbarScrolls: result.toolbarOverflow > 0,
+        ...(result.actionRows > 1 ? { detailsAboveStatus: result.detailsBottom <= result.statusTop } : {}),
+      });
+      expect(measured.map(summarize)).toEqual(cases.map(({ width, height, rows }) => ({
+        width,
+        height,
+        actionRows: rows,
+        documentOverflowY: 0,
+        toolbarScrolls: rows === 1,
+        ...(rows > 1 ? { detailsAboveStatus: true } : {}),
+      })));
     } finally {
       await page.close();
     }
