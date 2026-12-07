@@ -10566,7 +10566,7 @@ const _NetworkPlus = (function () {
       renderComparisonPanel(state.comparedRows[0], state.comparedRows[1]);
       return;
     }
-    if (!state.selectedRow) return;
+    if (!state.selectedRow || !detailsPaneShowsSelectedRow()) return;
     renderRowDetails(state.selectedRow);
   }
 
@@ -19403,6 +19403,54 @@ const _NetworkPlus = (function () {
     setStatus(uiText('statusDetailsClosed'));
   }
 
+  // The stacked layout (the narrow @media block in panel.css) hides the pane
+  // while it has nothing to show, so the list takes the whole height until a
+  // row is selected. Opening the pane shortens the list, so the selected row
+  // is kept in view; hiding it with focus inside hands focus to the grid, as
+  // Close details does, rather than to the page.
+  function setStackedDetailsEmpty(empty) {
+    const content = $('#content');
+    const details = $('#details');
+    if (!content || !details || content.classList.contains('details-empty') === empty) return;
+    const focusWasInside = details.contains(document.activeElement);
+    content.classList.toggle('details-empty', empty);
+    if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
+    if (!empty) {
+      const selectedRow = state.selectedRow
+        ? $('#tbody tr[data-row-id="' + state.selectedRow.id + '"]')
+        : null;
+      if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (!focusWasInside) return;
+    // An eviction that empties the pane is still removing its rows from the
+    // grid here, so the focus target is picked once the grid has re-rendered.
+    setTimeout(() => {
+      // A selection in the same task reopened the pane, or the panel widened.
+      if (!content.classList.contains('details-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && !details.contains(active)) return;
+      const tbody = $('#tbody');
+      const rowFocusTarget = tbody
+        ? tbody.querySelector('tr[tabindex="0"]') || tbody.querySelector('tr[data-row-id]')
+        : null;
+      const focusTarget = rowFocusTarget || $('#filterBtn');
+      if (focusTarget) focusTarget.focus({ preventScroll: true });
+      if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
+    }, 0);
+  }
+
+  // Whether the pane is open on the selected request: not closed with ✕ and
+  // not in its empty state. Closing a comparison empties the pane but keeps
+  // the selection, so a late repaint (a finished body, a stream frame, a
+  // language change) must not bring that request back on its own, nor, in
+  // the stacked layout, open the hidden pane over the list.
+  function detailsPaneShowsSelectedRow() {
+    const details = $('#details');
+    const content = $('#content');
+    return !!details && !details.hidden && !(content && content.classList.contains('details-empty'));
+  }
+
   // Before any selection the pane shows one line of guidance instead of two
   // empty tab strips; the inspector halves return with the next selection.
   function setInspectorEmptyState(empty) {
@@ -19415,6 +19463,7 @@ const _NetworkPlus = (function () {
       else inspectorPanels.removeAttribute('aria-hidden');
     }
     if (emptyState) emptyState.hidden = !empty;
+    setStackedDetailsEmpty(empty);
   }
 
   function clearDetailsPanel() {
@@ -21759,7 +21808,7 @@ const _NetworkPlus = (function () {
 
   function refreshSelectedStreamDetails() {
     const row = state.selectedRow;
-    if (!row || state.comparedRows || $('#details').hidden ||
+    if (!row || state.comparedRows || !detailsPaneShowsSelectedRow() ||
         (!isLiveStreamRow(row) && row._mirrorStreamRevision == null)) return;
     const focused = document.activeElement;
     if (focused?.closest('#details .pane-search-bar')) {
@@ -22366,6 +22415,7 @@ const _NetworkPlus = (function () {
   }
 
   function showComparisonPanel() {
+    setStackedDetailsEmpty(false);
     showDetailsPanel();
     // The comparison keeps its own header; no single request's tooltip, copy
     // button, or summary strip may stay behind next to it.
@@ -24455,9 +24505,10 @@ const _NetworkPlus = (function () {
       }
       mainSplitIsNarrow = isNarrow;
       resizer.setAttribute('aria-orientation', isNarrow ? 'horizontal' : 'vertical');
-      // A collapsed pane has no split to measure; re-clamping against the
-      // full-width grid would overwrite the remembered basis with the minimum.
-      if (details.hidden) return;
+      // A collapsed pane (closed, or hidden in the stacked layout while
+      // nothing is selected) has no split to measure; re-clamping against the
+      // full grid would overwrite the remembered basis with the minimum.
+      if (details.hidden || !details.getClientRects().length) return;
       const contentRect = content.getBoundingClientRect();
       const tableRect = tableWrap.getBoundingClientRect();
       const totalSize = isNarrow ? contentRect.height : contentRect.width;
@@ -25780,7 +25831,7 @@ const _NetworkPlus = (function () {
             const restoreFocus = comparison.contains(document.activeElement);
             renderComparisonPanel(...state.comparedRows);
             if (restoreFocus) comparison.querySelector('.compare-close-btn')?.focus({ preventScroll: true });
-          } else if (changed.has(state.selectedRow) && !state.comparedRows && !$('#details').hidden) {
+          } else if (changed.has(state.selectedRow) && !state.comparedRows && detailsPaneShowsSelectedRow()) {
             renderRowDetails(state.selectedRow);
           }
         });
@@ -26332,7 +26383,7 @@ const _NetworkPlus = (function () {
           const restoreFocus = comparison.contains(document.activeElement);
           renderComparisonPanel(...state.comparedRows);
           if (restoreFocus) comparison.querySelector('.compare-close-btn')?.focus({ preventScroll: true });
-        } else if (changed.has(state.selectedRow) && !state.comparedRows && !$('#details').hidden) {
+        } else if (changed.has(state.selectedRow) && !state.comparedRows && detailsPaneShowsSelectedRow()) {
           if (state.selectedRow._mirrorStreamRevision != null) refreshSelectedStreamDetails();
           else renderRowDetails(state.selectedRow);
         }

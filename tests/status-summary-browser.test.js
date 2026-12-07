@@ -8981,6 +8981,176 @@ browserTest(
 );
 
 browserTest(
+  'the stacked layout gives the request list the whole height until a request is selected',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 554,
+      height: 543,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT +
+        "localStorage.setItem('networkPlus.lang', 'en');" +
+        `localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');`,
+    });
+    const { cdp } = page;
+    const resize = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const emit = async (from, to) => {
+      await evaluate(cdp, `(() => {
+        for (let id = ${from}; id <= ${to}; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/stacked/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+      })()`);
+    };
+    const waitForRows = (predicate, description) => evaluate(cdp, `(async () => {
+      ${WAIT_FOR_IN_PAGE}
+      const ids = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]')).map((row) => Number(row.dataset.rowId));
+      if (!(await waitFor(() => (${predicate})(ids()), 5000))) throw new Error(${JSON.stringify(description)} + ': ' + ids().length + ' rows');
+    })()`, true);
+    const MEASURE = `(() => {
+      const shown = (element) => !!element && element.getClientRects().length > 0;
+      const height = (id) => document.getElementById(id).getBoundingClientRect().height;
+      const wrapElement = document.getElementById('tableWrap');
+      const wrap = wrapElement.getBoundingClientRect();
+      const top = document.querySelector('.title-row th').getBoundingClientRect().bottom;
+      const rows = Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const inView = (row) => {
+        const box = row.getBoundingClientRect();
+        // clientHeight is whole pixels, the row edges are not: allow 1 px.
+        return box.top >= top - 1 && box.bottom <= wrap.top + wrapElement.clientHeight + 1;
+      };
+      const selected = document.querySelector('#tbody tr[aria-selected="true"]');
+      const active = document.activeElement;
+      return {
+        details: shown(document.getElementById('details')),
+        resizer: shown(document.getElementById('resizer')),
+        guidance: shown(document.getElementById('inspectorEmptyState')),
+        // The list's share of the stacked column (list + divider + details).
+        listShare: Math.round((wrap.height / (wrap.height + height('resizer') + height('details'))) * 100),
+        visibleRows: rows.filter(inView).length,
+        lastVisible: (rows.filter(inView).pop() || {}).dataset?.rowId || null,
+        selected: selected ? selected.dataset.rowId : null,
+        selectedInView: selected ? inView(selected) : null,
+        focus: !active || active === document.body ? 'body' : active.dataset.rowId ? 'row' : active.id || active.className,
+        basis: wrapElement.style.flexBasis,
+        contentPadding: getComputedStyle(document.getElementById('content')).padding,
+      };
+    })()`;
+    const clickRow = async (id) => {
+      const point = await evaluate(cdp, `(() => {
+        const box = document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="path"], #tbody tr[data-row-id="${id}"] td').getBoundingClientRect();
+        return { x: Math.round(box.left + Math.min(40, box.width / 2)), y: Math.round(box.top + box.height / 2) };
+      })()`);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await settleLayout(cdp);
+    };
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await emit(1, 60);
+      await waitForRows('(ids) => ids.length === 60', 'all 60 rows');
+      await evaluate(cdp, `document.getElementById('tableWrap').scrollTop = 0`);
+      await settleLayout(cdp);
+      // Nothing selected: no details pane or divider, the list takes the height.
+      const empty = await evaluate(cdp, MEASURE);
+      // The last row in view opens the pane below and stays in view as the list shortens.
+      await clickRow(empty.lastVisible);
+      const opened = await evaluate(cdp, MEASURE);
+      // The divider resizes the split as before.
+      await evaluate(cdp, `document.getElementById('resizer').focus()`);
+      await pressKey(cdp, 'ArrowDown', 'ArrowDown', 40);
+      await pressKey(cdp, 'ArrowDown', 'ArrowDown', 40);
+      await settleLayout(cdp);
+      const resized = await evaluate(cdp, MEASURE);
+      // The retention limit evicts the selected row while focus is in the pane:
+      // the pane goes and focus moves to the grid, not to the page.
+      await evaluate(cdp, `document.getElementById('tableWrap').scrollTop = 0`);
+      await settleLayout(cdp);
+      await clickRow(1);
+      await evaluate(cdp, `document.getElementById('detailsCloseBtn').focus()`);
+      await emit(61, 101);
+      await waitForRows('(ids) => ids.length === 100 && !ids.includes(1)', 'row 1 evicted');
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.activeElement && document.activeElement !== document.body &&
+          !document.getElementById('details').contains(document.activeElement), 2000);
+      })()`, true);
+      await settleLayout(cdp);
+      const evicted = await evaluate(cdp, MEASURE);
+      // A window resize while nothing is selected keeps the split for the next selection.
+      await resize(554, 500);
+      await resize(554, 543);
+      await evaluate(cdp, `document.querySelector('#tbody tr[data-row-id="50"]').scrollIntoView({ block: 'center' })`);
+      await settleLayout(cdp);
+      await clickRow(50);
+      const reopened = await evaluate(cdp, MEASURE);
+      // Closing a comparison empties the pane but keeps the selection; a later
+      // repaint (here a language change) leaves the hidden pane closed.
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (const id of [50, 51]) {
+          document.querySelector('#tbody tr[data-row-id="' + id + '"]')
+            .dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        }
+        document.getElementById('analysisCompareBtn').click();
+        if (!(await waitFor(() => document.activeElement?.classList.contains('compare-close-btn'), 2000))) {
+          throw new Error('The comparison did not open.');
+        }
+      })()`, true);
+      await settleLayout(cdp);
+      const comparing = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        document.querySelector('.compare-close-btn')
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const select = document.getElementById('langSelect');
+        select.value = 'ja';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        select.value = 'en';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+      const afterComparison = await evaluate(cdp, MEASURE);
+      // Clear ends the selection; focus stays on Clear. Side by side, the pane
+      // stays open with its guidance when nothing is selected.
+      await evaluate(cdp, `document.getElementById('clearBtn').click()`);
+      await emit(103, 110);
+      await waitForRows('(ids) => ids.length === 8', 'new rows after Clear');
+      const cleared = await evaluate(cdp, MEASURE);
+      await resize(1069, 543);
+      const wide = await evaluate(cdp, MEASURE);
+
+      expect(empty).toMatchObject({ details: false, resizer: false, selected: null, focus: 'body' });
+      expect(empty.listShare).toBe(100);
+      expect(empty.visibleRows).toBeGreaterThanOrEqual(12);
+      expect(opened).toMatchObject({ details: true, resizer: true, selected: empty.lastVisible, selectedInView: true });
+      expect(opened.listShare).toBeLessThan(60);
+      expect(resized.basis).toMatch(/^\d+px$/);
+      expect(parseInt(resized.basis, 10)).toBeGreaterThan(0);
+      expect(evicted).toMatchObject({ details: false, resizer: false, selected: null, focus: 'row' });
+      expect(evicted.listShare).toBe(100);
+      expect(reopened).toMatchObject({ details: true, resizer: true, selected: '50', selectedInView: true, basis: resized.basis });
+      expect(comparing).toMatchObject({ details: true, resizer: true });
+      expect(afterComparison).toMatchObject({ details: false, resizer: false });
+      expect(cleared).toMatchObject({ details: false, resizer: false, selected: null, focus: 'clearBtn' });
+      expect(wide).toMatchObject({ details: true, resizer: true, guidance: true, selected: null });
+      // The marker class styles nothing but the stacked split: the workbench keeps its own padding.
+      for (const measured of [empty, opened, evicted, cleared, wide]) expect(measured.contentPadding).toBe(opened.contentPadding);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
   async () => {
     const page = await launchPanelPage({
