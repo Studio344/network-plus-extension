@@ -7095,6 +7095,8 @@ describe('details reopen status', () => {
       { key: 'reasonResponseRetrievalFailed', slot: 'reason', values: ['importReasonSessionDisconnected', 'importReasonSessionDisconnectedBeforeResponse'], others: { id: 5 } },
       { key: 'importRetentionSummary', slot: 'action', values: ['importRetentionBodyOmitted'] },
       { key: 'analysisRemove', slot: 'filter', values: ['analysisSearchOnly'] },
+      // The Settings density choice, named the way its option reads.
+      { key: 'statusDensityApplied', slot: 'density', values: ['settingsDensityAuto', 'settingsDensityStandard', 'settingsDensityCompact'] },
     ];
     for (const frame of COMPOSED_JAPANESE_FRAMES) {
       // A row names either the dictionary keys whose text can land in the slot
@@ -12255,5 +12257,48 @@ describe('json tree, raw view and tab signal contracts', () => {
     expect([expandAll.textContent, collapseAll.textContent]).toEqual(['すべて展開', 'すべて折りたたむ']);
     const folded = np.renderJsonTree(JSON.stringify({ s: 'a\nb' }));
     expect(byClass(folded, 'json-tree-str-toggle')[0].getAttribute('aria-label')).toBe('文字列全体を表示');
+  });
+});
+
+describe('panel density', () => {
+  // Auto, the default, compacts only a short panel (SHORT_PANEL_MEDIA_QUERY);
+  // Standard and Compact fix the layout whatever the panel height.
+  test('resolves Auto from the panel height and keeps a fixed choice', () => {
+    expect(np.resolveCompactDensity('auto', true)).toBe(true);
+    expect(np.resolveCompactDensity('auto', false)).toBe(false);
+    expect(np.resolveCompactDensity('compact', true)).toBe(true);
+    expect(np.resolveCompactDensity('compact', false)).toBe(true);
+    expect(np.resolveCompactDensity('standard', true)).toBe(false);
+    expect(np.resolveCompactDensity('standard', false)).toBe(false);
+    // Only a real match counts as short.
+    expect(np.resolveCompactDensity('auto', 'true')).toBe(false);
+    expect(np.resolveCompactDensity('auto', undefined)).toBe(false);
+  });
+
+  // Nothing stored reaches the callback as loadStoredPref's 'system'
+  // fallback, which, like any value the setting never wrote, reads as Auto.
+  test('reads a missing or unknown stored value as Auto', () => {
+    for (const value of ['auto', 'standard', 'compact']) expect(np.normalizeDensityPref(value)).toBe(value);
+    for (const value of ['system', 'Compact', 'dense', '', null, undefined, 1]) {
+      expect(np.normalizeDensityPref(value)).toBe('auto');
+    }
+    expect(np.resolveCompactDensity('system', true)).toBe(true);
+    expect(np.resolveCompactDensity('system', false)).toBe(false);
+  });
+
+  test('names the setting and each choice in both languages', () => {
+    np.applyLanguage('en');
+    expect(['settingsDensitySection', 'settingsDensityAuto', 'settingsDensityStandard', 'settingsDensityCompact'].map(np.uiText))
+      .toEqual(['📏 Density', 'Auto', 'Standard', 'Compact']);
+    expect(np.uiTextFormat('statusDensityApplied', { density: np.uiText('settingsDensityCompact') }))
+      .toBe('Density set to Compact.');
+    np.applyLanguage('ja');
+    expect(['settingsDensitySection', 'settingsDensityAuto', 'settingsDensityStandard', 'settingsDensityCompact'].map(np.uiText))
+      .toEqual(['📏 表示密度', '自動', '標準', 'コンパクト']);
+    expect(np.uiTextFormat('statusDensityApplied', { density: np.uiText('settingsDensityCompact') }))
+      .toBe('表示密度を「コンパクト」に設定しました。');
+    expect(np.uiText('densityHelp')).toContain('360px');
+    np.applyLanguage('en');
+    expect(np.uiText('densityHelp')).toContain('360 px');
   });
 });

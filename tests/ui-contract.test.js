@@ -5161,3 +5161,56 @@ describe('audit layout and contrast contracts', () => {
     expect(css).not.toMatch(/\.row-state-badge--kw\d\{[^}]*color:var\(--search-yellow\)/);
   });
 });
+
+describe('panel density', () => {
+  test('Settings offers Auto, Standard and Compact, Auto first, with translated help', () => {
+    const select = html.match(/<select\b[^>]*id="densitySelect"[^>]*>/)[0];
+    expect(select).toMatch(/aria-labelledby="densitySectionTitle"/);
+    expect(select).toMatch(/aria-describedby="densityHelp"/);
+    expect(html).toMatch(/<h3[^>]*id="densitySectionTitle"[^>]*data-i18n="settingsDensitySection"[^>]*>[^<]+<\/h3>/);
+    const options = [
+      '<option value="auto" data-i18n="settingsDensityAuto">Auto</option>',
+      '<option value="standard" data-i18n="settingsDensityStandard">Standard</option>',
+      '<option value="compact" data-i18n="settingsDensityCompact">Compact</option>',
+    ].map((option) => html.indexOf(option));
+    expect(options.every((index) => index > 0)).toBe(true);
+    expect(options).toEqual([...options].sort((a, b) => a - b));
+    expect(html).toMatch(/<p id="densityHelp" data-i18n="densityHelp">[^<]+<\/p>/);
+    // Persisted like the theme, and followed live by the other page.
+    expect(js).toContain("const DENSITY_KEY = 'networkPlus.density';");
+    expect(js).toContain("const DENSITIES = ['auto', 'standard', 'compact'];");
+    expect(js).toContain("loadStoredPref(DENSITY_KEY, 'Density', cb);");
+    expect(js).toContain("saveStoredPref(DENSITY_KEY, 'Density', v);");
+    expect(js).toContain('applyDensity(changes[DENSITY_KEY].newValue);');
+    // Auto follows the panel height as DevTools is resized or redocked.
+    expect(js).toContain("const SHORT_PANEL_MEDIA_QUERY = '(max-height: 360px)';");
+    expect(js).toContain("query.addEventListener('change', syncDensity);");
+    expect(js).toContain("document.documentElement.setAttribute('data-density', 'compact');");
+  });
+
+  test('compact only tightens vertical space and keeps 24px targets and whole focus rings', () => {
+    const rules = Array.from(css.matchAll(/^:root\[data-density="compact"\] ([^{]+)\{([^}]*)\}$/gm));
+    expect(rules.length).toBeGreaterThanOrEqual(10);
+    for (const [, selector, body] of rules) {
+      // Nothing is hidden, moved, resized sideways or set in smaller type.
+      expect([selector, /display|position|width|padding:|padding-inline|margin-inline|font|visibility|overflow/.test(body)])
+        .toEqual([selector, false]);
+      for (const [, px] of body.matchAll(/min-height:(\d+)px/g)) expect([selector, Number(px)]).toEqual([selector, 24]);
+      for (const [, offset] of body.matchAll(/outline-offset:(-?\d+)/g)) expect([selector, Number(offset)]).toEqual([selector, 0]);
+    }
+    for (const rule of [
+      ':root[data-density="compact"] .topbar button{min-height:24px;padding-block:1px}',
+      ':root[data-density="compact"] .analysis-bar button{min-height:24px;padding-block:1px}',
+      ':root[data-density="compact"] .analysis-bar button:focus-visible{outline-offset:0}',
+      ':root[data-density="compact"] .statusbar{padding-block:2px}',
+      ':root[data-density="compact"] .title-row th{height:24px;padding-block:4px}',
+      ':root[data-density="compact"] .grid tbody td{padding-block:2px}',
+    ]) {
+      expect(css).toContain(rule);
+    }
+    // The standard layout keeps its own rules unchanged.
+    expect(css).toContain('.topbar button{min-height:32px;padding:5px 12px;');
+    expect(css).toContain('.analysis-bar button{display:inline-flex;min-height:27px;');
+    expect(css).toContain('.grid tbody td{border-bottom:1px solid transparent;padding:3px 8px;line-height:1.4;');
+  });
+});

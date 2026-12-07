@@ -271,6 +271,15 @@
           <option value="light" data-i18n="settingsOptionLight">Light</option>
         </select>
       </section>
+      <section class="settings-section" aria-labelledby="densitySectionTitle">
+        <h3 id="densitySectionTitle" data-i18n="settingsDensitySection">📏 Density</h3>
+        <select id="densitySelect" aria-labelledby="densitySectionTitle" aria-describedby="densityHelp">
+          <option value="auto" data-i18n="settingsDensityAuto">Auto</option>
+          <option value="standard" data-i18n="settingsDensityStandard">Standard</option>
+          <option value="compact" data-i18n="settingsDensityCompact">Compact</option>
+        </select>
+        <p id="densityHelp" data-i18n="densityHelp">Compact tightens the toolbars and rows so more requests fit. Auto uses it while the panel is 360 px tall or less, as when DevTools is docked at the bottom.</p>
+      </section>
       <section id="sseCaptureSettings" class="settings-section" aria-labelledby="sseCaptureTitle" hidden>
         <h3 id="sseCaptureTitle" data-i18n="settingsSseSection">Server-Sent Events (SSE)</h3>
         <label class="retention-unlimited">
