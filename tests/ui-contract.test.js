@@ -617,6 +617,53 @@ describe('guided sample capture static contracts', () => {
     );
   });
 
+  test('hides the stacked details pane until a request is selected', () => {
+    const emptyBlock = js.slice(
+      js.indexOf('function setStackedDetailsEmpty'),
+      js.indexOf('function clearDetailsPanel'),
+    );
+    expect(emptyBlock).toContain("content.classList.toggle('details-empty', empty);");
+    expect(emptyBlock).toContain('setStackedDetailsEmpty(empty);');
+    expect(emptyBlock).toContain('if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;');
+    expect(emptyBlock).toContain("if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });");
+    const comparisonBlock = js.slice(
+      js.indexOf('function showComparisonPanel'),
+      js.indexOf('function hideComparisonPanel'),
+    );
+    expect(comparisonBlock).toContain('setStackedDetailsEmpty(false);\n    showDetailsPanel();');
+    expect(js).toContain('if (details.hidden || !details.getClientRects().length) return;');
+    // The deferred focus move rechecks, and passive repaints leave an empty pane empty.
+    expect(emptyBlock).toContain(
+      "if (!content.classList.contains('details-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;",
+    );
+    // The definition and the four repaint guards (language, stream, finished body, mirror).
+    expect(js.split('detailsPaneShowsSelectedRow()').length - 1).toBe(5);
+    expect(js).toContain('if (!state.selectedRow || !detailsPaneShowsSelectedRow()) return;');
+
+    const narrowStart = css.indexOf('@media (max-width:800px)');
+    const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
+    expect(narrow.split('.content.details-empty').length).toBe(css.split('.content.details-empty').length);
+    expect(narrow).toContain(
+      '.content.details-empty .tableWrap{flex:1 1 100%;min-height:0}',
+    );
+    expect(narrow).toContain(
+      '.content.details-empty .resizer,.content.details-empty .details{display:none}',
+    );
+  });
+
+  test('opens the stacked details at 45/55 and restores a dragged stacked share', () => {
+    const narrowStart = css.indexOf('@media (max-width:800px)');
+    const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
+    expect(narrow).toContain('.tableWrap{flex:1 1 45%;min-height:120px}');
+    expect(narrow).toContain('.details{flex:1 1 55%;min-width:0;min-height:160px;');
+    expect(js).toContain("const STACKED_SPLIT_KEY = 'networkPlus.stackedSplit.v1';");
+    expect(js).toContain('else saveStackedSplitPref(split.primaryPercent);');
+    expect(js).toContain('if (isNarrow) restoreStackedSplit();\n        else restoreDetailsWidth();');
+    expect(js).toContain(
+      'if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) restoreDetailsWidth();\n    else restoreStackedSplit();',
+    );
+  });
+
   test('skips empty grid controls and restores them for filtered, sample, and live rows', () => {
     const syncBlock = js.slice(
       js.indexOf('function syncGridControlTabStops'),
