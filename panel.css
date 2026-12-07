@@ -269,7 +269,7 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .traffic-overview [data-status-class="2xx"]{--overview-status:var(--status-2xx-text)}
 .traffic-overview :is([data-status-class="3xx"],[data-status-class="pending"]){--overview-status:var(--status-3xx-text)}
 .traffic-overview [data-status-class="4xx"]{--overview-status:var(--status-4xx-text)}
-.traffic-overview [data-status-class="5xx"]{--overview-status:var(--status-5xx-text)}
+.traffic-overview :is([data-status-class="5xx"],[data-status-class="failed"]){--overview-status:var(--status-5xx-text)}
 .overview-waterfall{--overview-columns:minmax(55px,30%) minmax(88px,1fr) minmax(60px,22%);margin-top:6px;max-height:188px;overflow:auto;overflow-anchor:none;scrollbar-width:thin;scrollbar-gutter:stable}
 .overview-ruler,.overview-request{display:grid;grid-template-columns:var(--overview-columns);gap:0 7px}
 .overview-ruler{position:sticky;top:0;z-index:2;background:var(--surface)}
@@ -687,12 +687,14 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 /* The sort arrow is the whole on-screen explanation of the row order, so it is never
    the part the ellipsis eats — and it annotates the label, so it stays beside it at
    every column width rather than parked at the far edge of a 1200px Path. A sorted
-   header is therefore a flex row: the label is the only item allowed to shrink and
-   carries the ellipsis itself (the th's own no longer reaches it), and the arrow is a
-   rigid sibling immediately after it. Unsorted headers stay plain blocks with the
-   block ellipsis they always had. The gap is em because the label it separates is
-   text and a wide fallback font makes it wider. */
-.title-row th.is-sorted{display:flex;align-items:center;gap:0.25em}
+   header therefore wraps its label and arrow in a flex row: the label is the only item
+   allowed to shrink and carries the ellipsis itself (the th's own no longer reaches
+   it), and the arrow is a rigid sibling immediately after it. The th stays a table
+   cell: as a flex box it left the header row, and position:sticky let it scroll away
+   with the rows. Unsorted headers stay plain cells with the ellipsis they always had.
+   The gap is em because the label it separates is text and a wide fallback font makes
+   it wider. */
+.title-row th.is-sorted .column-header-content{display:flex;align-items:center;gap:0.25em;min-width:0}
 .title-row th.is-sorted .column-header-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .title-row th.is-sorted .sort-indicator{flex:none}
 .title-row th.drag-over-left{box-shadow:inset 3px 0 0 var(--accent)}
@@ -724,10 +726,14 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .grid tbody tr.status-4xx .status-cell{color:var(--status-4xx-text);font-weight:700}
 .grid tbody tr.status-5xx .status-cell{color:var(--status-5xx-text);font-weight:700}
 .grid tbody tr.status-pending .status-cell{color:var(--status-3xx-text);font-weight:600}
+.grid tbody tr.request-failed .status-cell{color:var(--status-5xx-text);font-weight:700}
 
 /* Method colors */
 .grid tbody tr .method-cell{font-weight:600;font-size:11px}
 .method-badge{display:inline-block;text-align:left;padding:1px 0;font-weight:600;font-size:11px;line-height:1.5}
+/* A response that never came over the network: a short tag in the Size cell
+   (memory, disk, SW) that fits the 72px column; the tooltip spells it out. */
+.served-from-tag{display:inline-block;max-width:100%;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;vertical-align:top;padding:0 5px;border:1px solid var(--border);border-radius:999px;color:var(--text-muted);font-size:11px;line-height:14px}
 .grid tbody tr.method-GET .method-badge{color:var(--method-get-fg)}
 .grid tbody tr.method-POST .method-badge{color:var(--method-post-fg)}
 .grid tbody tr.method-PUT .method-badge{color:var(--method-put-fg)}

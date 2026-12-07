@@ -3929,8 +3929,28 @@ describe('formatRowSummary', () => {
 
 
 describe('scale trust helpers', () => {
-  const eligible = (sort, activeFilterCount = 0, keywords = [], renderedActiveFilterCount = activeFilterCount) =>
-    np.isIncrementalAppendEligible(sort, activeFilterCount, keywords, renderedActiveFilterCount);
+  const searchKey = (keywords, extra = {}) =>
+    np.getSearchRenderKey({
+      keywords,
+      options: { caseSensitive: false, regex: false, wholeWord: false },
+      scope: { url: true, reqBody: true, resBody: true },
+      matchesOnly: false,
+      ...extra,
+    });
+  const eligible = (
+    sort,
+    activeFilterCount = 0,
+    keywords = [],
+    renderedActiveFilterCount = activeFilterCount,
+    renderedKeywords = keywords,
+  ) =>
+    np.isIncrementalAppendEligible(
+      sort,
+      activeFilterCount,
+      searchKey(keywords),
+      renderedActiveFilterCount,
+      searchKey(renderedKeywords),
+    );
 
   test('allows natural order with no sort or ID ascending', () => {
     expect(eligible(null)).toBe(true);
@@ -3952,18 +3972,138 @@ describe('scale trust helpers', () => {
     expect(eligible({ colId: 'id', direction: 'asc' }, 0, [], 0)).toBe(true);
   });
 
-  test('rejects active search keywords but ignores blank rows', () => {
-    expect(eligible(null, 0, [{ query: 'needle' }])).toBe(false);
-    expect(eligible(null, 0, [{ query: '   ' }])).toBe(true);
-    expect(np.isIncrementalAppendEligible(null, 0, [{ query: '[' }], 0, { regex: true })).toBe(true);
-    expect(np.isIncrementalAppendEligible(null, 0, [{ query: '[' }, { query: 'api' }], 0, { regex: true })).toBe(false);
+  test('appends under the search the rows were rendered for', () => {
+    const needle = [{ query: 'needle', colorIdx: 0 }];
+    expect(eligible(null, 0, needle)).toBe(true);
+    expect(eligible(null, 0, needle, 0, [])).toBe(false);
+    expect(eligible(null, 0, [], 0, needle)).toBe(false);
+    expect(eligible(null, 0, needle, 0, [{ query: 'needl', colorIdx: 0 }])).toBe(false);
+    expect(eligible({ colId: 'status', direction: 'asc' }, 0, needle)).toBe(false);
+    expect(eligible(null, 1, needle)).toBe(false);
+    // A rendered key that was never recorded counts as no search.
+    expect(np.isIncrementalAppendEligible(null, 0, '', 0, undefined)).toBe(true);
+    expect(np.isIncrementalAppendEligible(null, 0, searchKey(needle), 0, undefined)).toBe(false);
+  });
+
+  test('keys a search by what it paints, ignoring blank and invalid keywords', () => {
+    expect(searchKey([])).toBe('');
+    expect(searchKey([{ query: '   ', colorIdx: 0 }])).toBe('');
+    expect(searchKey([{ query: '[', colorIdx: 0 }], { options: { regex: true } })).toBe('');
+    expect(searchKey([{ query: '[', colorIdx: 0 }, { query: 'api', colorIdx: 1 }], { options: { regex: true } })).not.toBe('');
+    expect(np.getSearchRenderKey(null)).toBe('');
+    const base = searchKey([{ query: 'api', colorIdx: 0 }]);
+    expect(base).not.toBe('');
+    expect(searchKey([{ query: 'api', colorIdx: 0 }])).toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 1 }])).not.toBe(base);
+    expect(searchKey([{ query: 'Api', colorIdx: 0 }])).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { matchesOnly: true })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { scope: { url: true } })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { options: { caseSensitive: true } })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }, { query: '', colorIdx: 1 }])).not.toBe(base);
   });
 
   test('re-evaluates changed state instead of trusting an earlier decision', () => {
     const schedulingState = { sort: null, filters: 0, keywords: [] };
-    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords)).toBe(true);
-    schedulingState.keywords.push({ query: 'changed before flush' });
-    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords)).toBe(false);
+    const rendered = [];
+    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords, 0, rendered)).toBe(true);
+    schedulingState.keywords.push({ query: 'changed before flush', colorIdx: 0 });
+    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords, 0, rendered)).toBe(false);
+  });
+
+  describe('search matcher memo', () => {
+    const scope = { url: true, reqBody: true, resBody: true, reqHeaders: false, resHeaders: false };
+    const options = { caseSensitive: false, regex: false, wholeWord: false };
+    const makeRow = (extra = {}) => ({
+      url: 'https://example.test/api', domain: 'example.test', path: '/api', method: 'GET', status: 200,
+      type: 'json', requestHeaders: [], responseHeaders: [], responseContentState: 'cached',
+      responseContent: '{"token":"alpha"}', responseContentText: '{"token":"alpha"}', ...extra,
+    });
+
+    test('answers like deepSearchMatch', () => {
+      const row = makeRow();
+      const matcher = np.createSearchMatcher(null, scope, options, ['alpha', 'beta', 'api']);
+      for (const query of ['alpha', 'beta', 'api']) {
+        expect(matcher.matches(row, query)).toBe(np.deepSearchMatch(row, query, scope, options));
+      }
+    });
+
+    test('reuses an answer while the searched fields are unchanged', () => {
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      // A cached answer survives a write the search cannot see.
+      row.size = 999;
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      expect(second.memo.rows.size).toBe(0);
+      expect(second.matches(row, 'alpha')).toBe(true);
+      expect(second.memo.rows.get(row)).toBe(first.memo.rows.get(row));
+    });
+
+    test('searches a row again when a searched field changes', () => {
+      const cases = [
+        (row) => { row.responseContentText = '{"token":"beta"}'; row.responseContent = row.responseContentText; },
+        (row) => { row.responseContent = null; row.responseContentText = null; row.responseContentState = 'evicted'; },
+        (row) => { row.url = 'https://example.test/other'; },
+        (row) => { row.status = 503; },
+        (row) => { row.failureReason = 'net::ERR_FAILED'; },
+        (row) => { row.requestPostData = { text: 'alpha=1' }; },
+        (row) => { row.responseHeaders = [{ name: 'x-alpha', value: '1' }]; },
+        (row) => { row.responseContentEncoding = 'base64'; },
+      ];
+      for (const change of cases) {
+        const row = makeRow();
+        const first = np.createSearchMatcher(null, { ...scope, resHeaders: true }, options, ['alpha']);
+        first.matches(row, 'alpha');
+        change(row);
+        const second = np.createSearchMatcher(first.memo, { ...scope, resHeaders: true }, options, ['alpha']);
+        expect(second.matches(row, 'alpha')).toBe(np.deepSearchMatch(row, 'alpha', { ...scope, resHeaders: true }, options));
+        expect(second.memo.rows.get(row)).not.toBe(first.memo.rows.get(row));
+      }
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      row.responseContent = null;
+      row.responseContentText = null;
+      expect(np.createSearchMatcher(first.memo, scope, options, ['alpha']).matches(row, 'alpha')).toBe(false);
+    });
+
+    test('lists the rows whose searched fields changed since the previous refresh', () => {
+      const unchanged = makeRow();
+      const changed = makeRow();
+      const added = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      first.matches(unchanged, 'alpha');
+      first.matches(changed, 'alpha');
+      expect(first.changedRows).toEqual([]);
+      changed.responseHeaders = [{ name: 'x-new', value: '1' }];
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      for (const row of [unchanged, changed, added]) second.matches(row, 'alpha');
+      // A row the previous refresh never saw is painted fresh, so it is not listed.
+      expect(second.changedRows).toEqual([changed]);
+    });
+
+    test('starts over when the scope or options change', () => {
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      const urlOnly = np.createSearchMatcher(first.memo, { ...scope, resBody: false }, options, ['alpha']);
+      expect(urlOnly.matches(row, 'alpha')).toBe(false);
+      const caseSensitive = np.createSearchMatcher(first.memo, scope, { ...options, caseSensitive: true }, ['ALPHA']);
+      expect(caseSensitive.matches(row, 'ALPHA')).toBe(false);
+    });
+
+    test('keeps only the rows and queries of the current refresh', () => {
+      const kept = makeRow();
+      const dropped = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha', 'beta']);
+      first.matches(kept, 'alpha');
+      first.matches(kept, 'beta');
+      first.matches(dropped, 'alpha');
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      second.matches(kept, 'alpha');
+      expect([...second.memo.rows.keys()]).toEqual([kept]);
+      expect([...second.memo.rows.get(kept).results.keys()]).toEqual(['alpha']);
+    });
   });
 
   test('returns only missing rows for one append batch', () => {
@@ -5342,6 +5482,173 @@ describe('status class statistics', () => {
       .toEqual(['2xx', '3xx', '4xx', '5xx', 'other', 'other', 'other']);
     expect(np.classifyRequestFacet({ status: 0, _pendingRequest: true })).toBe('pending');
     expect(np.classifyRequestFacet({ status: 200, _pendingRequest: false })).toBe('2xx');
+  });
+
+  describe('failed requests', () => {
+    const failedEntry = (status, error, content = { mimeType: 'x-unknown', size: 0 }) => ({
+      startedDateTime: '2026-01-01T00:00:00.000Z',
+      time: 2,
+      request: { method: 'GET', url: 'https://example.test/failed', headers: [] },
+      response: { status, statusText: status ? 'OK' : '', headers: [], content, _error: error },
+    });
+
+    test('reads the DevTools network error and keeps a status code a CORS block left', () => {
+      const refused = np.buildRowFromRequest(failedEntry(0, 'net::ERR_CONNECTION_REFUSED'), 1);
+      expect(refused).toMatchObject({
+        failureReason: 'net::ERR_CONNECTION_REFUSED',
+        status: 0,
+        responseContentState: 'unavailable',
+        responseContentReason: 'The request failed, so there is no response body.',
+      });
+      const cors = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 2);
+      expect(cors).toMatchObject({ failureReason: 'net::ERR_FAILED', status: 200 });
+      expect(np.classifyRequestFacet(cors)).toBe('other');
+      expect(np.classifyRequestFacet({ ...cors, _pendingRequest: true })).toBe('pending');
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 3);
+      expect(ok).toMatchObject({ failureReason: '', responseContentState: 'not-loaded', responseContentReason: '' });
+      expect(np.classifyRequestFacet(ok)).toBe('2xx');
+      expect(np.buildRowFromRequest(failedEntry(0, ' net::ERR_ABORTED '), 4).failureReason).toBe('net::ERR_ABORTED');
+      expect(np.buildRowFromRequest(failedEntry(0, 'x'.repeat(500)), 5).failureReason).toHaveLength(200);
+      expect(np.buildRowFromRequest(failedEntry(0, 42), 6).failureReason).toBe('');
+      // A HAR that kept a body for a failed request still shows that body.
+      expect(np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED', { mimeType: 'text/plain', size: 2, text: 'ok' }), 7))
+        .toMatchObject({ failureReason: 'net::ERR_FAILED', responseContentState: 'pending-admission', responseContent: 'ok' });
+    });
+
+    test('counts failed requests as errors in the overview', () => {
+      const rows = [
+        { clientStartEpoch: 0, duration: 10, status: 200 },
+        { clientStartEpoch: 0, duration: 10, status: 200, failureReason: 'net::ERR_FAILED' },
+        { clientStartEpoch: 0, duration: 10, status: 0, failureReason: 'net::ERR_ABORTED', _pendingRequest: true },
+      ];
+      const model = np.computeTrafficTimeline(rows);
+      expect(model.bins[0]).toEqual({ start: 0, end: 1, count: 3, errors: 1 });
+      expect(model.peak).toMatchObject({ start: 0, errors: 1 });
+      expect(rows.map((row) => np.buildOverviewRequestEntry(row, model.range).statusClass))
+        .toEqual(['2xx', 'failed', 'pending']);
+    });
+
+    test('carries the network error through export, import, sanitizing and the pop-out', () => {
+      const row = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 1);
+      const har = np.buildHarLogFromRows([row]);
+      const [exported] = har.log.entries;
+      expect(exported.response._error).toBe('net::ERR_FAILED');
+      expect(exported.response.content._networkPlus).toEqual({
+        status: 'unavailable',
+        reason: 'The request failed, so there is no response body.',
+      });
+      const imported = np.normalizeHarEntry(exported);
+      expect(imported.response._error).toBe('net::ERR_FAILED');
+      expect(np.buildRowFromRequest(imported, 2)).toMatchObject({ failureReason: 'net::ERR_FAILED', status: 200 });
+      expect(np.sanitizeHar(har).log.entries[0].response._error).toBe('net::ERR_FAILED');
+      // Sanitized output keeps only a network error code, never other text.
+      const free = np.sanitizeHar({ log: { entries: [{ ...exported, response: { ...exported.response, _error: 'token=abc' } }] } });
+      expect(free.log.entries[0].response).not.toHaveProperty('_error');
+      const wire = np.serializeRowForMirror(row);
+      expect(wire.response._error).toBe('net::ERR_FAILED');
+      expect(np.buildRowFromRequest(np.buildMirrorEntryFromWire(wire), 3).failureReason).toBe('net::ERR_FAILED');
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 4);
+      expect(np.buildHarLogFromRows([ok]).log.entries[0].response).not.toHaveProperty('_error');
+      expect(np.serializeRowForMirror(ok).response).not.toHaveProperty('_error');
+      expect(np.normalizeHarEntry(failedEntry(200, null)).response).not.toHaveProperty('_error');
+      for (const error of ['net::err_failed', 'net::ERR_' + 'X'.repeat(65), 'ERR_FAILED', 'net::ERR_FAILED extra']) {
+        const other = np.sanitizeHar({ log: { entries: [{ ...exported, response: { ...exported.response, _error: error } }] } });
+        expect(other.log.entries[0].response).not.toHaveProperty('_error');
+      }
+    });
+
+    test('names the failure in copies, the hosts summary and request search', () => {
+      const cors = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 1);
+      const aborted = np.buildRowFromRequest(failedEntry(0, 'net::ERR_ABORTED'), 2);
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 3);
+      expect(np.buildClipboardPayload('summary', cors).text).toContain('Status: Failed (net::ERR_FAILED · HTTP 200 OK)');
+      expect(np.buildClipboardPayload('summary', aborted).text).toContain('Status: Canceled (net::ERR_ABORTED)');
+      expect(np.buildClipboardPayload('summary', ok).text).toContain('Status: 200 OK');
+      expect(np.buildClipboardPayload('markdown', cors).text).toContain('| Status | Failed (net::ERR_FAILED · HTTP 200 OK) |');
+      expect(np.formatRowsMarkdownTable([aborted, ok])).toContain('| Canceled (net::ERR_ABORTED) |');
+      // Copies keep only a network error code from an imported HAR.
+      const imported = { ...cors, failureReason: 'see https://example.test/?token=abc' };
+      expect(np.buildClipboardPayload('summary', imported).text).toContain('Status: 200 OK');
+      expect(np.buildClipboardPayload('summary', { ...aborted, _pendingRequest: true }).text).toContain('Status: 0');
+      expect(np.computeDomainSummary([cors, aborted, ok, { ...aborted, _pendingRequest: true }]))
+        .toEqual([{ domain: 'example.test', count: 4, totalBytes: 0, errorCount: 2 }]);
+      const scope = { url: true, reqBody: false, resBody: false, reqHeaders: false, resHeaders: false };
+      expect(np.deepSearchMatch(cors, 'ERR_FAILED', scope)).toBe(true);
+      expect(np.deepSearchMatch(ok, 'ERR_FAILED', scope)).toBe(false);
+    });
+  });
+
+  describe('responses served without the network', () => {
+    // Chrome 158 HAR: a disk-cache hit has _fromCache 'disk' and bodySize 0, a
+    // reload's memory-cache hit _fromCache 'memory', and a service worker's
+    // answer response._fetchedViaServiceWorker true with bodySize -1.
+    const servedEntry = (extra = {}, response = {}) => ({
+      startedDateTime: '2026-01-01T00:00:00.000Z',
+      time: 1,
+      ...extra,
+      request: { method: 'GET', url: 'https://example.test/cached?q=1', headers: [] },
+      response: { status: 200, statusText: 'OK', headers: [], bodySize: 0, content: { mimeType: 'application/json', size: 15 }, ...response },
+    });
+
+    test('reads where Chrome says the response came from, in the DevTools order', () => {
+      expect(np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1)).toMatchObject({ servedFrom: 'disk', size: 15 });
+      expect(np.buildRowFromRequest(servedEntry({ _fromCache: 'memory' }), 2).servedFrom).toBe('memory');
+      expect(np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 3).servedFrom)
+        .toBe('service-worker');
+      expect(np.getRequestServedFrom(servedEntry({ _fromCache: 'memory' }, { _fetchedViaServiceWorker: true }))).toBe('memory');
+      expect(np.getRequestServedFrom(servedEntry({ _fromCache: 'disk' }, { _fetchedViaServiceWorker: true }))).toBe('service-worker');
+      expect(np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 4)).toMatchObject({ servedFrom: '', size: 25 });
+      for (const extra of [{ _fromCache: 'Disk' }, { _fromCache: true }, { _fromCache: 'prefetch' }]) {
+        expect(np.getRequestServedFrom(servedEntry(extra))).toBe('');
+      }
+      expect(np.getRequestServedFrom(servedEntry({}, { _fetchedViaServiceWorker: 'true' }))).toBe('');
+      expect(np.getRequestServedFrom(null)).toBe('');
+    });
+
+    test('names the source in copies and leaves it out of the transferred bytes', () => {
+      const disk = np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1);
+      const worker = np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 2);
+      const network = np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 3);
+      expect(np.formatRowSizeText(disk)).toBe('15 B (disk cache)');
+      expect(np.formatRowSizeText({ ...disk, servedFrom: 'memory' })).toBe('15 B (memory cache)');
+      expect(np.formatRowSizeText(worker)).toBe('15 B (service worker)');
+      expect(np.formatRowSizeText(network)).toBe('25 B');
+      expect(np.formatRowSizeText({ ...network, servedFrom: 'elsewhere' })).toBe('25 B');
+      expect(np.buildClipboardPayload('summary', disk).text).toContain('Size: 15 B (disk cache)');
+      expect(np.buildClipboardPayload('summary', network).text).toContain('Size: 25 B');
+      expect(np.buildClipboardPayload('markdown', worker).text).toContain('| Size | 15 B (service worker) |');
+      expect(np.formatRowsMarkdownTable([disk, network])).toContain('| 15 B (disk cache) |');
+      expect([disk, worker, network].map(np.getTransferredBytes)).toEqual([0, 0, 25]);
+      expect(np.planDetailsSummary(disk)).toMatchObject({ size: '15 B', servedFrom: 'disk' });
+      expect(np.planDetailsSummary(network).servedFrom).toBe('');
+    });
+
+    test('carries the source through export, import, sanitizing and the pop-out', () => {
+      const rows = [
+        np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1),
+        np.buildRowFromRequest(servedEntry({ _fromCache: 'memory' }), 2),
+        np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 3),
+        np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 4),
+      ];
+      const har = np.buildHarLogFromRows(rows);
+      const pick = (entry) => [entry._fromCache, entry.response._fetchedViaServiceWorker];
+      expect(har.log.entries.map(pick)).toEqual([['disk', undefined], ['memory', undefined], [undefined, true], [undefined, undefined]]);
+      expect(har.log.entries[3]).not.toHaveProperty('_fromCache');
+      expect(har.log.entries[3].response).not.toHaveProperty('_fetchedViaServiceWorker');
+      const imported = har.log.entries.map((entry, index) => np.buildRowFromRequest(np.normalizeHarEntry(entry), 10 + index));
+      expect(imported.map((row) => row.servedFrom)).toEqual(['disk', 'memory', 'service-worker', '']);
+      expect(np.sanitizeHar(har).log.entries.map(pick)).toEqual(har.log.entries.map(pick));
+      // Sanitized output keeps only Chrome's own values.
+      const odd = np.sanitizeHar({ log: { entries: [{ ...har.log.entries[0], _fromCache: 'token=abc',
+        response: { ...har.log.entries[0].response, _fetchedViaServiceWorker: 'yes' } }] } });
+      expect(odd.log.entries[0]).not.toHaveProperty('_fromCache');
+      expect(odd.log.entries[0].response).not.toHaveProperty('_fetchedViaServiceWorker');
+      expect(np.normalizeHarEntry({ ...har.log.entries[0], _fromCache: 'token=abc' })).not.toHaveProperty('_fromCache');
+      const mirrored = rows.map((row) => np.buildRowFromRequest(np.buildMirrorEntryFromWire(np.serializeRowForMirror(row)), row.id));
+      expect(mirrored.map((row) => row.servedFrom)).toEqual(['disk', 'memory', 'service-worker', '']);
+      expect(np.serializeRowForMirror(rows[3])).not.toHaveProperty('_fromCache');
+      expect(np.serializeRowForMirror(rows[3]).response).not.toHaveProperty('_fetchedViaServiceWorker');
+    });
   });
 
   test.each([
@@ -8308,6 +8615,128 @@ describe('navigation body persistence', () => {
       'The inspected page navigated away before this response body was retrieved.',
     );
   });
+
+  const navigatedEntry = (url, overrides = {}) => ({
+    startedDateTime: '2026-12-06T01:02:03.004Z',
+    time: 10,
+    request: { method: 'GET', url, headers: [] },
+    response: { status: 200, statusText: 'OK', headers: [], bodySize: 5, content: { mimeType: 'text/plain', size: 5 } },
+    timings: {},
+    ...overrides,
+  });
+  const navigatedRow = (url, id, overrides) => {
+    const row = np.buildRowFromRequest({ ...navigatedEntry(url, overrides), getContent: () => {} }, id);
+    np.markUnfetchedRowsForNavigation([row]);
+    return row;
+  };
+  const body = (content, encoding = '') => ({ content, encoding });
+
+  test('reads back a navigated body only when the capture names its request unambiguously', async () => {
+    const base = 'https://example.test/spa/';
+    const named = navigatedRow(base + 'named', 1);
+    const repeated = navigatedRow(base + 'repeated', 2);
+    const otherStart = navigatedRow(base + 'other-start', 3);
+    const otherMethod = navigatedRow(base + 'other-method', 4);
+    const unlisted = navigatedRow(base + 'unlisted', 5);
+    const empty = navigatedRow(base + 'empty', 6, {
+      response: { status: 204, statusText: 'No Content', headers: [], bodySize: 0, content: { mimeType: 'text/plain', size: 0 } },
+    });
+    const largeSize = np.MAX_RESPONSE_BODY_BYTES + 1;
+    const large = navigatedRow(base + 'large', 7, {
+      response: { status: 200, statusText: 'OK', headers: [], bodySize: largeSize, content: { mimeType: 'text/plain', size: largeSize } },
+    });
+    const loading = np.buildRowFromRequest({ ...navigatedEntry(base + 'loading'), getContent: () => {} }, 8);
+    loading.responseContentState = 'loading';
+    const rows = [named, repeated, otherStart, otherMethod, unlisted, empty, large, loading];
+    const entries = [
+      navigatedEntry(base + 'named'),
+      navigatedEntry(base + 'repeated'),
+      navigatedEntry(base + 'repeated', { startedDateTime: '2026-12-06T01:02:04.000Z' }),
+      navigatedEntry(base + 'other-start', { startedDateTime: '2026-12-06T01:02:05.000Z' }),
+      navigatedEntry(base + 'other-method', { request: { method: 'POST', url: base + 'other-method', headers: [] } }),
+      navigatedEntry(base + 'empty'),
+      navigatedEntry(base + 'large'),
+      navigatedEntry(base + 'loading'),
+    ];
+
+    expect(np.planNavigatedBodyReads(rows, entries)).toEqual([named]);
+    expect(np.restoreNavigatedBodies(rows, rows.map(() => body('hello')), entries)).toEqual([named]);
+    expect(named.responseContentState).toBe('not-loaded');
+    expect(named.responseContentReason).toBe('');
+    for (const row of [repeated, otherStart, otherMethod, unlisted, empty, large]) {
+      expect(row.responseContentState).toBe('unavailable');
+      expect(row.responseContentReason).toBe(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+      expect(row._reqObj).toBeNull();
+    }
+    expect(loading.responseContentState).toBe('loading');
+    await expect(np.cacheResponseContent(named)).resolves.toBe(named);
+    expect(named.responseContent).toBe('hello');
+    // A row is read back once; later calls leave it alone.
+    expect(np.planNavigatedBodyReads(rows, entries)).toEqual([]);
+    expect(np.restoreNavigatedBodies(rows, rows.map(() => body('hello')), entries)).toEqual([]);
+    expect(np.planNavigatedBodyReads(undefined, undefined)).toEqual([]);
+    expect(np.restoreNavigatedBodies(undefined, undefined, undefined)).toEqual([]);
+  });
+
+  test('a body read back is dropped when the HAR read after it names another request or none', () => {
+    const url = 'https://example.test/spa/again';
+    const before = [navigatedEntry(url)];
+    const replaced = navigatedRow(url, 21);
+    expect(np.planNavigatedBodyReads([replaced], before)).toEqual([replaced]);
+    // A same-URL request that started while the body was read may own it.
+    const after = before.concat(navigatedEntry(url, { startedDateTime: '2026-12-06T01:02:09.000Z' }));
+    expect(np.restoreNavigatedBodies([replaced], [body('hello')], after)).toEqual([]);
+    // A new document drops the request from the log.
+    expect(np.restoreNavigatedBodies([replaced], [body('hello')], [])).toEqual([]);
+    // DevTools did not answer the body read.
+    expect(np.restoreNavigatedBodies([replaced], [null], before)).toEqual([]);
+    expect(replaced.responseContentState).toBe('unavailable');
+    expect(replaced.responseContentReason).toBe(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+    expect(replaced._reqObj).toBeNull();
+  });
+
+  test('a body read back with another size stays a navigation loss', async () => {
+    const url = 'https://example.test/spa/changed';
+    const changed = navigatedRow(url, 11);
+    expect(np.restoreNavigatedBodies([changed], [body('hello, world')], [navigatedEntry(url)])).toEqual([]);
+    expect(changed.responseContentState).toBe('unavailable');
+    expect(changed.responseContentReason).toBe(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+    await expect(np.cacheResponseContent(changed)).rejects.toThrow(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+
+    const imageUrl = 'https://example.test/spa/pixel.png';
+    const imageResponse = {
+      response: { status: 200, statusText: 'OK', headers: [], bodySize: 4, content: { mimeType: 'image/png', size: 4 } },
+    };
+    const image = navigatedRow(imageUrl, 12, imageResponse);
+    expect(np.restoreNavigatedBodies(
+      [image],
+      [body('AAECAw==', 'base64')],
+      [navigatedEntry(imageUrl, imageResponse)],
+    )).toEqual([image]);
+    await expect(np.cacheResponseContent(image)).resolves.toBe(image);
+    expect(image.responseContentEncoding).toBe('base64');
+
+    const textUrl = 'https://example.test/spa/kana';
+    const kana = { response: { status: 200, statusText: 'OK', headers: [], bodySize: 6, content: { mimeType: 'text/plain', size: 6 } } };
+    const text = navigatedRow(textUrl, 13, kana);
+    expect(np.restoreNavigatedBodies([text], [body('かな')], [navigatedEntry(textUrl, kana)])).toEqual([text]);
+    await expect(np.cacheResponseContent(text)).resolves.toBe(text);
+    expect(text.responseContent).toBe('かな');
+  });
+
+  test('a body read back survives a later URL change and is let go once cached', async () => {
+    const url = 'https://example.test/spa/held';
+    const held = navigatedRow(url, 14);
+    expect(np.restoreNavigatedBodies([held], [body('hello')], [navigatedEntry(url)])).toEqual([held]);
+    const reader = held._reqObj;
+    expect(np.markUnfetchedRowsForNavigation([held])).toEqual([]);
+    expect(held._reqObj).toBe(reader);
+    expect(held.responseContentState).toBe('not-loaded');
+    await expect(np.cacheResponseContent(held)).resolves.toBe(held);
+    expect(held.responseContent).toBe('hello');
+    const after = await new Promise((resolve) => reader.getContent((content) => resolve(content)));
+    expect(after).toBeNull();
+  });
 });
 
 describe('selected-rows export scope', () => {
@@ -11036,6 +11465,7 @@ describe('planDetailsSummary', () => {
       status: { code: 503, text: '503 Service Unavailable', statusClass: '5xx' },
       contentType: 'application/json',
       size: '1.5 KB',
+      servedFrom: '',
       duration: '2.45 s',
       protocol: 'HTTP/2',
       operation: '',
@@ -11091,6 +11521,7 @@ describe('planDetailsSummary', () => {
       status: null,
       contentType: '',
       size: '',
+      servedFrom: '',
       duration: '',
       protocol: '',
       operation: 'GetViewer',

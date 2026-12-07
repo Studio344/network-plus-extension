@@ -1113,6 +1113,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a search active while traffic streams appends rows and repaints only rows whose matches changed',
+    },
+    {
+      skipped: true,
       title: 'auto-scroll follows live requests after Clear and Undo until the reader scrolls upward',
     },
     {
@@ -1194,6 +1198,18 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a URL change that keeps the page reads unread bodies back from DevTools page resources',
+    },
+    {
+      skipped: true,
+      title: 'a body read already under way when the URL changes is read back too',
+    },
+    {
+      skipped: true,
+      title: 'the sorted column header stays pinned with the others while the rows scroll',
+    },
+    {
+      skipped: true,
       title: 'request search finds archived response text outside the list filters and opens it without clearing them',
     },
     {
@@ -1215,6 +1231,42 @@ test('retains the local-only skip when no browser executable is discoverable', (
     {
       skipped: true,
       title: 'pending requests update the same row and remain consistent across Clear and Undo',
+    },
+    {
+      skipped: true,
+      title: 'requests DevTools finished before the panel opened are seeded once and finish in place',
+    },
+    {
+      skipped: true,
+      title: 'failed requests show Failed or Canceled, count as Other, and explain the missing body',
+    },
+    {
+      skipped: true,
+      title: 'responses from a cache or a service worker say so and stay out of the transferred total',
+    },
+    {
+      skipped: true,
+      title: 'Pause or Clear before the first sample answers keeps earlier requests out',
+    },
+    {
+      skipped: true,
+      title: 'responses DevTools has not finished show as receiving rows and finish in place',
+    },
+    {
+      skipped: true,
+      title: 'a receiving row whose status changes in place is repainted for an active search',
+    },
+    {
+      skipped: true,
+      title: 'receiving rows never duplicate reported requests and respect Pause, Clear and navigation',
+    },
+    {
+      skipped: true,
+      title: 'receiving rows survive Clear and Undo, settle when DevTools drops them, and skip ambiguous keys',
+    },
+    {
+      skipped: true,
+      title: 'the stored language applies quietly on load and a change in Settings is announced',
     },
     {
       skipped: true,
