@@ -3929,8 +3929,28 @@ describe('formatRowSummary', () => {
 
 
 describe('scale trust helpers', () => {
-  const eligible = (sort, activeFilterCount = 0, keywords = [], renderedActiveFilterCount = activeFilterCount) =>
-    np.isIncrementalAppendEligible(sort, activeFilterCount, keywords, renderedActiveFilterCount);
+  const searchKey = (keywords, extra = {}) =>
+    np.getSearchRenderKey({
+      keywords,
+      options: { caseSensitive: false, regex: false, wholeWord: false },
+      scope: { url: true, reqBody: true, resBody: true },
+      matchesOnly: false,
+      ...extra,
+    });
+  const eligible = (
+    sort,
+    activeFilterCount = 0,
+    keywords = [],
+    renderedActiveFilterCount = activeFilterCount,
+    renderedKeywords = keywords,
+  ) =>
+    np.isIncrementalAppendEligible(
+      sort,
+      activeFilterCount,
+      searchKey(keywords),
+      renderedActiveFilterCount,
+      searchKey(renderedKeywords),
+    );
 
   test('allows natural order with no sort or ID ascending', () => {
     expect(eligible(null)).toBe(true);
@@ -3952,18 +3972,138 @@ describe('scale trust helpers', () => {
     expect(eligible({ colId: 'id', direction: 'asc' }, 0, [], 0)).toBe(true);
   });
 
-  test('rejects active search keywords but ignores blank rows', () => {
-    expect(eligible(null, 0, [{ query: 'needle' }])).toBe(false);
-    expect(eligible(null, 0, [{ query: '   ' }])).toBe(true);
-    expect(np.isIncrementalAppendEligible(null, 0, [{ query: '[' }], 0, { regex: true })).toBe(true);
-    expect(np.isIncrementalAppendEligible(null, 0, [{ query: '[' }, { query: 'api' }], 0, { regex: true })).toBe(false);
+  test('appends under the search the rows were rendered for', () => {
+    const needle = [{ query: 'needle', colorIdx: 0 }];
+    expect(eligible(null, 0, needle)).toBe(true);
+    expect(eligible(null, 0, needle, 0, [])).toBe(false);
+    expect(eligible(null, 0, [], 0, needle)).toBe(false);
+    expect(eligible(null, 0, needle, 0, [{ query: 'needl', colorIdx: 0 }])).toBe(false);
+    expect(eligible({ colId: 'status', direction: 'asc' }, 0, needle)).toBe(false);
+    expect(eligible(null, 1, needle)).toBe(false);
+    // A rendered key that was never recorded counts as no search.
+    expect(np.isIncrementalAppendEligible(null, 0, '', 0, undefined)).toBe(true);
+    expect(np.isIncrementalAppendEligible(null, 0, searchKey(needle), 0, undefined)).toBe(false);
+  });
+
+  test('keys a search by what it paints, ignoring blank and invalid keywords', () => {
+    expect(searchKey([])).toBe('');
+    expect(searchKey([{ query: '   ', colorIdx: 0 }])).toBe('');
+    expect(searchKey([{ query: '[', colorIdx: 0 }], { options: { regex: true } })).toBe('');
+    expect(searchKey([{ query: '[', colorIdx: 0 }, { query: 'api', colorIdx: 1 }], { options: { regex: true } })).not.toBe('');
+    expect(np.getSearchRenderKey(null)).toBe('');
+    const base = searchKey([{ query: 'api', colorIdx: 0 }]);
+    expect(base).not.toBe('');
+    expect(searchKey([{ query: 'api', colorIdx: 0 }])).toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 1 }])).not.toBe(base);
+    expect(searchKey([{ query: 'Api', colorIdx: 0 }])).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { matchesOnly: true })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { scope: { url: true } })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { options: { caseSensitive: true } })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }, { query: '', colorIdx: 1 }])).not.toBe(base);
   });
 
   test('re-evaluates changed state instead of trusting an earlier decision', () => {
     const schedulingState = { sort: null, filters: 0, keywords: [] };
-    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords)).toBe(true);
-    schedulingState.keywords.push({ query: 'changed before flush' });
-    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords)).toBe(false);
+    const rendered = [];
+    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords, 0, rendered)).toBe(true);
+    schedulingState.keywords.push({ query: 'changed before flush', colorIdx: 0 });
+    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords, 0, rendered)).toBe(false);
+  });
+
+  describe('search matcher memo', () => {
+    const scope = { url: true, reqBody: true, resBody: true, reqHeaders: false, resHeaders: false };
+    const options = { caseSensitive: false, regex: false, wholeWord: false };
+    const makeRow = (extra = {}) => ({
+      url: 'https://example.test/api', domain: 'example.test', path: '/api', method: 'GET', status: 200,
+      type: 'json', requestHeaders: [], responseHeaders: [], responseContentState: 'cached',
+      responseContent: '{"token":"alpha"}', responseContentText: '{"token":"alpha"}', ...extra,
+    });
+
+    test('answers like deepSearchMatch', () => {
+      const row = makeRow();
+      const matcher = np.createSearchMatcher(null, scope, options, ['alpha', 'beta', 'api']);
+      for (const query of ['alpha', 'beta', 'api']) {
+        expect(matcher.matches(row, query)).toBe(np.deepSearchMatch(row, query, scope, options));
+      }
+    });
+
+    test('reuses an answer while the searched fields are unchanged', () => {
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      // A cached answer survives a write the search cannot see.
+      row.size = 999;
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      expect(second.memo.rows.size).toBe(0);
+      expect(second.matches(row, 'alpha')).toBe(true);
+      expect(second.memo.rows.get(row)).toBe(first.memo.rows.get(row));
+    });
+
+    test('searches a row again when a searched field changes', () => {
+      const cases = [
+        (row) => { row.responseContentText = '{"token":"beta"}'; row.responseContent = row.responseContentText; },
+        (row) => { row.responseContent = null; row.responseContentText = null; row.responseContentState = 'evicted'; },
+        (row) => { row.url = 'https://example.test/other'; },
+        (row) => { row.status = 503; },
+        (row) => { row.failureReason = 'net::ERR_FAILED'; },
+        (row) => { row.requestPostData = { text: 'alpha=1' }; },
+        (row) => { row.responseHeaders = [{ name: 'x-alpha', value: '1' }]; },
+        (row) => { row.responseContentEncoding = 'base64'; },
+      ];
+      for (const change of cases) {
+        const row = makeRow();
+        const first = np.createSearchMatcher(null, { ...scope, resHeaders: true }, options, ['alpha']);
+        first.matches(row, 'alpha');
+        change(row);
+        const second = np.createSearchMatcher(first.memo, { ...scope, resHeaders: true }, options, ['alpha']);
+        expect(second.matches(row, 'alpha')).toBe(np.deepSearchMatch(row, 'alpha', { ...scope, resHeaders: true }, options));
+        expect(second.memo.rows.get(row)).not.toBe(first.memo.rows.get(row));
+      }
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      row.responseContent = null;
+      row.responseContentText = null;
+      expect(np.createSearchMatcher(first.memo, scope, options, ['alpha']).matches(row, 'alpha')).toBe(false);
+    });
+
+    test('lists the rows whose searched fields changed since the previous refresh', () => {
+      const unchanged = makeRow();
+      const changed = makeRow();
+      const added = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      first.matches(unchanged, 'alpha');
+      first.matches(changed, 'alpha');
+      expect(first.changedRows).toEqual([]);
+      changed.responseHeaders = [{ name: 'x-new', value: '1' }];
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      for (const row of [unchanged, changed, added]) second.matches(row, 'alpha');
+      // A row the previous refresh never saw is painted fresh, so it is not listed.
+      expect(second.changedRows).toEqual([changed]);
+    });
+
+    test('starts over when the scope or options change', () => {
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      const urlOnly = np.createSearchMatcher(first.memo, { ...scope, resBody: false }, options, ['alpha']);
+      expect(urlOnly.matches(row, 'alpha')).toBe(false);
+      const caseSensitive = np.createSearchMatcher(first.memo, scope, { ...options, caseSensitive: true }, ['ALPHA']);
+      expect(caseSensitive.matches(row, 'ALPHA')).toBe(false);
+    });
+
+    test('keeps only the rows and queries of the current refresh', () => {
+      const kept = makeRow();
+      const dropped = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha', 'beta']);
+      first.matches(kept, 'alpha');
+      first.matches(kept, 'beta');
+      first.matches(dropped, 'alpha');
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      second.matches(kept, 'alpha');
+      expect([...second.memo.rows.keys()]).toEqual([kept]);
+      expect([...second.memo.rows.get(kept).results.keys()]).toEqual(['alpha']);
+    });
   });
 
   test('returns only missing rows for one append batch', () => {

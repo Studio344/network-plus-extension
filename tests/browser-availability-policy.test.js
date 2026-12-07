@@ -1113,6 +1113,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a search active while traffic streams appends rows and repaints only rows whose matches changed',
+    },
+    {
+      skipped: true,
       title: 'auto-scroll follows live requests after Clear and Undo until the reader scrolls upward',
     },
     {
@@ -1231,6 +1235,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     {
       skipped: true,
       title: 'responses DevTools has not finished show as receiving rows and finish in place',
+    },
+    {
+      skipped: true,
+      title: 'a receiving row whose status changes in place is repainted for an active search',
     },
     {
       skipped: true,
