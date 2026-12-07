@@ -8392,6 +8392,281 @@ browserTest(
 );
 
 browserTest(
+  'a same-document URL change keeps open WebSocket and SSE rows, and a new document still ends them',
+  async () => {
+    // DevTools reports pushState, replaceState and fragment changes through
+    // onNavigated too. The panel tells them apart by performance.timeOrigin.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__queues = { ws: [], sse: [] };
+        window.__navigation = [];
+        window.__origin = 1000.25;
+        window.__holdOrigin = false;
+        window.__heldOrigins = [];
+        window.__failReads = 0;
+        window.__wrapperless = false;
+        window.__holdDrains = false;
+        window.__heldDrains = [];
+        window.__drains = 0;
+        window.__wrappers = [];
+        chrome.devtools.network.onNavigated = { addListener: (listener) => window.__navigation.push(listener) };
+        chrome.devtools.inspectedWindow = { eval(source, callback) {
+          if (source.includes('function pageDrainStream')) {
+            window.__drains += 1;
+            const wire = JSON.stringify(window.__queues[source.includes('__networkPlusSSE__') ? 'sse' : 'ws'].splice(0));
+            if (window.__holdDrains) window.__heldDrains.push(() => callback(wire));
+            else callback(wire);
+          } else if (source.includes('performance.timeOrigin')) {
+            // The second read after an unanswered check names only a page
+            // that has the wrappers; __wrapperless stands for one without.
+            const wrappedOnly = source !== 'performance.timeOrigin';
+            const answer = (origin) => {
+              if (origin === 'error') callback(undefined, { isException: true, value: 'The inspected page is unavailable' });
+              else callback(wrappedOnly && window.__wrapperless ? null : origin);
+            };
+            if (window.__failReads > 0) {
+              window.__failReads -= 1;
+              answer('error');
+            } else if (window.__holdOrigin) window.__heldOrigins.push(answer);
+            else answer(window.__origin);
+          } else {
+            if (source.includes('function pageWebSocketWrapper')) window.__wrappers.push('ws');
+            if (source.includes('function pageEventSourceWrapper')) window.__wrappers.push('sse');
+            if (callback) callback(undefined);
+          }
+        } };
+      `,
+    });
+    // Each phase is its own evaluation so none nears the CDP command timeout.
+    const phase = (body) => evaluate(page.cdp, `(async () => {
+      const { sleep, waitFor, states, messages, push, open, navigate, holdOneDrainEach } = window.__phase;
+      ${body}
+    })()`, true);
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      await evaluate(page.cdp, `(() => {${WAIT_FOR_IN_PAGE}
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const states = () => rows().map((row) => row.querySelector('[data-col-id="status"]').textContent);
+        // The WebSocket row lists its frames under Messages; the SSE row
+        // keeps them as a transcript in the response Body.
+        const messages = async (index) => {
+          rows()[index].click();
+          await sleep(50);
+          if (index % 2 === 0) {
+            document.querySelector('#ws-tab-messages').click();
+            await sleep(50);
+            return Array.from(document.querySelectorAll('.ws-message-list .ws-message-snippet'), (item) => item.textContent);
+          }
+          document.querySelector('#res-tab-body').click();
+          await sleep(100);
+          return document.querySelector('#res-body').innerText.split('\\n').map((line) => line.trim())
+            .filter((line) => line.startsWith('↓')).map((line) => line.split(' ').slice(2).join(' '));
+        };
+        const push = (socketId, events) => {
+          for (const event of events) {
+            const at = Date.now();
+            window.__queues.ws.push({ socketId, at, ...event,
+              ...(event.url ? { url: 'wss://capture.example.test/socket/' + socketId } : {}) });
+            window.__queues.sse.push({ socketId, at, ...event,
+              ...(event.url ? { url: 'https://capture.example.test/events/' + socketId } : {}) });
+          }
+        };
+        const open = (socketId) => push(socketId, [{ kind: 'ws-open-attempt', url: true }, { kind: 'ws-open' },
+          { kind: 'ws-received', preview: 'before ' + socketId }]);
+        const navigate = () => window.__navigation.forEach((listener) => listener('https://capture.example.test/chat/next'));
+        const holdOneDrainEach = async () => {
+          window.__holdDrains = true;
+          if (!await waitFor(() => window.__heldDrains.length >= 2, 3000)) throw new Error('No drain was in flight');
+          window.__holdDrains = false;
+        };
+        window.__phase = { sleep, waitFor, states, messages, push, open, navigate, holdOneDrainEach };
+        return true;
+      })()`);
+      expect(await phase(`
+        const capture = document.querySelector('#wsCaptureBtn');
+        if (!await waitFor(() => !capture.hidden, 3000)) throw new Error('Stream capture is unavailable');
+        if (capture.getAttribute('aria-pressed') !== 'true') capture.click();
+        const sse = document.querySelector('#sseCaptureToggle');
+        sse.checked = true;
+        sse.dispatchEvent(new Event('change', { bubbles: true }));
+        open(1);
+        await waitFor(() => states().join() === 'Open,Open', 4000);
+        window.__wrappersBefore = window.__wrappers.length;
+        return states();
+      `)).toEqual(['Open', 'Open']);
+
+      // The same document: a drain answered during the check, and anything
+      // the page queued meanwhile, still reaches the open rows.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'in flight' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        push(1, [{ kind: 'ws-received', preview: 'during check' }]);
+        const drainsAtCheck = window.__drains;
+        await sleep(1300);
+        return { drains: window.__drains - drainsAtCheck, states: states() };
+      `)).toEqual({ drains: 0, states: ['Open', 'Open'] });
+      expect(await phase(`
+        window.__holdOrigin = false;
+        window.__heldOrigins.splice(0).forEach((answer) => answer(window.__origin));
+        let tries = 0;
+        while (tries < 30 && !(await messages(0)).includes('during check')) tries += 1;
+        while (tries < 60 && !(await messages(1)).includes('during check')) tries += 1;
+        return { states: states(), ws: await messages(0), sse: await messages(1),
+          wrappers: window.__wrappers.length - window.__wrappersBefore };
+      `)).toEqual({
+        states: ['Open', 'Open'],
+        ws: ['before 1', 'in flight', 'during check'],
+        sse: ['before 1', 'in flight', 'during check'],
+        wrappers: 0,
+      });
+
+      // Back-to-back navigations: only the latest check decides, and it takes
+      // over the drain answer the earlier one held.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'two checks' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        navigate();
+        const reads = window.__heldOrigins.splice(0);
+        window.__holdOrigin = false;
+        reads[0](9999.5);
+        await sleep(100);
+        const afterEarlier = states();
+        reads[1](window.__origin);
+        let tries = 0;
+        while (tries < 30 && !(await messages(0)).includes('two checks')) tries += 1;
+        while (tries < 60 && !(await messages(1)).includes('two checks')) tries += 1;
+        return { reads: reads.length, afterEarlier, states: states(), ws: await messages(0), sse: await messages(1) };
+      `)).toEqual({
+        reads: 2,
+        afterEarlier: ['Open', 'Open'],
+        states: ['Open', 'Open'],
+        ws: ['before 1', 'in flight', 'during check', 'two checks'],
+        sse: ['before 1', 'in flight', 'during check', 'two checks'],
+      });
+
+      // A new document: its open rows end, and an answer that was in flight
+      // for the old document is dropped.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'old document' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        window.__origin = 2000.5;
+        window.__holdOrigin = false;
+        window.__heldOrigins.splice(0).forEach((answer) => answer(window.__origin));
+        await waitFor(() => states().join() === 'Navigated,Navigated', 3000);
+        return { states: states(), ws: await messages(0), sse: await messages(1),
+          wrappers: window.__wrappers.slice(window.__wrappersBefore) };
+      `)).toEqual({
+        states: ['Navigated', 'Navigated'],
+        ws: ['before 1', 'in flight', 'during check', 'two checks'],
+        sse: ['before 1', 'in flight', 'during check', 'two checks'],
+        wrappers: ['ws', 'sse'],
+      });
+
+      // A failed read, a non-number and a check that never answers each count
+      // as a new document. After the failed read and the timeout, a second
+      // read names the new document, so its rows survive the next URL change.
+      expect(await phase(`
+        open(2);
+        await waitFor(() => states().slice(2).join() === 'Open,Open', 4000);
+        window.__origin = 2500.5;
+        window.__failReads = 1;
+        navigate();
+        await waitFor(() => states().slice(2).join() === 'Navigated,Navigated', 3000);
+        const failed = states().slice(2);
+        open(3);
+        await waitFor(() => states().slice(4).join() === 'Open,Open', 4000);
+        navigate();
+        await sleep(300);
+        return { failed, next: states().slice(4) };
+      `)).toEqual({ failed: ['Navigated', 'Navigated'], next: ['Open', 'Open'] });
+      expect(await phase(`
+        window.__origin = '2500.5';
+        navigate();
+        await waitFor(() => states().slice(4).join() === 'Navigated,Navigated', 3000);
+        return states().slice(4);
+      `)).toEqual(['Navigated', 'Navigated']);
+      expect(await phase(`
+        window.__origin = 3000.75;
+        navigate();
+        await sleep(200);
+        open(4);
+        await waitFor(() => states().slice(6).join() === 'Open,Open', 4000);
+        window.__holdOrigin = true;
+        navigate();
+        await sleep(500);
+        return states().slice(6);
+      `)).toEqual(['Open', 'Open']);
+      expect(await phase(`
+        await waitFor(() => states().slice(6).join() === 'Navigated,Navigated', 4000);
+        const timedOut = states().slice(6);
+        window.__holdOrigin = false;
+        const reads = window.__heldOrigins.splice(0);
+        reads.forEach((answer) => answer(window.__origin));
+        await sleep(200);
+        return { timedOut, reads: reads.length, all: states() };
+      `)).toEqual({ timedOut: ['Navigated', 'Navigated'], reads: 2, all: Array(8).fill('Navigated') });
+
+      // The late answer leaves nothing behind: drains resume for new rows,
+      // and the second read lets them survive the next URL change.
+      expect(await phase(`
+        open(5);
+        await waitFor(() => states().slice(8).join() === 'Open,Open', 4000);
+        navigate();
+        await sleep(300);
+        return { states: states().slice(8), ws: await messages(8), sse: await messages(9) };
+      `)).toEqual({ states: ['Open', 'Open'], ws: ['before 5'], sse: ['before 5'] });
+
+      // The second read counts only a page that has the wrappers, and only
+      // if no navigation was reported before it answered. Otherwise the
+      // document stays unknown and the next URL change ends the rows.
+      expect(await phase(`
+        window.__failReads = 1;
+        window.__wrapperless = true;
+        navigate();
+        await waitFor(() => states().slice(8).join() === 'Navigated,Navigated', 3000);
+        window.__wrapperless = false;
+        open(6);
+        await waitFor(() => states().slice(10).join() === 'Open,Open', 4000);
+        navigate();
+        await waitFor(() => states().slice(10).join() === 'Navigated,Navigated', 3000);
+        return states().slice(8);
+      `)).toEqual(Array(4).fill('Navigated'));
+      expect(await phase(`
+        open(7);
+        await waitFor(() => states().slice(12).join() === 'Open,Open', 4000);
+        window.__failReads = 1;
+        window.__holdOrigin = true;
+        navigate();
+        await waitFor(() => states().slice(12).join() === 'Navigated,Navigated', 3000);
+        open(8);
+        await waitFor(() => states().slice(14).join() === 'Open,Open', 4000);
+        navigate();
+        const reads = window.__heldOrigins.splice(0);
+        window.__holdOrigin = false;
+        reads.forEach((answer) => answer(window.__origin));
+        await waitFor(() => states().slice(14).join() === 'Navigated,Navigated', 3000);
+        return { reads: reads.length, states: states().slice(12) };
+      `)).toEqual({ reads: 2, states: Array(4).fill('Navigated') });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'pending requests update the same row and remain consistent across Clear and Undo',
   async () => {
     const page = await launchPanelPage({

@@ -25,6 +25,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.
 - 🔧 **Release safety** — Test the merged commit before publishing, skip versions already live on Edge, and submit to Chrome even when Edge fails.
 - 🐛 **WebSocket sent messages** — Keep sent messages such as chat prompts in Messages and its search after long streamed replies.
+- 🐛 **Streams in single-page apps** — Keep WebSocket and SSE rows open and recording when a page changes its URL without loading a new page.
 
 ## v1.20.0 - 2026-11-19
 

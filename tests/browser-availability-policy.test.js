@@ -1234,6 +1234,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a same-document URL change keeps open WebSocket and SSE rows, and a new document still ends them',
+    },
+    {
+      skipped: true,
       title: 'pending requests update the same row and remain consistent across Clear and Undo',
     },
     {
