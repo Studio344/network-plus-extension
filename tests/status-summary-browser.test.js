@@ -8958,7 +8958,9 @@ browserTest(
         const title = cell(slowRow, 'status').title;
         const keep = rows()[1];
         window.__harEntries = [{ ...slow, time: 900, response: { ...unread.response } }, unread, stream, socket];
-        await waitFor(() => cell(rows()[0], 'duration').textContent === '900 ms', 4000);
+        // The Duration cell names the state; the time so far is its tooltip.
+        await waitFor(() => cell(rows()[0], 'duration').title === 'Still receiving: 900 ms so far.', 4000);
+        const receivingDuration = [cell(rows()[0], 'duration').textContent, cell(rows()[0], 'duration').title];
         const unrelatedKept = rows()[1] === keep;
         rows()[0].click();
         await waitFor(() => document.querySelector('.details-summary-status'), 4000);
@@ -8969,17 +8971,124 @@ browserTest(
         await waitFor(() => cell(rows()[0], 'duration').textContent === '1.20 s' || cell(rows()[0], 'duration').textContent === '1.2 s', 4000);
         await poll(2);
         return {
-          waiting, receiving, title, unrelatedKept, summary,
+          waiting, receiving, title, receivingDuration, unrelatedKept, summary,
           done: view(), doneTitle: cell(rows()[0], 'status').title,
+          doneDurationTitle: cell(rows()[0], 'duration').title,
         };
       })()`, true);
       expect(result.waiting).toEqual([['/slow', 'Pending', '1']]);
       expect(result.receiving).toEqual([['/slow', '200', '1'], ['/unread', '200', '2']]);
       expect(result.title).toContain('DevTools never finishes a response whose body the page does not read');
+      expect(result.receivingDuration).toEqual(['receiving', 'Still receiving: 900 ms so far.']);
       expect(result.unrelatedKept).toBe(true);
       expect(result.summary).toBe('200 · receiving');
       expect(result.done).toEqual([['/slow', '200', '1'], ['/unread', '200', '2']]);
       expect(result.doneTitle).not.toContain('still arriving');
+      expect(result.doneDurationTitle).not.toContain('Still receiving');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a receiving row is marked in the Status and Duration columns and the search note tells it from a pending one',
+  async () => {
+    // Wide enough that the search's Match column does not push Duration out.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1800,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__harEntries = [];
+        chrome.devtools.network.getHAR = (callback) => {
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const now = Date.now();
+        const entry = (offset, path, status, time) => ({
+          startedDateTime: new Date(now + offset).toISOString(), time,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status, statusText: status ? 'OK' : '', headers: [], content: { size: status ? 10 : 0, mimeType: 'text/plain' } },
+          timings: {},
+        });
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const find = (path) => rows().find((row) => row.querySelector('[data-col-id="path"]').title === path);
+        const duration = (path) => {
+          const cell = find(path).querySelector('[data-col-id="duration"]');
+          return [cell.textContent, cell.title];
+        };
+        // The dot after the status code, which stays when a narrow grid
+        // hides the Duration column.
+        const dot = (path) => {
+          const cell = find(path).querySelector('[data-col-id="status"]');
+          const after = getComputedStyle(cell, '::after');
+          return { code: cell.textContent, receiving: cell.classList.contains('status-receiving'), dot: after.display + ' ' + after.width };
+        };
+        const notice = document.querySelector('#searchPanelNotice');
+        const lang = document.getElementById('langSelect');
+        const setLanguage = async (value) => {
+          lang.value = value;
+          lang.dispatchEvent(new Event('change', { bubbles: true }));
+          await waitFor(() => document.documentElement.lang === value, 3000);
+        };
+        // One request without a response yet, and one whose response has
+        // its status but is still arriving.
+        window.__harEntries = [entry(10, '/waiting', 0, 0), entry(20, '/download', 200, 40)];
+        await waitFor(() => find('/download')?.querySelector('[data-col-id="status"]').textContent === '200' && !!find('/waiting'), 4000);
+        const receiving = duration('/download');
+        const receivingDot = { download: dot('/download'), waiting: dot('/waiting') };
+        await setLanguage('ja');
+        const japaneseDuration = duration('/download')[0];
+        await setLanguage('en');
+        const searchToggle = document.querySelector('#searchToggleBtn');
+        searchToggle.click();
+        const input = document.querySelector('.search-keyword-input');
+        input.value = 'receiving note marker';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await waitFor(() => notice.textContent.includes('not searched'), 5000);
+        const english = notice.textContent;
+        await setLanguage('ja');
+        await waitFor(() => notice.textContent.startsWith('本文未検索'), 2000);
+        const japanese = { note: notice.textContent, duration: japaneseDuration };
+        await setLanguage('en');
+        searchToggle.click();
+        // The finished request shows its final duration.
+        window.__networkPlusLiveListener(entry(20, '/download', 200, 120));
+        await waitFor(() => find('/download')?.querySelector('[data-col-id="duration"]')?.textContent === '120 ms', 4000);
+        return { receiving, receivingDot, english, japanese, finished: duration('/download'), finishedDot: dot('/download') };
+      })()`, true);
+      expect(result.receiving).toEqual(['receiving', 'Still receiving: 40 ms so far.']);
+      expect(result.receivingDot.download).toEqual({ code: '200', receiving: true, dot: 'inline-block 6px' });
+      expect(result.receivingDot.waiting.receiving).toBe(false);
+      expect(result.english).toBe('2 bodies not searched · 1 response pending · 1 response still arriving');
+      expect(result.japanese).toEqual({ note: '本文未検索 2 件 · 1 件はレスポンス待ち · 1 件は受信中', duration: '受信中' });
+      expect(result.finished[0]).toBe('120 ms');
+      expect(result.finished[1]).not.toContain('Still receiving');
+      expect(result.finishedDot).toEqual({ code: '200', receiving: false, dot: 'inline auto' });
+      // Forced colors would paint the dot's background as Canvas; it stays CanvasText.
+      await page.cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+      const forced = await evaluate(page.cdp, `(() => {
+        const cell = document.querySelector('#tbody tr[data-row-id] [data-col-id="status"]');
+        cell.classList.add('status-receiving');
+        const color = (value) => {
+          const probe = document.createElement('span');
+          probe.style.color = value;
+          document.body.appendChild(probe);
+          const computed = getComputedStyle(probe).color;
+          probe.remove();
+          return computed;
+        };
+        return { forced: matchMedia('(forced-colors: active)').matches, dot: getComputedStyle(cell, '::after').backgroundColor,
+          canvasText: color('CanvasText'), canvas: color('Canvas') };
+      })()`);
+      expect(forced.forced).toBe(true);
+      expect(forced.dot).toBe(forced.canvasText);
+      expect(forced.dot).not.toBe(forced.canvas);
     } finally {
       await page.close();
     }
@@ -9137,7 +9246,11 @@ browserTest(
       const find = (path) => rows().filter((row) => row.querySelector('[data-col-id="path"]').title === path);
       const state = (path) => find(path).map((row) => {
         const cell = (id) => row.querySelector('[data-col-id="' + id + '"]');
-        return [row.dataset.rowId, cell('status').textContent, cell('status').title.includes('still arriving'), cell('duration').textContent];
+        // A receiving row's Duration cell reads "receiving"; the time so far
+        // is in its tooltip.
+        const receivingTime = /^Still receiving: (.+) so far\\.$/.exec(cell('duration').title);
+        const duration = receivingTime ? cell('duration').textContent + ' ' + receivingTime[1] : cell('duration').textContent;
+        return [row.dataset.rowId, cell('status').textContent, cell('status').title.includes('still arriving'), duration];
       });
       const poll = async (count = 2) => {
         const target = window.__harPolls + count;
@@ -9209,11 +9322,11 @@ browserTest(
         await poll(1);
         return { errorClass, solo: state('/solo').map((row) => row.slice(1)) };
       })()`, true);
-      expect(undo.before).toEqual([['1', '200', true, '10 ms']]);
+      expect(undo.before).toEqual([['1', '200', true, 'receiving 10 ms']]);
       expect(undo.whileCleared).toEqual([]);
-      expect(undo.restored).toEqual([['1', '200', true, '40 ms']]);
+      expect(undo.restored).toEqual([['1', '200', true, 'receiving 40 ms']]);
       expect(undo.finished).toEqual([['1', '200', false, '70 ms']]);
-      expect(dropped.before).toEqual([['2', '200', true, '20 ms']]);
+      expect(dropped.before).toEqual([['2', '200', true, 'receiving 20 ms']]);
       expect(dropped.settled).toEqual([['2', '200', false, '20 ms']]);
       expect(dropped.finished).toEqual([['2', '200', false, '60 ms']]);
       expect(ambiguous).toEqual({ both: 0, survivor: 0 });

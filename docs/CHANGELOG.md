@@ -14,6 +14,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - ✨ **Cache and service worker responses** — Mark responses served from the memory cache, disk cache or a service worker, and leave them out of the transferred total.
 - ✨ **Panel density** — Tighten the toolbars and rows automatically when the panel is 360 px tall or less, or choose Auto, Standard or Compact in Settings.
 - 🐛 **Search note wording** — Read one match or body in the singular, and show the note beside the search keywords in Japanese, even when the language changes mid-search.
+- 🐛 **Receiving rows** — Mark a response still arriving with a dot by its status code and receiving in the Duration column, and count it apart from pending ones in the search note.
 - 🔧 **Store submission** — Publish Release now submits each new release to both stores, or uploads drafts when store images changed.
 - 📝 **README tour** — Refresh the banner and animated demo, and surface install links and first steps in English and Japanese.
 - 🔧 **Repository links** — Point package, README, issue templates, privacy policy, store docs, and release scripts at the Studio344 repository.

@@ -5256,6 +5256,7 @@ const _NetworkPlus = (function () {
 
   const RESPONSE_SEARCH_COVERAGE_KEYS = Object.freeze({
     pending: 'payloadSearchCoveragePending',
+    receiving: 'payloadSearchCoverageReceiving',
     queued: 'payloadSearchCoverageQueued',
     missing: 'payloadSearchCoverageMissing',
     overBudget: 'payloadSearchCoverageOverBudget',
@@ -5284,7 +5285,9 @@ const _NetworkPlus = (function () {
       }
       if (search?.searched.has(row)) continue;
       let reason = search?.reasons?.get(row);
-      if (row._pendingRequest) reason = 'pending';
+      // A response that has its status but is still arriving is not counted
+      // as pending, so the note agrees with the Pending filter.
+      if (row._pendingRequest) reason = row._receivingResponse ? 'receiving' : 'pending';
       if (!reason) {
         if (hasResponseSearchSource(row)) reason = 'queued';
         else reason = row.responseContentState === 'omitted' ? 'overBudget' : 'missing';
@@ -9024,6 +9027,14 @@ const _NetworkPlus = (function () {
       en: '{count} response pending',
       ja: '{count} 件はレスポンス待ち',
     },
+    payloadSearchCoverageReceiving: {
+      en: '{count} responses still arriving',
+      ja: '{count} 件は受信中',
+    },
+    payloadSearchCoverageReceivingOne: {
+      en: '{count} response still arriving',
+      ja: '{count} 件は受信中',
+    },
     payloadSearchCoverageQueued: {
       en: '{count} awaiting search',
       ja: '{count} 件は検索待ち',
@@ -9978,6 +9989,10 @@ const _NetworkPlus = (function () {
     statusReceivingShort: {
       en: 'receiving',
       ja: '受信中',
+    },
+    durationReceivingTitle: {
+      en: 'Still receiving: {time} so far.',
+      ja: '受信中です。ここまで {time}。',
     },
     statusReceivingResponse: {
       en: 'The response is still arriving. DevTools never finishes a response whose body the page does not read.',
@@ -15200,6 +15215,9 @@ const _NetworkPlus = (function () {
           if (txt) td.title = txt;
         }
       } else if (c.id === 'status' && row._pendingRequest && row._receivingResponse) {
+        // The dot after the code (panel.css) marks the row as unfinished even
+        // when a narrow grid hides the Duration column.
+        td.classList.add('status-receiving');
         td.textContent = String(row.status);
         td.title = uiText('statusReceivingResponse');
       } else if (c.id === 'status' && row._pendingRequest) {
@@ -15244,6 +15262,14 @@ const _NetworkPlus = (function () {
           track.appendChild(fill);
           td.appendChild(track);
         }
+      } else if (c.id === 'duration' && row._pendingRequest && row._receivingResponse) {
+        // Like the DevTools Time column for an unfinished request, the cell
+        // names the state instead of a duration that is not final; the time
+        // so far moves to the tooltip.
+        td.classList.add('duration-cell');
+        td.setAttribute('data-i18n', 'statusReceivingShort');
+        td.textContent = uiText('statusReceivingShort');
+        td.title = uiTextFormat('durationReceivingTitle', { time: fmtTime(row.duration) });
       } else if (c.id === 'size' && normalizeServedFrom(row.servedFrom)) {
         // Like the DevTools Size column, a response that never came over the
         // network says where it came from. The tag stays short for the narrow

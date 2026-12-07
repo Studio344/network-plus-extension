@@ -2652,7 +2652,7 @@ describe('capture retention helpers', () => {
     ])).toBe(2);
   });
 
-  test('shows pending, unavailable, over-budget and timed-out bodies separately', () => {
+  test('shows pending, receiving, unavailable, over-budget and timed-out bodies separately', () => {
     const timeout = { responseContentState: 'error' };
     const found = { responseContentState: 'evicted' };
     const binary = { responseContentState: 'omitted' };
@@ -2667,12 +2667,14 @@ describe('capture retention helpers', () => {
       { responseContentState: 'omitted' },
       { responseContentState: 'unavailable' },
       { responseContentState: 'not-loaded', _pendingRequest: true },
+      // A response that has its status but is still arriving.
+      { responseContentState: 'not-loaded', _pendingRequest: true, _receivingResponse: true },
       { responseContentState: 'evicted', _responseSearchSource: { index: 1 } },
       found, timeout, binary, cachedBinary,
     ];
     const search = { searched: new WeakSet([found]), reasons: new WeakMap([[timeout, 'timeout'], [binary, 'binary']]) };
     expect(np.getUnsearchedResponseBodyReasons(rows, search)).toEqual({
-      overBudget: 1, missing: 1, pending: 1, queued: 1, timeout: 1, binary: 2,
+      overBudget: 1, missing: 1, pending: 1, receiving: 1, queued: 1, timeout: 1, binary: 2,
     });
   });
 
@@ -11977,6 +11979,7 @@ describe('search notice wording', () => {
   const SINGULAR = {
     payloadSearchCoverageTotal: ['1 body not searched', '3 bodies not searched'],
     payloadSearchCoveragePending: ['1 response pending', '3 responses pending'],
+    payloadSearchCoverageReceiving: ['1 response still arriving', '3 responses still arriving'],
     payloadSearchCoverageMissing: ['1 body unavailable', '3 bodies unavailable'],
     payloadSearchCoverageBinary: ['1 binary body', '3 binary bodies'],
     payloadSearchCoverageTimeout: ['1 search timed out', '3 searches timed out'],
@@ -12002,6 +12005,7 @@ describe('search notice wording', () => {
       expect(np.uiTextCount('payloadSearchCoverageMissing', 1)).toBe('1 件は本文なし');
       expect(np.uiTextCount('payloadSearchCoverageBinary', 1)).toBe('1 件はバイナリ本文');
       expect(np.uiTextCount('payloadSearchCoveragePending', 1)).toBe('1 件はレスポンス待ち');
+      expect(np.uiTextCount('payloadSearchCoverageReceiving', 1)).toBe('1 件は受信中');
       expect(np.uiTextCount('payloadSearchCoverageTimeout', 1)).toBe('1 件は検索がタイムアウト');
       expect(np.uiText('searchShowingMatchesOnly')).toBe('一致のみ表示中');
     } finally {

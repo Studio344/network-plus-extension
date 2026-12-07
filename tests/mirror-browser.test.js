@@ -1218,17 +1218,21 @@ browserTest(
       const cell = (col) => document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="' + col + '"]');
       return [cell('status').textContent, cell('status').title.includes('still arriving'), cell('duration').textContent];
     })()`);
+    // A receiving row's Duration cell says so; the time so far is its tooltip.
+    const durationTitle = (id) => evaluate(page.cdp, `document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="duration"]').title`);
     try {
       await attachScriptedHostPort(page.cdp);
       await sendSnapshot(page.cdp, [receiving(1, 40), wireRow(2)], syncControl());
       expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=status]')?.textContent === '200'")).toBe(true);
-      expect(await state(1)).toEqual(['200', true, '40 ms']);
+      expect(await state(1)).toEqual(['200', true, 'receiving']);
+      expect(await durationTitle(1)).toBe('Still receiving: 40 ms so far.');
       await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify(receiving(1, 900))} }); true`);
-      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=duration]')?.textContent === '900 ms'")).toBe(true);
+      expect(await waitForImportResult(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"] [data-col-id=duration]')?.title === 'Still receiving: 900 ms so far.'")).toBe(true);
       // A delayed push from before the headers never turns it back into Pending.
       await evaluate(page.cdp, `window.__send({ type: 'row', row: ${JSON.stringify(pending(1))} }); true`);
       await delay(100);
-      expect(await state(1)).toEqual(['200', true, '900 ms']);
+      expect(await state(1)).toEqual(['200', true, 'receiving']);
+      expect(await durationTitle(1)).toBe('Still receiving: 900 ms so far.');
       await evaluate(page.cdp, "document.querySelector('#tbody tr[data-row-id=\"1\"]').click(); true");
       expect(await waitForImportResult(page.cdp, "document.querySelector('.details-summary-status')?.textContent === '200 · receiving'")).toBe(true);
       expect(await waitForImportResult(page.cdp, "document.querySelector('#res-body').textContent.includes('The response is still arriving.')")).toBe(true);
