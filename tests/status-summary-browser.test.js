@@ -9029,6 +9029,7 @@ browserTest(
         selectedInView: selected ? inView(selected) : null,
         focus: !active || active === document.body ? 'body' : active.dataset.rowId ? 'row' : active.id || active.className,
         basis: wrapElement.style.flexBasis,
+        contentPadding: getComputedStyle(document.getElementById('content')).padding,
       };
     })()`;
     const clickRow = async (id) => {
@@ -9128,6 +9129,8 @@ browserTest(
       expect(afterComparison).toMatchObject({ details: false, resizer: false });
       expect(cleared).toMatchObject({ details: false, resizer: false, selected: null, focus: 'clearBtn' });
       expect(wide).toMatchObject({ details: true, resizer: true, guidance: true, selected: null });
+      // The marker class styles nothing but the stacked split: the workbench keeps its own padding.
+      for (const measured of [empty, opened, evicted, cleared, wide]) expect(measured.contentPadding).toBe(opened.contentPadding);
     } finally {
       await page.close();
     }

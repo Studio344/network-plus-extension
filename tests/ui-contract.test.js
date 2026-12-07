@@ -622,7 +622,7 @@ describe('guided sample capture static contracts', () => {
       js.indexOf('function setStackedDetailsEmpty'),
       js.indexOf('function clearDetailsPanel'),
     );
-    expect(emptyBlock).toContain("content.classList.toggle('inspector-empty', empty);");
+    expect(emptyBlock).toContain("content.classList.toggle('details-empty', empty);");
     expect(emptyBlock).toContain('setStackedDetailsEmpty(empty);');
     expect(emptyBlock).toContain('if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;');
     expect(emptyBlock).toContain("if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });");
@@ -634,7 +634,7 @@ describe('guided sample capture static contracts', () => {
     expect(js).toContain('if (details.hidden || !details.getClientRects().length) return;');
     // The deferred focus move rechecks, and passive repaints leave an empty pane empty.
     expect(emptyBlock).toContain(
-      "if (!content.classList.contains('inspector-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;",
+      "if (!content.classList.contains('details-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;",
     );
     // The definition and the four repaint guards (language, stream, finished body, mirror).
     expect(js.split('detailsPaneShowsSelectedRow()').length - 1).toBe(5);
@@ -642,12 +642,12 @@ describe('guided sample capture static contracts', () => {
 
     const narrowStart = css.indexOf('@media (max-width:800px)');
     const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
-    expect(narrow.split('.content.inspector-empty').length).toBe(css.split('.content.inspector-empty').length);
+    expect(narrow.split('.content.details-empty').length).toBe(css.split('.content.details-empty').length);
     expect(narrow).toContain(
-      '.content.inspector-empty .tableWrap{flex:1 1 100%;min-height:0}',
+      '.content.details-empty .tableWrap{flex:1 1 100%;min-height:0}',
     );
     expect(narrow).toContain(
-      '.content.inspector-empty .resizer,.content.inspector-empty .details{display:none}',
+      '.content.details-empty .resizer,.content.details-empty .details{display:none}',
     );
   });
 

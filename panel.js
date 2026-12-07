@@ -19189,9 +19189,9 @@ const _NetworkPlus = (function () {
   function setStackedDetailsEmpty(empty) {
     const content = $('#content');
     const details = $('#details');
-    if (!content || !details || content.classList.contains('inspector-empty') === empty) return;
+    if (!content || !details || content.classList.contains('details-empty') === empty) return;
     const focusWasInside = details.contains(document.activeElement);
-    content.classList.toggle('inspector-empty', empty);
+    content.classList.toggle('details-empty', empty);
     if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
     if (!empty) {
       const selectedRow = state.selectedRow
@@ -19205,7 +19205,7 @@ const _NetworkPlus = (function () {
     // grid here, so the focus target is picked once the grid has re-rendered.
     setTimeout(() => {
       // A selection in the same task reopened the pane, or the panel widened.
-      if (!content.classList.contains('inspector-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
+      if (!content.classList.contains('details-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
       const active = document.activeElement;
       if (active && active !== document.body && !details.contains(active)) return;
       const tbody = $('#tbody');
@@ -19226,7 +19226,7 @@ const _NetworkPlus = (function () {
   function detailsPaneShowsSelectedRow() {
     const details = $('#details');
     const content = $('#content');
-    return !!details && !details.hidden && !(content && content.classList.contains('inspector-empty'));
+    return !!details && !details.hidden && !(content && content.classList.contains('details-empty'));
   }
 
   // Before any selection the pane shows one line of guidance instead of two

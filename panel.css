@@ -1531,9 +1531,9 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
   .details{flex:1 1 68%;min-width:0;min-height:160px;border-left:0;border-top:1px solid var(--separator)}
   .content.capture-empty .tableWrap{flex:1 1 100%;min-height:0}
   .content.capture-empty .resizer,.content.capture-empty .details{display:none}
-  /* Nothing selected (inspector-empty, set with the inspector's empty state in panel.js): the list takes the height until a row opens the details below. */
-  .content.inspector-empty .tableWrap{flex:1 1 100%;min-height:0}
-  .content.inspector-empty .resizer,.content.inspector-empty .details{display:none}
+  /* Nothing selected (details-empty, set with the inspector's empty state in panel.js): the list takes the height until a row opens the details below. */
+  .content.details-empty .tableWrap{flex:1 1 100%;min-height:0}
+  .content.details-empty .resizer,.content.details-empty .details{display:none}
 }
 /* === Compact status bar === */
 @media (max-width:460px){
