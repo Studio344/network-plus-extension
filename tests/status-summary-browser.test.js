@@ -10082,7 +10082,7 @@ browserTest(
       await settleLayout(cdp);
       const afterComparison = await evaluate(cdp, MEASURE);
       // Clear ends the selection; focus stays on Clear. Side by side, the pane
-      // stays open with its guidance when nothing is selected.
+      // stays hidden too while nothing is selected.
       await evaluate(cdp, `document.getElementById('clearBtn').click()`);
       await emit(103, 110);
       await waitForRows('(ids) => ids.length === 8', 'new rows after Clear');
@@ -10103,9 +10103,143 @@ browserTest(
       expect(comparing).toMatchObject({ details: true, resizer: true });
       expect(afterComparison).toMatchObject({ details: false, resizer: false });
       expect(cleared).toMatchObject({ details: false, resizer: false, selected: null, focus: 'clearBtn' });
-      expect(wide).toMatchObject({ details: true, resizer: true, guidance: true, selected: null });
+      expect(wide).toMatchObject({ details: false, resizer: false, guidance: false, selected: null });
       // The marker class styles nothing but the stacked split: the workbench keeps its own padding.
       for (const measured of [empty, opened, evicted, cleared, wide]) expect(measured.contentPadding).toBe(opened.contentPadding);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'side by side the request list takes the whole width until a request is selected',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1280,
+      height: 700,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT +
+        "localStorage.setItem('networkPlus.lang', 'en');" +
+        `localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');`,
+    });
+    const { cdp } = page;
+    const resize = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const emit = async (from, to) => {
+      await evaluate(cdp, `(() => {
+        for (let id = ${from}; id <= ${to}; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/side/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+      })()`);
+    };
+    const waitForRows = (predicate, description) => evaluate(cdp, `(async () => {
+      ${WAIT_FOR_IN_PAGE}
+      const ids = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]')).map((row) => Number(row.dataset.rowId));
+      if (!(await waitFor(() => (${predicate})(ids()), 5000))) throw new Error(${JSON.stringify(description)} + ': ' + ids().length + ' rows');
+    })()`, true);
+    const MEASURE = `(() => {
+      const shown = (element) => !!element && element.getClientRects().length > 0;
+      const width = (id) => Math.round(document.getElementById(id).getBoundingClientRect().width);
+      const selected = document.querySelector('#tbody tr[aria-selected="true"]');
+      const active = document.activeElement;
+      return {
+        details: shown(document.getElementById('details')),
+        resizer: shown(document.getElementById('resizer')),
+        listWidth: width('tableWrap'),
+        detailsWidth: shown(document.getElementById('details')) ? width('details') : 0,
+        contentWidth: width('content'),
+        columns: Array.from(document.querySelectorAll('#thead .title-row th[data-col-id]')).map((th) => th.dataset.colId),
+        selected: selected ? selected.dataset.rowId : null,
+        selectedTop: selected ? Math.round(selected.getBoundingClientRect().top) : null,
+        focus: !active || active === document.body ? 'body' : active.dataset.rowId ? 'row' : active.id || active.className,
+      };
+    })()`;
+    const rowTop = (id) => evaluate(cdp, `Math.round(document.querySelector('#tbody tr[data-row-id="${id}"]').getBoundingClientRect().top)`);
+    const clickRow = async (id) => {
+      const point = await evaluate(cdp, `(() => {
+        const box = document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="path"], #tbody tr[data-row-id="${id}"] td').getBoundingClientRect();
+        return { x: Math.round(box.left + Math.min(40, box.width / 2)), y: Math.round(box.top + box.height / 2) };
+      })()`);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await settleLayout(cdp);
+    };
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await emit(1, 40);
+      await waitForRows('(ids) => ids.length === 40', 'all 40 rows');
+      await evaluate(cdp, `document.getElementById('tableWrap').scrollTop = 0`);
+      await settleLayout(cdp);
+      // Nothing selected: no details pane or divider, the list takes the width.
+      const empty = await evaluate(cdp, MEASURE);
+      // Selecting a row opens the pane beside the list; the row stays where it was.
+      const topBefore = await rowTop(10);
+      await clickRow(10);
+      const opened = await evaluate(cdp, MEASURE);
+      // The divider resizes the split as before and remembers the width.
+      await evaluate(cdp, `document.getElementById('resizer').focus()`);
+      await pressKey(cdp, 'ArrowLeft', 'ArrowLeft', 37);
+      await pressKey(cdp, 'ArrowLeft', 'ArrowLeft', 37);
+      await settleLayout(cdp);
+      const resized = await evaluate(cdp, MEASURE);
+      const storedWidth = Number(await evaluate(cdp, "localStorage.getItem('networkPlus.detailsWidth.v1')"));
+      // The retention limit evicts the selected row while focus is in the pane:
+      // the pane goes and focus moves to the grid, not to the page.
+      await evaluate(cdp, `document.getElementById('tableWrap').scrollTop = 0`);
+      await settleLayout(cdp);
+      await clickRow(1);
+      await evaluate(cdp, `document.getElementById('detailsCloseBtn').focus()`);
+      await emit(41, 101);
+      await waitForRows('(ids) => ids.length === 100 && !ids.includes(1)', 'row 1 evicted');
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.activeElement && document.activeElement !== document.body &&
+          !document.getElementById('details').contains(document.activeElement), 2000);
+      })()`, true);
+      await settleLayout(cdp);
+      const evicted = await evaluate(cdp, MEASURE);
+      // A window that narrows while the pane is hidden re-clamps the remembered
+      // width when a selection opens it again.
+      await resize(900, 700);
+      await evaluate(cdp, `document.querySelector('#tbody tr[data-row-id="50"]').scrollIntoView({ block: 'center' })`);
+      await settleLayout(cdp);
+      await clickRow(50);
+      const reopened = await evaluate(cdp, MEASURE);
+      // Clear ends the selection and hides the pane again; focus stays on Clear.
+      await evaluate(cdp, `document.getElementById('clearBtn').click()`);
+      await emit(103, 110);
+      await waitForRows('(ids) => ids.length === 8', 'new rows after Clear');
+      const cleared = await evaluate(cdp, MEASURE);
+
+      expect(empty).toMatchObject({ details: false, resizer: false, selected: null, focus: 'body' });
+      expect(empty.listWidth).toBe(empty.contentWidth);
+      expect(opened).toMatchObject({ details: true, resizer: true, selected: '10', selectedTop: topBefore });
+      expect(opened.listWidth + 4 + opened.detailsWidth).toBeGreaterThanOrEqual(opened.contentWidth - 1);
+      expect(opened.listWidth + 4 + opened.detailsWidth).toBeLessThanOrEqual(opened.contentWidth + 1);
+      // The full-width list shows columns the narrower one hides again.
+      expect(opened.columns.length).toBeLessThan(empty.columns.length);
+      expect(opened.columns.every((id) => empty.columns.includes(id))).toBe(true);
+      expect(resized.detailsWidth).toBeGreaterThan(opened.detailsWidth);
+      expect(Math.abs(storedWidth - resized.detailsWidth)).toBeLessThanOrEqual(1);
+      expect(evicted).toMatchObject({ details: false, resizer: false, selected: null, focus: 'row' });
+      expect(evicted.listWidth).toBe(evicted.contentWidth);
+      expect(reopened).toMatchObject({ details: true, resizer: true, selected: '50', contentWidth: 900 });
+      expect(reopened.listWidth).toBeGreaterThanOrEqual(240);
+      expect(reopened.detailsWidth).toBeGreaterThanOrEqual(400);
+      expect(reopened.listWidth + 4 + reopened.detailsWidth).toBeLessThanOrEqual(901);
+      expect(cleared).toMatchObject({ details: false, resizer: false, selected: null, focus: 'clearBtn' });
+      expect(cleared.listWidth).toBe(cleared.contentWidth);
     } finally {
       await page.close();
     }
@@ -18423,6 +18557,8 @@ const INSPECTOR_EMPTY_MEASURE = `(() => {
   const panels = document.querySelector('.inspector-panels');
   return {
     detailsHidden: document.querySelector('#details').hidden,
+    // Hidden by .content.details-empty while nothing is selected, not by the hidden attribute.
+    detailsShown: document.querySelector('#details').getClientRects().length > 0,
     emptyHidden: empty.hidden,
     emptyDisplay: getComputedStyle(empty).display,
     emptyText: empty.textContent,
@@ -18443,6 +18579,7 @@ browserTest(
       await settleLayout(cdp);
       expect(await evaluate(cdp, INSPECTOR_EMPTY_MEASURE)).toEqual({
         detailsHidden: false,
+        detailsShown: false,
         emptyHidden: false,
         emptyDisplay: 'block',
         emptyText: 'Select a request to inspect it — click a row, ↑↓ to move, Enter to open',
@@ -18455,16 +18592,18 @@ browserTest(
       await settleLayout(cdp);
       expect(await evaluate(cdp, INSPECTOR_EMPTY_MEASURE)).toMatchObject({
         detailsHidden: false,
+        detailsShown: true,
         emptyHidden: true,
         emptyDisplay: 'none',
         panelsHidden: false,
         panelsDisplay: 'flex',
         panelsAriaHidden: null,
       });
-      // Leaving the sample clears the pane: the guidance line returns.
+      // Leaving the sample clears the pane: the guidance line returns and the pane hides again.
       await evaluate(cdp, "document.querySelector('#sampleExitBtn').click()");
       await settleLayout(cdp);
       expect(await evaluate(cdp, INSPECTOR_EMPTY_MEASURE)).toMatchObject({
+        detailsShown: false,
         emptyHidden: false,
         panelsHidden: true,
         title: 'Select a request...',

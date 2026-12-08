@@ -1286,6 +1286,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'side by side the request list takes the whole width until a request is selected',
+    },
+    {
+      skipped: true,
       title: 'the stacked layout opens the details at 45 percent and remembers a dragged split',
     },
     {

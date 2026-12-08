@@ -19644,19 +19644,21 @@ const _NetworkPlus = (function () {
     setStatus(uiText('statusDetailsClosed'));
   }
 
-  // The stacked layout (the narrow @media block in panel.css) hides the pane
-  // while it has nothing to show, so the list takes the whole height until a
-  // row is selected. Opening the pane shortens the list, so the selected row
-  // is kept in view; hiding it with focus inside hands focus to the grid, as
-  // Close details does, rather than to the page.
-  function setStackedDetailsEmpty(empty) {
+  // The pane is hidden while it has nothing to show, so the list takes the
+  // whole width side by side, or the whole height in the stacked layout (the
+  // narrow @media block in panel.css), until a row is selected. Opening the
+  // stacked pane shortens the list, so the selected row is kept in view;
+  // hiding the pane with focus inside hands focus to the grid, as Close
+  // details does, rather than to the page.
+  function setDetailsEmpty(empty) {
     const content = $('#content');
     const details = $('#details');
     if (!content || !details || content.classList.contains('details-empty') === empty) return;
     const focusWasInside = details.contains(document.activeElement);
     content.classList.toggle('details-empty', empty);
-    if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
     if (!empty) {
+      // Side by side the list keeps its height, so the row stays where it was.
+      if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
       const selectedRow = state.selectedRow
         ? $('#tbody tr[data-row-id="' + state.selectedRow.id + '"]')
         : null;
@@ -19667,8 +19669,8 @@ const _NetworkPlus = (function () {
     // An eviction that empties the pane is still removing its rows from the
     // grid here, so the focus target is picked once the grid has re-rendered.
     setTimeout(() => {
-      // A selection in the same task reopened the pane, or the panel widened.
-      if (!content.classList.contains('details-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
+      // A selection in the same task reopened the pane.
+      if (!content.classList.contains('details-empty')) return;
       const active = document.activeElement;
       if (active && active !== document.body && !details.contains(active)) return;
       const tbody = $('#tbody');
@@ -19684,8 +19686,8 @@ const _NetworkPlus = (function () {
   // Whether the pane is open on the selected request: not closed with ✕ and
   // not in its empty state. Closing a comparison empties the pane but keeps
   // the selection, so a late repaint (a finished body, a stream frame, a
-  // language change) must not bring that request back on its own, nor, in
-  // the stacked layout, open the hidden pane over the list.
+  // language change) must not bring that request back on its own, nor open
+  // the hidden pane beside or over the list.
   function detailsPaneShowsSelectedRow() {
     const details = $('#details');
     const content = $('#content');
@@ -19704,7 +19706,7 @@ const _NetworkPlus = (function () {
       else inspectorPanels.removeAttribute('aria-hidden');
     }
     if (emptyState) emptyState.hidden = !empty;
-    setStackedDetailsEmpty(empty);
+    setDetailsEmpty(empty);
   }
 
   function clearDetailsPanel() {
@@ -23224,7 +23226,7 @@ const _NetworkPlus = (function () {
   }
 
   function showComparisonPanel() {
-    setStackedDetailsEmpty(false);
+    setDetailsEmpty(false);
     showDetailsPanel();
     // The comparison keeps its own header; no single request's tooltip, copy
     // button, or summary strip may stay behind next to it.
@@ -25333,9 +25335,9 @@ const _NetworkPlus = (function () {
       }
       mainSplitIsNarrow = isNarrow;
       resizer.setAttribute('aria-orientation', isNarrow ? 'horizontal' : 'vertical');
-      // A collapsed pane (closed, or hidden in the stacked layout while
-      // nothing is selected) has no split to measure; re-clamping against the
-      // full grid would overwrite the remembered basis with the minimum.
+      // A collapsed pane (closed, or hidden while nothing is selected) has no
+      // split to measure; re-clamping against the full grid would overwrite
+      // the remembered basis with the minimum.
       if (details.hidden || !details.getClientRects().length) return;
       const contentRect = content.getBoundingClientRect();
       const tableRect = tableWrap.getBoundingClientRect();

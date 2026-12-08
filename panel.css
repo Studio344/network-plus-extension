@@ -344,6 +344,9 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .tableWrap{overflow:auto;flex:1 1 0%;min-width:0;scroll-padding-top:30px}
 .resizer{flex:0 0 4px;cursor:col-resize;background:var(--separator);z-index:2;transition:background 0.15s}
 .resizer[hidden],.details[hidden]{display:none}
+/* Nothing selected (details-empty, set with the inspector's empty state in panel.js): the pane and its divider stay hidden, and the list takes the whole width, or the whole height when stacked, until a row opens the details. */
+.content.details-empty .tableWrap{flex:1 1 100%;min-height:0}
+.content.details-empty .resizer,.content.details-empty .details{display:none}
 .resizer:hover,.resizer:focus-visible{background:var(--accent)}
 .content .resizer:focus-visible,.inspector-panels .inspector-divider:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 
@@ -1564,9 +1567,6 @@ button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
   .details{flex:1 1 55%;min-width:0;min-height:160px;border-left:0;border-top:1px solid var(--separator)}
   .content.capture-empty .tableWrap{flex:1 1 100%;min-height:0}
   .content.capture-empty .resizer,.content.capture-empty .details{display:none}
-  /* Nothing selected (details-empty, set with the inspector's empty state in panel.js): the list takes the height until a row opens the details below. */
-  .content.details-empty .tableWrap{flex:1 1 100%;min-height:0}
-  .content.details-empty .resizer,.content.details-empty .details{display:none}
 }
 /* Narrow and tall enough (usually DevTools docked on the right): the toolbar wraps onto more rows so every action stays in view, both groups flowing as one sequence of controls. From 510px wide the toolbar takes two rows and the panel needs up to 508px of height, as the analysis bar below wraps too under about 540px (550px in Japanese); narrower, up to four rows need up to 578px. Each threshold keeps room for one more wrapped row: 610px at any narrow width, 540px from 510px wide (written without a max-width:509px bound, so a fractional width under zoom falls in one range or the other). A shorter narrow panel keeps one row that scrolls sideways: there the stacked list and details already sit at their minimum heights, and extra rows would push the details under the status bar. Wider panels keep one row too. */
 @media (max-width:800px) and (min-height:610px),(max-width:800px) and (min-width:510px) and (min-height:540px){

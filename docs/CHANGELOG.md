@@ -38,6 +38,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Duration summary** — Take the footer's average, minimum and maximum over finished requests only, and show a dash when none has finished.
 - 🐛 **Export scope counts** — Keep each request count beside its scope label in the export dialog.
 - 🔧 **Focused row** — Draw keyboard focus as a dashed outline inside the row, so a focused row no longer looks selected.
+- 🔧 **Side-by-side list width** — With the details beside the list, let the list take the whole width until a request is selected, then open the details.
 
 ## v1.20.0 - 2026-11-19
 
