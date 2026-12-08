@@ -1368,14 +1368,16 @@ describe('recoverable Clear Undo static contracts', () => {
 });
 
 describe('capture retention static contracts', () => {
-  test('provides a labelled narrow-safe settings dialog with an explicit unlimited warning', () => {
+  test('provides a labelled narrow-safe settings dialog without an unlimited-retention warning', () => {
     expect(html).toMatch(/id="settingsBtn"[^>]*aria-haspopup="dialog"[^>]*aria-controls="settingsDialog"/);
     expect(html).toMatch(/<dialog id="settingsDialog"[^>]*aria-labelledby="settingsDialogTitle"/);
     expect(html).toMatch(
       /<label for="retentionLimit" data-i18n="settingsRetentionLimitLabel">Maximum retained requests<\/label>/,
     );
-    expect(html).toMatch(/id="retentionUnlimited"[^>]*aria-describedby="retentionWarning"/);
-    expect(html).toMatch(/id="retentionWarning"[^>]*role="alert"[^>]*hidden/);
+    // Unlimited is the default, so a red warning sat in every dialog; the user asked to drop it.
+    expect(html).toMatch(/<input id="retentionUnlimited" type="checkbox" \/>/);
+    expect(html).not.toContain('retentionWarning');
+    expect(css).not.toContain('retention-warning');
     expect(html).toMatch(/id="retentionStatus"[^>]*>cache /);
     expect(html).not.toMatch(/id="retentionStatus"[^>]*>[^<]*Retention /);
     expect(html).toMatch(/id="settingsBtn"[^>]*>🎛️ Settings</);

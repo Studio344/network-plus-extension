@@ -2452,8 +2452,7 @@ describe('capture retention helpers', () => {
       requestLimit: 5000,
       unlimited: true,
       expectedLabel: 'Retention: Unlimited',
-      expectedAccessibleName:
-        'Retention: Unlimited. Open retention settings. Warning: memory can grow without bound',
+      expectedAccessibleName: 'Retention: Unlimited. Open retention settings',
     },
   ])(
     'keeps the $mode button label in its accessible name',

@@ -310,10 +310,9 @@
             <p id="retentionHelp" data-i18n="retentionHelp">Oldest requests are removed after this limit. Response bodies use a separate 1 MiB per-body and 32 MiB total cache.</p>
             <p id="retentionError" class="retention-error" role="alert" hidden></p>
             <label class="retention-unlimited" for="retentionUnlimited">
-              <input id="retentionUnlimited" type="checkbox" aria-describedby="retentionWarning" />
+              <input id="retentionUnlimited" type="checkbox" />
               <span data-i18n="settingsRetentionUnlimitedLabel">Keep unlimited requests</span>
             </label>
-            <p id="retentionWarning" class="retention-warning" role="alert" hidden data-i18n="retentionWarning">Unlimited request retention can exhaust DevTools memory. Response-body limits remain active.</p>
             <div class="retention-actions">
               <button id="retentionSaveBtn" type="button" data-i18n="settingsRetentionSave">Save retention</button>
             </div>

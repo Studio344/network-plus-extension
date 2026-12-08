@@ -1014,7 +1014,6 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .settings-form input[type="number"]:disabled{opacity:.5;cursor:not-allowed}
 .settings-form .retention-error{color:var(--status-5xx-text);font-weight:600}
 .retention-unlimited input{width:24px;height:24px;margin:0;accent-color:var(--accent)}
-.settings-form .retention-warning{color:var(--status-5xx-text);font-weight:600}
 .retention-actions,.settings-actions{display:flex;justify-content:flex-end;gap:8px}
 .retention-actions button,.settings-actions button{min-height:32px;padding:5px 12px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
 .retention-actions button:hover,.settings-actions button:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
