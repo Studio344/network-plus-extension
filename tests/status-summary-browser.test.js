@@ -1940,6 +1940,11 @@ browserTest(
           const tbody = document.querySelector('#tbody');
           const tableWrap = document.querySelector('#tableWrap');
           tbody.querySelector('tr[data-row-id="2500"]').click();
+          // The first selection opens the details pane beside the list, which
+          // narrows the list and re-plans its columns a frame later. Let that
+          // render settle so the burst below is measured on its own.
+          await settleFrames();
+          await settleFrames();
           const focusRow = tbody.querySelector('tr[data-row-id="2500"]');
           focusRow.focus({ preventScroll: true });
           tableWrap.scrollTop = Math.floor(tableWrap.scrollHeight / 2);
@@ -11464,21 +11469,28 @@ browserTest(
           const label = title.querySelector('.details-title-text');
           label.textContent = 'Select a request from the list on the left to inspect every part of it';
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          // The empty pane is hidden while nothing is selected; show it to measure the label.
+          const content = document.querySelector('#content');
+          const paneWasHidden = content.classList.contains('details-empty') && !details.getClientRects().length;
+          content.classList.remove('details-empty');
           const before = { paneWidth: Math.round(details.getBoundingClientRect().width) };
           details.style.flexBasis = '440px';
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           const result = {
             before,
+            paneWasHidden,
             labelClipped: label.scrollWidth > label.clientWidth,
             labelInsideTitle:
               Math.round(label.getBoundingClientRect().right) <= Math.round(title.getBoundingClientRect().right),
             titleOverflows: title.scrollWidth > title.clientWidth,
           };
           details.style.flexBasis = '';
+          content.classList.add('details-empty');
           return result;
         })()`,
         true,
       );
+      expect(narrowEmptyTitle.paneWasHidden).toBe(true);
       expect(narrowEmptyTitle.labelClipped).toBe(true);
       expect(narrowEmptyTitle.labelInsideTitle).toBe(true);
       expect(narrowEmptyTitle.titleOverflows).toBe(false);
