@@ -32,6 +32,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Auto-scroll** — Keep following new requests while Auto-scroll is on, even after in-flight or stream rows grew the list below the view.
 - 🔧 **Unlimited retention** — Drop the red memory warning from Settings; unlimited stays the default and response-body limits still apply.
 - ✨ **SSE by default** — Record EventSource and fetch event streams from DevTools' own record, with no setting, page change or reload.
+- 🔧 **Request order** — Number requests in the order they started, and show new ones within a quarter second while traffic flows.
 
 ## v1.20.0 - 2026-11-19
 
