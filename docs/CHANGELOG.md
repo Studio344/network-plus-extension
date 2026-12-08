@@ -4,6 +4,10 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- No changes have been recorded since v1.21.0.
+
+## v1.21.0 - 2026-12-08
+
 - 🐛 **Requests before opening** — Show the requests DevTools recorded before the Network+ tab was first opened.
 - 🐛 **Startup status** — Stop announcing the stored language and theme each time the panel opens.
 - 🐛 **Unfinished responses** — List responses DevTools has not finished, including fetches whose body the page never reads, and finish them in place.
