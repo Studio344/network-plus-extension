@@ -240,7 +240,7 @@ changes remain unmistakable.
 
 ### Request Inspector
 
-- **Details-first split:** The inspector takes approximately half of a wide panel and most of the stacked panel, while the request grid remains scrollable.
+- **Details-first split:** The inspector takes approximately half of a wide panel and a little over half of the stacked panel, while the request grid remains scrollable. The inspector appears only once a request is selected; until then the grid takes the whole width, or the whole height of the stacked panel. It then opens beside the grid at its remembered width, or at 55% of the stacked panel, and a size the user drags is kept for the next time.
 - **Request / Response:** Both keep their real collapsible sections and tabs. Key/value rows share one aligned key track, with sanitized row Copy controls reachable by hover and keyboard.
 - **Timing:** A compact overview uses the same normalized HAR phases as the detailed Timing table. It appears only when phases were reported with a positive span, includes unaccounted duration, and labels a phase sum rather than presenting it as a reported total.
 - **Response Body:** A localized preview heading accompanies the existing safe JSON/text/HTML/image/binary renderers and explicit loading, empty, or retrieval-error messages. No preview interprets absent bytes as successful content.

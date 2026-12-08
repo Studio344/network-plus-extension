@@ -534,6 +534,19 @@ describe('accessible workbench static contracts', () => {
     expect(js).toContain("isNarrow ? 'horizontal' : 'vertical'");
   });
 
+  test('wraps the toolbar in a narrow panel tall enough to spare the rows', () => {
+    const wrapStart = css.indexOf(
+      '@media (max-width:800px) and (min-height:610px),(max-width:800px) and (min-width:510px) and (min-height:540px){',
+    );
+    expect(wrapStart).toBeGreaterThan(css.indexOf('@media (max-width:800px){'));
+    const wrap = css.slice(wrapStart, css.indexOf('}\n', css.indexOf('{display:contents}', wrapStart)) + 1);
+    expect(wrap).toContain('.topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}');
+    expect(wrap).toContain('.topbar .left,.topbar .right{display:contents}');
+    // Everywhere else the toolbar keeps one row and scrolls sideways.
+    expect(css).toMatch(/\n\.topbar\{[^}]*overflow-x:auto/);
+    expect(css.split('flex-wrap:wrap;justify-content:flex-start;column-gap:5px')).toHaveLength(2);
+  });
+
   test('provides polite atomic status regions without exposing the visual count twice', () => {
     expect(html).toMatch(/<header class="topbar" aria-label="Network controls">/);
     expect(html).not.toMatch(/<header[^>]*role="toolbar"/);
@@ -617,6 +630,56 @@ describe('guided sample capture static contracts', () => {
     );
   });
 
+  test('hides the details pane in both layouts until a request is selected', () => {
+    const emptyBlock = js.slice(
+      js.indexOf('function setDetailsEmpty'),
+      js.indexOf('function clearDetailsPanel'),
+    );
+    expect(emptyBlock).toContain("content.classList.toggle('details-empty', empty);");
+    expect(emptyBlock).toContain('setDetailsEmpty(empty);');
+    // Only the stacked pane shortens the list, so only it scrolls the selected row back into view.
+    expect(emptyBlock).toContain(
+      "if (!empty) {\n      // Side by side the list keeps its height, so the row stays where it was.\n      if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;",
+    );
+    expect(emptyBlock).toContain("if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });");
+    const comparisonBlock = js.slice(
+      js.indexOf('function showComparisonPanel'),
+      js.indexOf('function hideComparisonPanel'),
+    );
+    expect(comparisonBlock).toContain('setDetailsEmpty(false);\n    showDetailsPanel();');
+    expect(js).toContain('if (details.hidden || !details.getClientRects().length) return;');
+    // The deferred focus move rechecks in either layout, and passive repaints leave an empty pane empty.
+    expect(emptyBlock).toContain("if (!content.classList.contains('details-empty')) return;");
+    expect(js).not.toContain('setStackedDetailsEmpty');
+    // The definition and the four repaint guards (language, stream, finished body, mirror).
+    expect(js.split('detailsPaneShowsSelectedRow()').length - 1).toBe(5);
+    expect(js).toContain('if (!state.selectedRow || !detailsPaneShowsSelectedRow()) return;');
+
+    // The rules sit once each in the base workbench rules, beside the closed
+    // pane's own, and no longer in the stacked @media block.
+    expect(css.split('.content.details-empty').length - 1).toBe(3);
+    const base = css.indexOf('.resizer[hidden],.details[hidden]{display:none}\n');
+    const baseRules = css.slice(base, css.indexOf('.resizer:hover', base));
+    expect(baseRules).toContain('.content.details-empty .tableWrap{flex:1 1 100%;min-height:0}\n');
+    expect(baseRules).toContain('.content.details-empty .resizer,.content.details-empty .details{display:none}\n');
+    const narrowStart = css.indexOf('@media (max-width:800px)');
+    const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
+    expect(narrow).not.toContain('.content.details-empty');
+  });
+
+  test('opens the stacked details at 45/55 and restores a dragged stacked share', () => {
+    const narrowStart = css.indexOf('@media (max-width:800px)');
+    const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
+    expect(narrow).toContain('.tableWrap{flex:1 1 45%;min-height:120px}');
+    expect(narrow).toContain('.details{flex:1 1 55%;min-width:0;min-height:160px;');
+    expect(js).toContain("const STACKED_SPLIT_KEY = 'networkPlus.stackedSplit.v1';");
+    expect(js).toContain('else saveStackedSplitPref(split.primaryPercent);');
+    expect(js).toContain('if (isNarrow) restoreStackedSplit();\n        else restoreDetailsWidth();');
+    expect(js).toContain(
+      'if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) restoreDetailsWidth();\n    else restoreStackedSplit();',
+    );
+  });
+
   test('skips empty grid controls and restores them for filtered, sample, and live rows', () => {
     const syncBlock = js.slice(
       js.indexOf('function syncGridControlTabStops'),
@@ -655,7 +718,9 @@ describe('guided sample capture static contracts', () => {
       'syncGridControlTabStops(state.rows.length, visibleRowCount);',
     );
     expect(sampleActivationBlock).toContain('renderBody();');
-    expect(incrementalBlock).toContain('updateEmptyState(state.filteredRows.length);');
+    // Counted after Matches only, as a full render counts them.
+    expect(incrementalBlock).toContain('updateEmptyState(visibleCount);');
+    expect(incrementalBlock).toContain('const visibleCount = countVisibleRows();');
   });
 
   test('recovers filtered requests through the shared reset path without clearing search keywords', () => {
@@ -1127,8 +1192,9 @@ describe('sample evidence guide static contracts', () => {
       /state\.columnFilterRules = deserializeFilterState\(previousFilterRules\);\s+renderBody\(\);\s+syncSearchUIAfterRender\(\);/,
     );
     expect(js).toContain('state.syncSearchUI = updateSearchUI;');
-    expect(js).toContain("countSpan.textContent = '0';");
-    expect(js).toContain('countSpan.textContent = (kwCurIdx + 1) + \'/\' + kwMatchCount;');
+    expect(js).toContain("text = '0';");
+    expect(js).toContain('text = (kwCurIdx + 1) + \'/\' + kwMatchCount;');
+    expect(js).toContain('if (countSpan.textContent !== text) countSpan.textContent = text;');
     expect(js).toContain('prevBtn.disabled = kwMatchCount === 0;');
     expect(js).toContain('nextBtn.disabled = kwMatchCount === 0;');
   });
@@ -1288,8 +1354,8 @@ describe('recoverable Clear Undo static contracts', () => {
       importBlock.indexOf('clearStoredRows();'),
     );
 
-    const liveStart = js.indexOf('chrome.devtools.network.onRequestFinished.addListener');
-    const liveEnd = js.indexOf('scheduleLiveRows(wasAtBottom);', liveStart);
+    const liveStart = js.indexOf('const addFinishedRow = (request) => {');
+    const liveEnd = js.indexOf('scheduleLiveRows();', liveStart);
     const liveBlock = js.slice(liveStart, liveEnd);
     const commitStart = js.indexOf('function commitPendingLiveRows');
     const commitEnd = js.indexOf('function recordSkippedImportRows', commitStart);
@@ -1305,20 +1371,59 @@ describe('recoverable Clear Undo static contracts', () => {
 });
 
 describe('capture retention static contracts', () => {
-  test('provides a labelled narrow-safe settings dialog with an explicit unlimited warning', () => {
+  test('provides a labelled narrow-safe settings dialog without an unlimited-retention warning', () => {
     expect(html).toMatch(/id="settingsBtn"[^>]*aria-haspopup="dialog"[^>]*aria-controls="settingsDialog"/);
     expect(html).toMatch(/<dialog id="settingsDialog"[^>]*aria-labelledby="settingsDialogTitle"/);
     expect(html).toMatch(
       /<label for="retentionLimit" data-i18n="settingsRetentionLimitLabel">Maximum retained requests<\/label>/,
     );
-    expect(html).toMatch(/id="retentionUnlimited"[^>]*aria-describedby="retentionWarning"/);
-    expect(html).toMatch(/id="retentionWarning"[^>]*role="alert"[^>]*hidden/);
+    // Unlimited is the default, so a red warning sat in every dialog; the user asked to drop it.
+    expect(html).toMatch(/<input id="retentionUnlimited" type="checkbox" \/>/);
+    expect(html).not.toContain('retentionWarning');
+    expect(css).not.toContain('retention-warning');
     expect(html).toMatch(/id="retentionStatus"[^>]*>cache /);
     expect(html).not.toMatch(/id="retentionStatus"[^>]*>[^<]*Retention /);
     expect(html).toMatch(/id="settingsBtn"[^>]*>🎛️ Settings</);
     expect(html).not.toMatch(/id="retentionStatus"[^>]*(?:role|aria-live)=/);
     expect(html).toMatch(/id="retentionAnnouncement"[^>]*class="sr-only"[^>]*role="status"[^>]*aria-live="polite"/);
     expect(css).toMatch(/#settingsDialog\{[^}]*width:min\(420px,calc\(100vw - 16px\)\)[^}]*overflow:auto/);
+  });
+
+  test('keeps Settings Close in view in a short panel and lays the sections in three columns when it is wide', () => {
+    // Three groups in reading order; they take no box in a tall panel.
+    expect(html).toMatch(
+      /<h2 id="settingsDialogTitle"[^>]*>Settings<\/h2>\s*<div class="settings-body">\s*<div class="settings-column">\s*<section[^>]*aria-labelledby="langSectionTitle">[\s\S]*?<\/section>\s*<section[^>]*aria-labelledby="themeSectionTitle">[\s\S]*?<\/section>\s*<\/div>\s*<div class="settings-column">\s*<section[^>]*aria-labelledby="densitySectionTitle">[\s\S]*?<\/section>\s*<section id="sseCaptureSettings"[\s\S]*?<\/section>\s*<\/div>\s*<div class="settings-column">\s*<section class="settings-section retention-section" aria-labelledby="retentionSectionTitle">[\s\S]*?<\/section>\s*<\/div>\s*<\/div>\s*<div class="settings-actions">/,
+    );
+    expect(css).toContain('.settings-body,.settings-column{display:contents}');
+    const block = (query) => {
+      const start = css.indexOf('@media ' + query + '{');
+      expect(start).toBeGreaterThan(-1);
+      return css.slice(start, css.indexOf('\n}', start));
+    };
+    const short = block('(max-height:880px)');
+    expect(short).toContain('.settings-form{grid-template:auto minmax(0,1fr)/minmax(0,1fr) auto;');
+    expect(short).toContain('max-height:calc(100vh - 18px)');
+    expect(short).toContain('.settings-actions{grid-area:1/2}');
+    expect(short).toMatch(/\.settings-body\{grid-area:2\/1\/3\/3;[^}]*min-height:0;overflow:auto\}/);
+    const wide = block('(max-height:880px) and (min-width:720px)');
+    expect(wide).toContain('#settingsDialog{width:min(1120px,calc(100vw - 16px))}');
+    expect(wide).toContain('.settings-body{grid-template-columns:repeat(3,minmax(0,1fr));');
+    expect(wide).toContain('.settings-column{display:grid;gap:6px}');
+    expect(wide).toContain('grid-auto-flow:row dense');
+    // The label column gives way; Save's column fits the button, so it never
+    // overflows onto the checkbox label.
+    expect(wide).toContain('.retention-section{grid-template-columns:minmax(0,1fr) auto;');
+    // From 1000px wide Density and SSE take a column each; the groups size by their text.
+    const wider = block('(max-height:880px) and (min-width:1000px)');
+    expect(wider).toContain('.settings-body{display:flex;align-items:flex-start;gap:8px}');
+    expect(wider).toContain('.settings-column{flex:1.5 1 0;min-width:0}');
+    expect(wider).toContain('.settings-column:nth-child(2){display:contents}');
+    expect(wider).toContain('.settings-column:nth-child(2)>.settings-section{flex:.9 1 0;min-width:0}');
+    expect(wider).toContain('.settings-column:last-child{flex-grow:1.9}');
+    // Every control keeps a 24px target.
+    const heights = [...(short + wide).matchAll(/min-height:(\d+)px/g)].map((match) => Number(match[1]));
+    expect(heights.length).toBeGreaterThan(0);
+    heights.forEach((value) => expect(value).toBeGreaterThanOrEqual(24));
   });
 
   test('persists named budgets and routes live and imported rows through one policy', () => {
@@ -1452,7 +1557,7 @@ describe('capture retention static contracts', () => {
     expect(js).toContain('state.visibleBytes = Math.max(0, state.visibleBytes - evictedVisibleBytes);');
     expect(js).toContain('if (!shouldRenderSelectedRow(state.selectedRow, row)) return;');
     expect(js).toContain('renderCachedResponseContent(row);');
-    expect(js).toContain("'payloadSearchCoverageTotal', { count: unsearchedBodies }");
+    expect(js).toContain("uiTextCount('payloadSearchCoverageTotal', unsearchedBodies)");
     expect(js).toContain('getUnsearchedResponseBodyReasons(state.rows, srch.fullResponses)');
     expect(js).toContain("releaseResponseContent(row, 'row-evicted', false);");
   });
@@ -1850,12 +1955,46 @@ describe('release trust static contracts', () => {
     expect(scheduleBlock).toContain('pendingResponseSearchFrame');
     expect(scheduleBlock).toContain('scheduleCaptureRender(() => {');
     expect(scheduleBlock).toContain('hasActiveSearchKeywords(state.search.keywords, state.search.options)');
-    // Renders the header with the body: a late body that turns a keyword's
-    // Match column on must not leave the header naming the old column set.
-    expect(scheduleBlock).toContain('renderGridAfterSearchChange();');
-    expect(scheduleBlock).toContain('updateSearchUI();');
+    // Late bodies in one frame repaint only the rows whose matches changed;
+    // rebuilding the grid and the keyword rows per body froze streaming.
+    expect(scheduleBlock).toContain('responseSearchRows.add(row);');
+    expect(scheduleBlock).toContain('refreshSearchForChangedRows(changedRows);');
+    expect(scheduleBlock).not.toContain('renderGridAfterSearchChange();');
+    expect(scheduleBlock).not.toContain('updateSearchUI();');
     expect(scheduleBlock).toContain('onSettled: (row, error, source, result) => {');
     expect(scheduleBlock).toContain('scheduleResponseSearchRefresh(row);');
+
+    const staleStart = js.indexOf('function refreshSearchAndRepaintStaleRows');
+    const changedStart = js.indexOf('function refreshSearchForChangedRows', staleStart);
+    const changedEnd = js.indexOf('// Section 13: Detail Panel', changedStart);
+    const staleBlock = js.slice(staleStart, changedStart);
+    const changedBlock = js.slice(changedStart, changedEnd);
+    // Rows the caller names, rows whose searched fields changed since they
+    // were painted, and the rows the current-match marker left and reached.
+    expect(staleBlock).toContain('const candidates = new Set([...changedRows, ...search.repaintCandidates]);');
+    expect(staleBlock).toContain('if (currentMatch !== previousCurrentMatch) {');
+    expect(staleBlock).toContain('search.repaintCandidates.clear();');
+    expect(staleBlock).toContain('if (listed && listed.has(row) && shown !== search.rowColors.has(row)) return -1;');
+    expect(staleBlock).toContain('paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)');
+    // A search edited since the last render still repaints header and body
+    // together, so the Match column and the rows agree.
+    expect(changedBlock).toContain('if (getSearchRenderKey(state.search) !== state.renderedSearchKey) {');
+    expect(changedBlock).toContain('renderGridAfterSearchChange();');
+    expect(changedBlock).toContain('if (repainted < 0) renderBody();');
+    expect(changedBlock).toContain('else if (repainted === 0) updateListSearchStatus();');
+    expect(js).toContain('if (current()) refreshSearchForChangedRows(rows);');
+    // The incremental append repaints stale rows before painting new ones,
+    // and a receiving row refreshed in place asks for the same check.
+    const appendBlock = js.slice(js.indexOf('function appendIncrementalRows'), js.indexOf('function replaceRenderedRowStates'));
+    expect(appendBlock).toContain('if (refreshSearchAndRepaintStaleRows([]) < 0) return false;');
+    expect(js).toContain('for (const row of refreshed) scheduleResponseSearchRefresh(row);');
+    // A released body leaves the memo at once; the full render clears the
+    // candidates because it paints every shown row from fresh matches.
+    const releaseBlock = js.slice(js.indexOf('function releaseResponseContent'), js.indexOf('function admitResponsePayload'));
+    expect(releaseBlock).toContain('forgetSearchAnswers(row);');
+    expect(releaseBlock).toContain('if (search.matchMemo && search.matchMemo.rows.delete(row)) search.repaintCandidates.add(row);');
+    const renderBodyBlock = js.slice(js.indexOf('function renderBody()'), js.indexOf('function scrollToSelectedRow'));
+    expect(renderBodyBlock).toContain('state.search.repaintCandidates.clear();');
 
     const refreshStart = js.indexOf('function refreshSearchMatches');
     const refreshEnd = js.indexOf('function updateEmptyState', refreshStart);
@@ -1955,8 +2094,8 @@ describe('scale trust static contracts', () => {
       label: 'frame commit deletion',
       mutate: (source) =>
         source.replace(
-          '        pendingScrollToBottom = false;\n        commitPendingLiveRows();',
-          '        pendingScrollToBottom = false;',
+          '        pendingLiveFrame = false;\n        commitPendingLiveRows();',
+          '        pendingLiveFrame = false;',
         ),
     },
   ])('rejects live fallback $label', ({ mutate }) => {
@@ -1971,7 +2110,10 @@ describe('scale trust static contracts', () => {
     const listenerEnd = js.indexOf('// Error handlers', listenerStart);
     const frameBlock = js.slice(scheduleStart, listenerStart);
     const listenerBlock = js.slice(listenerStart, listenerEnd);
-    const newFinishedRowBlock = listenerBlock.slice(listenerBlock.indexOf('const row = buildRowFromRequest(request);'));
+    const newFinishedRowBlock = listenerBlock.slice(
+      listenerBlock.indexOf('const addFinishedRow = (request) => {'),
+      listenerBlock.indexOf('const addFinishedRows = (entries, sampleStartedAt) => {'),
+    );
     const commitStart = js.indexOf('function commitPendingLiveRows');
     const commitEnd = js.indexOf('function recordSkippedImportRows', commitStart);
     const commitBlock = js.slice(commitStart, commitEnd);
@@ -3422,7 +3564,7 @@ describe('search matches-only toggle contracts', () => {
     expect(css).toMatch(/\.search-panel-notice\{[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
     // The top-bar count must not carry the variable-width body-progress text.
     expect(js).not.toMatch(/searchCount\.textContent \+= ' · ' \+ unsearchedBodies/);
-    expect(js).toContain("noticeParts.push(uiTextFormat('payloadSearchCoverageTotal', { count: unsearchedBodies }))");
+    expect(js).toContain("noticeParts.push(uiTextCount('payloadSearchCoverageTotal', unsearchedBodies))");
     expect(js).toContain('notice.title = text;');
     // The count box itself is fixed-width, so the trash/import/export icons
     // after it never move as match counts change during capture.
@@ -3535,8 +3677,12 @@ describe('detail pane search contracts', () => {
       "    '.json-tree-str:not(.json-tree-str--expanded), .val-text.val--clamped';",
     );
     expect(js).toContain('    if (longString) setJsonTreeStringExpanded(longString, true);');
-    expect(js).toContain("    const clamped = mark.parentElement ? mark.parentElement.closest('.val--clamped') : null;");
-    expect(js).not.toContain("mark.parentElement.closest('.url-breakdown-address')");
+    expect(js).toContain('    unfoldPaneSearchTarget(mark.parentElement, pane);');
+    expect(js).toContain("    const clamped = element.closest('.val--clamped');");
+    // Lifting the Headers address clip belongs to the request-search step in
+    // the details, not to the Body/Raw pane search's shared unfold.
+    const unfold = js.slice(js.indexOf('  function unfoldPaneSearchTarget('), js.indexOf('  function expandPaneTruncations('));
+    expect(unfold).not.toContain('url-breakdown-address');
   });
 
   test('renders hits through safe DOM APIs with theme-token styling', () => {
@@ -3783,6 +3929,28 @@ describe('navigation persistence contracts', () => {
     expect(navBlock).toContain('pendingLiveRows.concat(state.rows, heldSnapshotRows)');
     expect(navBlock).toContain("'Page navigated; kept '");
     expect(navBlock).toContain("' response bodies were not retrieved in time.'");
+    // DevTools forgets request ids on any URL change, pushState included;
+    // bodies it still holds are read back. The HAR is read again after each
+    // batch of bodies, so a same-URL request that started meanwhile drops
+    // the body; Clear does not end the read-back of rows Undo can restore.
+    expect(navBlock).toContain('if (navigatedBodyRows.length > 0) readBackNavigatedBodies(navigatedBodyRows, statusGeneration);');
+    const planAt = navBlock.indexOf('const planned = planNavigatedBodyReads(rows, before?.[0]?.entries)');
+    const bodyAt = navBlock.indexOf('readFromDevtools((done) => resourcesByUrl.get(row.url).getContent(done))');
+    const afterAt = navBlock.indexOf('const after = await readFromDevtools((done) => network.getHAR(done));');
+    const restoreAt = navBlock.indexOf('const restored = restoreNavigatedBodies(batch, bodies, after[0]?.entries);');
+    expect(planAt).toBeGreaterThan(-1);
+    expect(bodyAt).toBeGreaterThan(planAt);
+    expect(afterAt).toBeGreaterThan(bodyAt);
+    expect(restoreAt).toBeGreaterThan(afterAt);
+    expect(navBlock).not.toContain('cutoff !== pendingCaptureCutoff');
+    // Rows that can never be read back cost no DevTools call, which matters
+    // for reads that fail one by one after the URL change.
+    expect(navBlock).toContain('if (!rows.some(canReadBackNavigatedBody)) return;');
+    expect(navBlock).toContain('readBackNavigatedBodies(rows, null);');
+    // The status line counts bodies actually read back, and never replaces a
+    // newer status.
+    expect(navBlock).toContain('if (restored.length > 0 && statusGeneration === generation) {');
+    expect(navBlock).toContain('reportNavigation(rows.length - restoredCount);');
     // The listener may mark bodies, but must never drop rows.
     for (const forbidden of [
       'removeRowsFromState(',
@@ -3978,10 +4146,10 @@ describe('export scope contracts', () => {
   test('the export dialog offers a selected-rows scope only when a selection exists', () => {
     expect(html).toContain('<fieldset id="dataSafetyScope" class="data-safety-scope" hidden>');
     expect(html).toContain(
-      '<label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeDisplayed" value="displayed" checked> <span data-i18n="dataSafetyScopeDisplayed">All displayed requests</span> (<span id="dataSafetyScopeDisplayedCount">0</span>)</label>',
+      '<label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeDisplayed" value="displayed" checked> <span><span data-i18n="dataSafetyScopeDisplayed">All displayed requests</span> (<span id="dataSafetyScopeDisplayedCount">0</span>)</span></label>',
     );
     expect(html).toContain(
-      '<label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeSelected" value="selected"> <span data-i18n="dataSafetyScopeSelected">Selected requests only</span> (<span id="dataSafetyScopeSelectedCount">0</span>)</label>',
+      '<label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeSelected" value="selected"> <span><span data-i18n="dataSafetyScopeSelected">Selected requests only</span> (<span id="dataSafetyScopeSelectedCount">0</span>)</span></label>',
     );
     expect(js).toContain('scope.hidden = selectedCount === 0;');
     // Displayed rows are re-checked on every open so a leftover selection
@@ -4052,6 +4220,42 @@ describe('method badge contracts', () => {
   });
 });
 
+describe('responses served without the network', () => {
+  const dictionaryStart = js.indexOf('const UI_TEXT = {');
+  const dictionary = js.slice(dictionaryStart, js.indexOf('\n  };', dictionaryStart));
+  const entry = (key) => {
+    const match = dictionary.match(new RegExp('^ {4}' + key + ": \\{\\n {6}en: '([^']*)',\\n {6}ja: '([^']*)',\\n {4}\\},", 'm'));
+    expect(match).not.toBeNull();
+    return { en: match[1], ja: match[2] };
+  };
+
+  test('the Size cell shows a short translated tag with a translated tooltip', () => {
+    expect(js).toContain("} else if (c.id === 'size' && normalizeServedFrom(row.servedFrom)) {");
+    expect(js).toContain("tag.className = 'served-from-tag';");
+    expect(js).toContain("tag.setAttribute('data-i18n', keys.tag);");
+    expect(js).toContain("td.setAttribute('data-i18n-title', keys.title);");
+    // The tag must fit the 72px Size column; the label and tooltip spell it out.
+    for (const source of ['Memory', 'Disk', 'ServiceWorker']) {
+      for (const text of Object.values(entry('sizeServedFrom' + source + 'Tag'))) expect(text.length).toBeLessThanOrEqual(6);
+      expect(entry('sizeServedFrom' + source).en).toMatch(/cache|service worker/);
+      expect(entry('sizeServedFrom' + source + 'Title').ja).toMatch(/。$/);
+    }
+    expect(css).toContain('.served-from-tag{display:inline-block;max-width:100%;box-sizing:border-box;overflow:hidden;');
+    expect(css).not.toMatch(/\.served-from-tag\{[^}]*background/);
+  });
+
+  test('the details summary names the source and the status bar counts only transferred bytes', () => {
+    expect(js).toContain("addItem(uiText(keys.label), 'details-summary-served-from', uiText(keys.title));");
+    expect(js).toContain('state.visibleBytes += rowsToShow.reduce((total, row) => total + getTransferredBytes(row), 0);');
+    expect(js).toContain('const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);');
+    expect(js).toContain('for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);');
+    expect(js).not.toContain('total + (row.size || 0)');
+    // Evicting a row takes back only what it added to the total.
+    expect(js).toContain('(total, row) => total + (evictedSet.has(row) ? getTransferredBytes(row) : 0),');
+    expect(js).toContain("{ name: 'Size',     valueA: formatRowSizeText(rowA), valueB: formatRowSizeText(rowB),");
+  });
+});
+
 describe('stream capture contracts (WebSocket + SSE)', () => {
   test('WS conversations round-trip through HAR with honest losses and sanitized omission', () => {
     expect(js).toContain('function recordWsFrame(row, frame) {');
@@ -4103,6 +4307,17 @@ describe('stream capture contracts (WebSocket + SSE)', () => {
     expect(js).toContain("const sseDrain = buildStreamDrainSource('__networkPlusSSE__');");
     expect(js).toContain('if (streamCapture.enabled && !nativeWebSockets) injectWsWrapper();');
     expect(js).toContain('if (streamCapture.sseEnabled) inspectedEval(buildSseWrapperSource(), () => {});');
+    // Streams a page opens while loading need the wrapper before its scripts
+    // run; the SSE reload keeps the user's WebSocket choice.
+    expect(js).toContain('if (streamCapture.sseEnabled) scripts.push(buildSseWrapperSource());');
+    expect(js).toContain("if (scripts.length > 0) inspectedPage.reload({ injectedScript: scripts.join(';\\n') });");
+    expect(js).toContain("if (!streamCapture.enabled && options?.sseOnly !== true) wsCaptureBtn.click();");
+    expect(js).toContain("if (!$('#sseReloadActions').hidden) reloadWsCapture({ sseOnly: true });");
+    expect(js).toContain("done(reloadWsCapture({ sseOnly: args?.sseOnly === true }) ? '' : uiText('statusStreamCaptureReloadFailed'));");
+    expect(html).toMatch(/id="sseReloadActions"[^>]*hidden/);
+    expect(html).toContain('id="sseCaptureToggle" type="checkbox" aria-describedby="sseCaptureHelp"');
+    // Fetch-read streams say so in the initiator column.
+    expect(js).toContain("? { text: event.transport === 'fetch' ? 'fetch' : 'EventSource', typeLabel: 'SSE' }");
     // Recording discipline matches live capture: paused and sample sessions
     // drop drained events instead of recording them.
     expect(js).toContain('if (state.paused || state.sampleCaptureActive) return;');
@@ -4743,14 +4958,20 @@ describe('audit layout and contrast contracts', () => {
     // attached: inline, the arrow was the last thing in the line box and the
     // header's own ellipsis ate it; parked at the right edge it survived but
     // sat a whole cell away from the label it annotates on a wide column.
-    // A sorted header is a flex row instead — one shrinking label, one rigid
-    // arrow beside it.
+    // A sorted header wraps them in a flex row instead — one shrinking label,
+    // one rigid arrow beside it. The th itself stays a table cell: as a flex
+    // box it left the header row and scrolled away with the rows.
+    expect(js).toContain("          content.className = 'column-header-content';");
+    expect(js).toContain('          content.append(label, indicator);');
     expect(js).toContain("          th.classList.add('is-sorted');");
-    expect(css).toContain('.title-row th.is-sorted{display:flex;align-items:center;gap:0.25em}');
+    expect(css).toContain(
+      '.title-row th.is-sorted .column-header-content{display:flex;align-items:center;gap:0.25em;min-width:0}',
+    );
     expect(css).toContain(
       '.title-row th.is-sorted .column-header-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     );
     expect(css).toContain('.title-row th.is-sorted .sort-indicator{flex:none}');
+    expect(css).not.toContain('.title-row th.is-sorted{display:flex');
     expect(css).not.toContain('.sort-indicator{position:absolute');
 
     // B4. Waterfall's two remaining raw reads: a column the reader enabled and
@@ -5047,5 +5268,68 @@ describe('audit layout and contrast contracts', () => {
     expect(css).toContain('--search-yellow-badge:#fbbf24');
     expect(css).toContain('.row-state-badge--kw0{border-color:var(--search-yellow-badge);color:var(--search-yellow-badge)}');
     expect(css).not.toMatch(/\.row-state-badge--kw\d\{[^}]*color:var\(--search-yellow\)/);
+  });
+});
+
+describe('panel density', () => {
+  test('Settings offers Auto, Standard and Compact, Auto first, with translated help', () => {
+    const select = html.match(/<select\b[^>]*id="densitySelect"[^>]*>/)[0];
+    expect(select).toMatch(/aria-labelledby="densitySectionTitle"/);
+    expect(select).toMatch(/aria-describedby="densityHelp"/);
+    expect(html).toMatch(/<h3[^>]*id="densitySectionTitle"[^>]*data-i18n="settingsDensitySection"[^>]*>[^<]+<\/h3>/);
+    const options = [
+      '<option value="auto" data-i18n="settingsDensityAuto">Auto</option>',
+      '<option value="standard" data-i18n="settingsDensityStandard">Standard</option>',
+      '<option value="compact" data-i18n="settingsDensityCompact">Compact</option>',
+    ].map((option) => html.indexOf(option));
+    expect(options.every((index) => index > 0)).toBe(true);
+    expect(options).toEqual([...options].sort((a, b) => a - b));
+    expect(html).toMatch(/<p id="densityHelp" data-i18n="densityHelp">[^<]+<\/p>/);
+    // Persisted like the theme, and followed live by the other page.
+    expect(js).toContain("const DENSITY_KEY = 'networkPlus.density';");
+    expect(js).toContain("const DENSITIES = ['auto', 'standard', 'compact'];");
+    expect(js).toContain("loadStoredPref(DENSITY_KEY, 'Density', cb);");
+    expect(js).toContain("saveStoredPref(DENSITY_KEY, 'Density', v);");
+    expect(js).toContain('applyDensity(changes[DENSITY_KEY].newValue);');
+    // Auto follows the panel height as DevTools is resized or redocked.
+    expect(js).toContain("const SHORT_PANEL_MEDIA_QUERY = '(max-height: 360px)';");
+    expect(js).toContain("query.addEventListener('change', syncDensity);");
+    expect(js).toContain("document.documentElement.setAttribute('data-density', 'compact');");
+  });
+
+  test('compact tightens vertical space, keeps 24px targets and whole focus rings, and lays out the search panel by its width', () => {
+    const rules = Array.from(css.matchAll(/^:root\[data-density="compact"\] ([^{]+)\{([^}]*)\}$/gm));
+    expect(rules.length).toBeGreaterThanOrEqual(10);
+    for (const [, selector, body] of rules) {
+      // Nothing is hidden, moved, resized sideways or set in smaller type,
+      // except that the open search panel lays out its own rows (below).
+      const layout = selector.startsWith('.search-panel') ? /position|padding:|padding-inline|margin-inline|font|visibility|overflow/
+        : /display|position|width|padding:|padding-inline|margin-inline|font|visibility|overflow/;
+      expect([selector, layout.test(body)]).toEqual([selector, false]);
+      for (const [, px] of body.matchAll(/min-height:(\d+)px/g)) expect([selector, Number(px)]).toEqual([selector, 24]);
+      for (const [, offset] of body.matchAll(/outline-offset:(-?\d+)/g)) expect([selector, Number(offset)]).toEqual([selector, 0]);
+    }
+    for (const rule of [
+      ':root[data-density="compact"] .topbar button{min-height:24px;padding-block:1px}',
+      ':root[data-density="compact"] .analysis-bar button{min-height:24px;padding-block:1px}',
+      ':root[data-density="compact"] .analysis-bar button:focus-visible{outline-offset:0}',
+      ':root[data-density="compact"] .statusbar{padding-block:2px}',
+      ':root[data-density="compact"] .title-row th{height:24px;padding-block:4px}',
+      ':root[data-density="compact"] .grid tbody td{padding-block:2px}',
+    ]) {
+      expect(css).toContain(rule);
+    }
+    // The search panel puts its footer beside the keyword rows only when the
+    // panel itself is wide enough, so a longer note never changes the layout.
+    expect(css).toContain(':root[data-density="compact"] .search-panel{display:flex;flex-wrap:wrap;');
+    expect(css).toMatch(/:root\[data-density="compact"\] \.search-panel\{[^}]*container-type:inline-size\}/);
+    expect(css).toContain('@container (min-width:980px){');
+    expect(js).toContain("searchPanel.style.display = shouldShow ? '' : 'none';");
+    // The standard layout keeps its own rules unchanged.
+    expect(css).toContain('.search-panel{padding:6px 10px;border-bottom:1px solid var(--border);');
+    expect(css).toContain('.search-panel-footer{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}');
+    expect(css).toContain('.topbar button{min-height:32px;padding:5px 12px;');
+    expect(css).toContain('.analysis-bar button{display:inline-flex;min-height:27px;');
+    expect(css).toContain('.grid tbody td{border-bottom:1px solid transparent;padding:3px 8px;line-height:1.4;');
   });
 });
