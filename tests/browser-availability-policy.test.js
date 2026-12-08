@@ -396,12 +396,12 @@ const replaceWithAlternateLayout = (source, pattern, layouts, mutationName) => {
 const VIEWPORT_CONTRACTS = [
   {
     constantName: 'TOOLBAR_VIEWPORT_WIDTHS',
-    expectedWidths: [375, 500, 800, 1254, 1255, 1280, 1500],
+    expectedWidths: [375, 500, 800, 801, 1254, 1255, 1280, 1500],
     journeyTitle: TOOLBAR_FOCUS_JOURNEY_TITLE,
   },
   {
     constantName: 'TOOLBAR_FOCUS_VIEWPORT_WIDTHS',
-    expectedWidths: [375, 500, 800, 1280],
+    expectedWidths: [375, 500, 800, 801, 1280],
     journeyTitle: TOOLBAR_FOCUS_JOURNEY_TITLE,
   },
   {
@@ -533,11 +533,11 @@ test.each([
 );
 
 test('locks toolbar branding coverage to both exact sides of the content breakpoint', () => {
-  assertExactViewportWidths(browserSuiteSource, 'TOOLBAR_VIEWPORT_WIDTHS', [375, 500, 800, 1254, 1255, 1280, 1500]);
+  assertExactViewportWidths(browserSuiteSource, 'TOOLBAR_VIEWPORT_WIDTHS', [375, 500, 800, 801, 1254, 1255, 1280, 1500]);
 });
 
 test('locks toolbar focus coverage to narrow, stacked, and split layouts', () => {
-  assertExactViewportWidths(browserSuiteSource, 'TOOLBAR_FOCUS_VIEWPORT_WIDTHS', [375, 500, 800, 1280]);
+  assertExactViewportWidths(browserSuiteSource, 'TOOLBAR_FOCUS_VIEWPORT_WIDTHS', [375, 500, 800, 801, 1280]);
 });
 
 test('locks request-grid focus coverage to narrow, stacked, and split layouts', () => {
@@ -1113,7 +1113,15 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a search active while traffic streams appends rows and repaints only rows whose matches changed',
+    },
+    {
+      skipped: true,
       title: 'auto-scroll follows live requests after Clear and Undo until the reader scrolls upward',
+    },
+    {
+      skipped: true,
+      title: 'auto-scroll keeps following after the list grows below the reader without a scroll',
     },
     {
       skipped: true,
@@ -1194,7 +1202,23 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a URL change that keeps the page reads unread bodies back from DevTools page resources',
+    },
+    {
+      skipped: true,
+      title: 'a body read already under way when the URL changes is read back too',
+    },
+    {
+      skipped: true,
+      title: 'the sorted column header stays pinned with the others while the rows scroll',
+    },
+    {
+      skipped: true,
       title: 'request search finds archived response text outside the list filters and opens it without clearing them',
+    },
+    {
+      skipped: true,
+      title: 'the search count and note read one item in the singular and the note reads Japanese in Japanese',
     },
     {
       skipped: true,
@@ -1214,7 +1238,99 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'event streams are recorded from DevTools own record by default and a pending fetch becomes its stream row',
+    },
+    {
+      skipped: true,
+      title: 'requests take their IDs in the order they started, wherever a sample finds them',
+    },
+    {
+      skipped: true,
+      title: 'request search keywords are highlighted across the detail panes and stepped through in tab order',
+    },
+    {
+      skipped: true,
+      title: 'WebSocket message search highlights the matched text and steps into the opened payload',
+    },
+    {
+      skipped: true,
+      title: 'a same-document URL change keeps open WebSocket and SSE rows, and a new document still ends them',
+    },
+    {
+      skipped: true,
       title: 'pending requests update the same row and remain consistent across Clear and Undo',
+    },
+    {
+      skipped: true,
+      title: 'requests DevTools finished before the panel opened are seeded once and finish in place',
+    },
+    {
+      skipped: true,
+      title: 'failed requests show Failed or Canceled, count as Other, and explain the missing body',
+    },
+    {
+      skipped: true,
+      title: 'responses from a cache or a service worker say so and stay out of the transferred total',
+    },
+    {
+      skipped: true,
+      title: 'a short panel shortens the open search panel and puts it on one line when it is wide enough',
+    },
+    {
+      skipped: true,
+      title: 'a short panel keeps Close in view in Settings and fits it in columns when it is wide enough',
+    },
+    {
+      skipped: true,
+      title: 'the stacked layout gives the request list the whole height until a request is selected',
+    },
+    {
+      skipped: true,
+      title: 'side by side the request list takes the whole width until a request is selected',
+    },
+    {
+      skipped: true,
+      title: 'the stacked layout opens the details at 45 percent and remembers a dragged split',
+    },
+    {
+      skipped: true,
+      title: 'a narrow panel wraps the toolbar only when it is tall enough to keep the stacked panes in view',
+    },
+    {
+      skipped: true,
+      title: 'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
+    },
+    {
+      skipped: true,
+      title: 'Pause or Clear before the first sample answers keeps earlier requests out',
+    },
+    {
+      skipped: true,
+      title: 'responses DevTools has not finished show as receiving rows and finish in place',
+    },
+    {
+      skipped: true,
+      title: 'a receiving row is marked in the Status and Duration columns and the search note tells it from a pending one',
+    },
+    {
+      skipped: true,
+      title: 'a receiving row whose status changes in place is repainted for an active search',
+    },
+    {
+      skipped: true,
+      title: 'receiving rows never duplicate reported requests and respect Pause, Clear and navigation',
+    },
+    {
+      skipped: true,
+      title: 'receiving rows survive Clear and Undo, settle when DevTools drops them, and skip ambiguous keys',
+    },
+    {
+      skipped: true,
+      title: 'the stored language applies quietly on load and a change in Settings is announced',
+    },
+    {
+      skipped: true,
+      title: 'the stored theme applies quietly on load and a change in Settings is announced',
     },
     {
       skipped: true,

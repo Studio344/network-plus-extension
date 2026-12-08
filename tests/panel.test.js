@@ -90,6 +90,77 @@ describe('native WebSocket capture', () => {
   });
 });
 
+describe('native event streams', () => {
+  const start = Date.UTC(2026, 11, 8);
+  const stream = (response, extra) => ({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: 'https://example.test/events' },
+    response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/plain' }, ...response },
+    ...extra,
+  });
+
+  test('knows an EventSource from its start and a fetch stream from its response', () => {
+    expect(np.isEventStreamHarEntry(stream({ status: 0, content: {} }, { _resourceType: 'eventsource' }))).toBe(true);
+    expect(np.isEventStreamHarEntry(stream({ content: { mimeType: 'text/event-stream' } }, { _resourceType: 'fetch' }))).toBe(true);
+    expect(np.isEventStreamHarEntry(stream({ headers: [{ name: 'Content-Type', value: 'text/event-stream; charset=utf-8' }] }))).toBe(true);
+    expect(np.isEventStreamHarEntry(stream({}, { _eventSourceMessages: [] }))).toBe(true);
+    expect(np.isEventStreamHarEntry(stream({ status: 0, content: {} }, { _resourceType: 'fetch' }))).toBe(false);
+    expect(np.isEventStreamHarEntry(stream({ content: { mimeType: 'text/event-stream-ish' } }))).toBe(false);
+    expect(np.isEventStreamHarEntry({ request: {} })).toBe(false);
+  });
+
+  test('leaves a stream it cannot key or bound as an ordinary request', () => {
+    const eventSource = (request, extra) => stream({}, { _resourceType: 'eventsource', request, ...extra });
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/events' }))).toBe(true);
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/' + 'a'.repeat(16 * 1024) }))).toBe(false);
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/events' }, { startedDateTime: 'never' }))).toBe(false);
+    expect(np.isRecordableEventStream(eventSource(null))).toBe(false);
+    expect(np.isRecordableEventStream(stream({}))).toBe(false);
+  });
+
+  test('writes each event as the page wrapper does and advances the cursor', () => {
+    const at = (offset) => (start + offset) / 1000;
+    const source = stream({}, {
+      _eventSourceMessages: [
+        { time: at(0), eventName: 'message', eventId: '', data: 'before Clear' },
+        { time: at(100), eventName: 'message', eventId: '1', data: '{"seq":1}' },
+        { time: at(200), eventName: 'update', eventId: '', data: 'b'.repeat(3000) },
+        { time: at(300), eventName: '', eventId: '' },
+        { time: 'never', eventName: 'message', data: 'no time' },
+        null,
+      ],
+    });
+    const result = np.planNativeEventStreamMessages(source, 0, 7, start);
+    expect(result.events).toEqual([
+      { kind: 'ws-received', socketId: 7, at: start + 100, preview: '{"seq":1}' },
+      { kind: 'ws-received', socketId: 7, at: start + 200, preview: ('update: ' + 'b'.repeat(3000)).slice(0, 2048) },
+      { kind: 'ws-received', socketId: 7, at: start + 300, preview: '' },
+    ]);
+    expect(result).toMatchObject({ cursor: 6, skipped: 0 });
+    expect(np.planNativeEventStreamMessages(source, result.cursor, 7, start)).toEqual({ events: [], cursor: 6, skipped: 0 });
+    expect(np.planNativeEventStreamMessages(stream(), 0, 7, 0)).toEqual({ events: [], cursor: 0, skipped: 0 });
+  });
+});
+
+describe('start-ordered row IDs', () => {
+  test('shares out the IDs in the order the requests started', () => {
+    const at = 1800000000000;
+    const rows = [
+      { id: 4, clientStartEpoch: at + 30 },
+      { id: 5, clientStartEpoch: at + 10, _nativeStreamKey: 'stream', _wsSocketId: 5 },
+      { id: 7, clientStartEpoch: Number.MAX_SAFE_INTEGER },
+      { id: 8, clientStartEpoch: at + 10 },
+      { id: 9, clientStartEpoch: NaN },
+    ];
+    const ordered = np.renumberRowsInStartOrder(rows);
+    expect(ordered.map((row) => [row.clientStartEpoch - at, row.id])).toEqual([
+      [10, 4], [10, 5], [30, 7], [Number.MAX_SAFE_INTEGER - at, 8], [NaN, 9],
+    ]);
+    expect(rows[1]).toMatchObject({ id: 4, _wsSocketId: 4 });
+    expect(np.renumberRowsInStartOrder([])).toEqual([]);
+  });
+});
+
 describe('traffic overview', () => {
   test('groups absolute starts over midnight and keeps adjacent intervals half-open', () => {
     const base = Date.UTC(2026, 10, 17, 23, 59, 59, 994);
@@ -2452,8 +2523,7 @@ describe('capture retention helpers', () => {
       requestLimit: 5000,
       unlimited: true,
       expectedLabel: 'Retention: Unlimited',
-      expectedAccessibleName:
-        'Retention: Unlimited. Open retention settings. Warning: memory can grow without bound',
+      expectedAccessibleName: 'Retention: Unlimited. Open retention settings',
     },
   ])(
     'keeps the $mode button label in its accessible name',
@@ -2652,7 +2722,7 @@ describe('capture retention helpers', () => {
     ])).toBe(2);
   });
 
-  test('shows pending, unavailable, over-budget and timed-out bodies separately', () => {
+  test('shows pending, receiving, unavailable, over-budget and timed-out bodies separately', () => {
     const timeout = { responseContentState: 'error' };
     const found = { responseContentState: 'evicted' };
     const binary = { responseContentState: 'omitted' };
@@ -2667,12 +2737,14 @@ describe('capture retention helpers', () => {
       { responseContentState: 'omitted' },
       { responseContentState: 'unavailable' },
       { responseContentState: 'not-loaded', _pendingRequest: true },
+      // A response that has its status but is still arriving.
+      { responseContentState: 'not-loaded', _pendingRequest: true, _receivingResponse: true },
       { responseContentState: 'evicted', _responseSearchSource: { index: 1 } },
       found, timeout, binary, cachedBinary,
     ];
     const search = { searched: new WeakSet([found]), reasons: new WeakMap([[timeout, 'timeout'], [binary, 'binary']]) };
     expect(np.getUnsearchedResponseBodyReasons(rows, search)).toEqual({
-      overBudget: 1, missing: 1, pending: 1, queued: 1, timeout: 1, binary: 2,
+      overBudget: 1, missing: 1, pending: 1, receiving: 1, queued: 1, timeout: 1, binary: 2,
     });
   });
 
@@ -3929,8 +4001,28 @@ describe('formatRowSummary', () => {
 
 
 describe('scale trust helpers', () => {
-  const eligible = (sort, activeFilterCount = 0, keywords = [], renderedActiveFilterCount = activeFilterCount) =>
-    np.isIncrementalAppendEligible(sort, activeFilterCount, keywords, renderedActiveFilterCount);
+  const searchKey = (keywords, extra = {}) =>
+    np.getSearchRenderKey({
+      keywords,
+      options: { caseSensitive: false, regex: false, wholeWord: false },
+      scope: { url: true, reqBody: true, resBody: true },
+      matchesOnly: false,
+      ...extra,
+    });
+  const eligible = (
+    sort,
+    activeFilterCount = 0,
+    keywords = [],
+    renderedActiveFilterCount = activeFilterCount,
+    renderedKeywords = keywords,
+  ) =>
+    np.isIncrementalAppendEligible(
+      sort,
+      activeFilterCount,
+      searchKey(keywords),
+      renderedActiveFilterCount,
+      searchKey(renderedKeywords),
+    );
 
   test('allows natural order with no sort or ID ascending', () => {
     expect(eligible(null)).toBe(true);
@@ -3952,18 +4044,138 @@ describe('scale trust helpers', () => {
     expect(eligible({ colId: 'id', direction: 'asc' }, 0, [], 0)).toBe(true);
   });
 
-  test('rejects active search keywords but ignores blank rows', () => {
-    expect(eligible(null, 0, [{ query: 'needle' }])).toBe(false);
-    expect(eligible(null, 0, [{ query: '   ' }])).toBe(true);
-    expect(np.isIncrementalAppendEligible(null, 0, [{ query: '[' }], 0, { regex: true })).toBe(true);
-    expect(np.isIncrementalAppendEligible(null, 0, [{ query: '[' }, { query: 'api' }], 0, { regex: true })).toBe(false);
+  test('appends under the search the rows were rendered for', () => {
+    const needle = [{ query: 'needle', colorIdx: 0 }];
+    expect(eligible(null, 0, needle)).toBe(true);
+    expect(eligible(null, 0, needle, 0, [])).toBe(false);
+    expect(eligible(null, 0, [], 0, needle)).toBe(false);
+    expect(eligible(null, 0, needle, 0, [{ query: 'needl', colorIdx: 0 }])).toBe(false);
+    expect(eligible({ colId: 'status', direction: 'asc' }, 0, needle)).toBe(false);
+    expect(eligible(null, 1, needle)).toBe(false);
+    // A rendered key that was never recorded counts as no search.
+    expect(np.isIncrementalAppendEligible(null, 0, '', 0, undefined)).toBe(true);
+    expect(np.isIncrementalAppendEligible(null, 0, searchKey(needle), 0, undefined)).toBe(false);
+  });
+
+  test('keys a search by what it paints, ignoring blank and invalid keywords', () => {
+    expect(searchKey([])).toBe('');
+    expect(searchKey([{ query: '   ', colorIdx: 0 }])).toBe('');
+    expect(searchKey([{ query: '[', colorIdx: 0 }], { options: { regex: true } })).toBe('');
+    expect(searchKey([{ query: '[', colorIdx: 0 }, { query: 'api', colorIdx: 1 }], { options: { regex: true } })).not.toBe('');
+    expect(np.getSearchRenderKey(null)).toBe('');
+    const base = searchKey([{ query: 'api', colorIdx: 0 }]);
+    expect(base).not.toBe('');
+    expect(searchKey([{ query: 'api', colorIdx: 0 }])).toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 1 }])).not.toBe(base);
+    expect(searchKey([{ query: 'Api', colorIdx: 0 }])).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { matchesOnly: true })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { scope: { url: true } })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }], { options: { caseSensitive: true } })).not.toBe(base);
+    expect(searchKey([{ query: 'api', colorIdx: 0 }, { query: '', colorIdx: 1 }])).not.toBe(base);
   });
 
   test('re-evaluates changed state instead of trusting an earlier decision', () => {
     const schedulingState = { sort: null, filters: 0, keywords: [] };
-    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords)).toBe(true);
-    schedulingState.keywords.push({ query: 'changed before flush' });
-    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords)).toBe(false);
+    const rendered = [];
+    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords, 0, rendered)).toBe(true);
+    schedulingState.keywords.push({ query: 'changed before flush', colorIdx: 0 });
+    expect(eligible(schedulingState.sort, schedulingState.filters, schedulingState.keywords, 0, rendered)).toBe(false);
+  });
+
+  describe('search matcher memo', () => {
+    const scope = { url: true, reqBody: true, resBody: true, reqHeaders: false, resHeaders: false };
+    const options = { caseSensitive: false, regex: false, wholeWord: false };
+    const makeRow = (extra = {}) => ({
+      url: 'https://example.test/api', domain: 'example.test', path: '/api', method: 'GET', status: 200,
+      type: 'json', requestHeaders: [], responseHeaders: [], responseContentState: 'cached',
+      responseContent: '{"token":"alpha"}', responseContentText: '{"token":"alpha"}', ...extra,
+    });
+
+    test('answers like deepSearchMatch', () => {
+      const row = makeRow();
+      const matcher = np.createSearchMatcher(null, scope, options, ['alpha', 'beta', 'api']);
+      for (const query of ['alpha', 'beta', 'api']) {
+        expect(matcher.matches(row, query)).toBe(np.deepSearchMatch(row, query, scope, options));
+      }
+    });
+
+    test('reuses an answer while the searched fields are unchanged', () => {
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      // A cached answer survives a write the search cannot see.
+      row.size = 999;
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      expect(second.memo.rows.size).toBe(0);
+      expect(second.matches(row, 'alpha')).toBe(true);
+      expect(second.memo.rows.get(row)).toBe(first.memo.rows.get(row));
+    });
+
+    test('searches a row again when a searched field changes', () => {
+      const cases = [
+        (row) => { row.responseContentText = '{"token":"beta"}'; row.responseContent = row.responseContentText; },
+        (row) => { row.responseContent = null; row.responseContentText = null; row.responseContentState = 'evicted'; },
+        (row) => { row.url = 'https://example.test/other'; },
+        (row) => { row.status = 503; },
+        (row) => { row.failureReason = 'net::ERR_FAILED'; },
+        (row) => { row.requestPostData = { text: 'alpha=1' }; },
+        (row) => { row.responseHeaders = [{ name: 'x-alpha', value: '1' }]; },
+        (row) => { row.responseContentEncoding = 'base64'; },
+      ];
+      for (const change of cases) {
+        const row = makeRow();
+        const first = np.createSearchMatcher(null, { ...scope, resHeaders: true }, options, ['alpha']);
+        first.matches(row, 'alpha');
+        change(row);
+        const second = np.createSearchMatcher(first.memo, { ...scope, resHeaders: true }, options, ['alpha']);
+        expect(second.matches(row, 'alpha')).toBe(np.deepSearchMatch(row, 'alpha', { ...scope, resHeaders: true }, options));
+        expect(second.memo.rows.get(row)).not.toBe(first.memo.rows.get(row));
+      }
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      row.responseContent = null;
+      row.responseContentText = null;
+      expect(np.createSearchMatcher(first.memo, scope, options, ['alpha']).matches(row, 'alpha')).toBe(false);
+    });
+
+    test('lists the rows whose searched fields changed since the previous refresh', () => {
+      const unchanged = makeRow();
+      const changed = makeRow();
+      const added = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      first.matches(unchanged, 'alpha');
+      first.matches(changed, 'alpha');
+      expect(first.changedRows).toEqual([]);
+      changed.responseHeaders = [{ name: 'x-new', value: '1' }];
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      for (const row of [unchanged, changed, added]) second.matches(row, 'alpha');
+      // A row the previous refresh never saw is painted fresh, so it is not listed.
+      expect(second.changedRows).toEqual([changed]);
+    });
+
+    test('starts over when the scope or options change', () => {
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha']);
+      expect(first.matches(row, 'alpha')).toBe(true);
+      const urlOnly = np.createSearchMatcher(first.memo, { ...scope, resBody: false }, options, ['alpha']);
+      expect(urlOnly.matches(row, 'alpha')).toBe(false);
+      const caseSensitive = np.createSearchMatcher(first.memo, scope, { ...options, caseSensitive: true }, ['ALPHA']);
+      expect(caseSensitive.matches(row, 'ALPHA')).toBe(false);
+    });
+
+    test('keeps only the rows and queries of the current refresh', () => {
+      const kept = makeRow();
+      const dropped = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['alpha', 'beta']);
+      first.matches(kept, 'alpha');
+      first.matches(kept, 'beta');
+      first.matches(dropped, 'alpha');
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
+      second.matches(kept, 'alpha');
+      expect([...second.memo.rows.keys()]).toEqual([kept]);
+      expect([...second.memo.rows.get(kept).results.keys()]).toEqual(['alpha']);
+    });
   });
 
   test('returns only missing rows for one append batch', () => {
@@ -4773,7 +4985,7 @@ describe('outbound sensitive-data policy', () => {
     expect(curl).toContain("--header 'Authorization: [REDACTED]'");
     expect(() => new Function(fetch)).not.toThrow();
     expect(fetch).toMatch(/^fetch\("https:\/\//);
-    expect(powershell).toMatch(/^Invoke-WebRequest -Uri 'https:\/\//);
+    expect(powershell).toMatch(/^Invoke-WebRequest -UseBasicParsing -Uri 'https:\/\//);
     expect(powershell).toContain("'Authorization' = '[REDACTED]'");
     for (const secret of [
       'login-secret',
@@ -4788,6 +5000,133 @@ describe('outbound sensitive-data policy', () => {
     ]) {
       expect(combined).not.toContain(secret);
     }
+  });
+
+  // Request headers as Chrome reports an HTTP/2 POST: pseudo-headers first.
+  const makeHttp2Row = () => ({
+    method: 'POST',
+    url: 'https://example.com/api/items',
+    protocol: 'h2',
+    requestHeaders: [
+      { name: ':authority', value: 'example.com' },
+      { name: ':method', value: 'POST' },
+      { name: ':path', value: '/api/items' },
+      { name: ':scheme', value: 'https' },
+      { name: 'accept', value: 'application/json' },
+      { name: 'accept-encoding', value: 'gzip, deflate, br, zstd' },
+      { name: 'content-length', value: '9' },
+      { name: 'content-type', value: 'application/json' },
+      { name: 'cookie', value: 'sid=1' },
+      { name: 'origin', value: 'https://example.com' },
+      { name: 'referer', value: 'https://example.com/list' },
+      { name: 'sec-fetch-mode', value: 'cors' },
+      { name: 'user-agent', value: 'Mozilla/5.0 Test' },
+      { name: 'x-empty', value: '' },
+    ],
+    requestPostData: { mimeType: 'application/json', text: '{"a":"b"}' },
+  });
+
+  test('copies an HTTP/2 request as cURL without pseudo-headers or the headers curl sets itself', () => {
+    const curl = np.generateCurl(makeHttp2Row());
+
+    expect(curl).toBe(
+      "curl --request 'POST' 'https://example.com/api/items'" +
+        " --header 'accept: application/json'" +
+        " --header 'content-type: application/json'" +
+        " --header 'cookie: sid=1'" +
+        " --header 'origin: https://example.com'" +
+        " --header 'referer: https://example.com/list'" +
+        " --header 'sec-fetch-mode: cors'" +
+        " --header 'user-agent: Mozilla/5.0 Test'" +
+        " --header 'x-empty;'" +
+        " --data-raw '{\"a\":\"b\"}'",
+    );
+    // Fill from cURL reads the copy back, the empty header included.
+    const parsed = np.parseCurlCommand(curl);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.spec.headers).toContainEqual({ name: 'x-empty', value: '' });
+    expect(parsed.spec.headers.map(({ name }) => name)).not.toContain('accept-encoding');
+  });
+
+  test('copies an HTTP/1.1 request as cURL without a redacted Host or a stale Content-Length', () => {
+    const row = {
+      method: 'POST',
+      url: 'https://example.com/login',
+      requestHeaders: [
+        { name: 'Host', value: 'example.com' },
+        { name: 'Content-Length', value: '24' },
+        { name: 'Content-Type', value: 'application/json' },
+      ],
+      requestPostData: { mimeType: 'application/json', text: '{"password":"hunter2"}' },
+    };
+    const sanitized = np.buildClipboardPayload('curl', row).text;
+
+    expect(sanitized).not.toMatch(/Host|Content-Length/i);
+    expect(sanitized).toContain("--header 'Content-Type: application/json'");
+    expect(sanitized).not.toContain('hunter2');
+  });
+
+  test('turns curl URL globbing off only for a URL with brackets or braces', () => {
+    const bracketed = np.generateCurl({ method: 'GET', url: 'https://example.com/?filter[name]=a&ids={1,2}' });
+    expect(bracketed).toBe("curl --globoff --request 'GET' 'https://example.com/?filter[name]=a&ids={1,2}'");
+    expect(np.parseCurlCommand(bracketed).spec.url).toBe('https://example.com/?filter[name]=a&ids={1,2}');
+    expect(np.generateCurl({ method: 'GET', url: 'https://example.com/?a=1' })).not.toContain('--globoff');
+  });
+
+  test('copies an HTTP/2 request as fetch with only the headers fetch can set', () => {
+    const code = np.generateFetch(makeHttp2Row());
+    let call = null;
+    new Function('fetch', code)((url, options) => {
+      call = { url, options };
+    });
+
+    expect(call.url).toBe('https://example.com/api/items');
+    expect(call.options).toEqual({
+      method: 'POST',
+      headers: [
+        ['accept', 'application/json'],
+        ['content-type', 'application/json'],
+        ['user-agent', 'Mozilla/5.0 Test'],
+        ['x-empty', ''],
+      ],
+      body: '{"a":"b"}',
+      referrer: 'https://example.com/list',
+      credentials: 'include',
+    });
+    // fetch() throws "Invalid name" on a pseudo-header such as :authority.
+    expect(() => new Headers(call.options.headers)).not.toThrow();
+  });
+
+  test('leaves fetch credentials and referrer alone when the request had none', () => {
+    const code = np.generateFetch({ method: 'GET', url: 'https://example.com/', requestHeaders: [{ name: ':path', value: '/' }] });
+    let options = null;
+    new Function('fetch', code)((_url, value) => {
+      options = value;
+    });
+    expect(options).toEqual({ method: 'GET' });
+  });
+
+  test('copies an HTTP/2 request as PowerShell with the parameters Invoke-WebRequest expects', () => {
+    const powershell = np.generatePowerShell(makeHttp2Row());
+
+    expect(powershell).toBe(
+      "Invoke-WebRequest -UseBasicParsing -Uri 'https://example.com/api/items' -Method 'POST'" +
+        " -UserAgent 'Mozilla/5.0 Test'" +
+        " -Headers @{ 'accept' = 'application/json'; 'cookie' = 'sid=1';" +
+        " 'origin' = 'https://example.com'; 'referer' = 'https://example.com/list';" +
+        " 'sec-fetch-mode' = 'cors'; 'x-empty' = '' }" +
+        " -ContentType 'application/json'" +
+        " -Body '{\"a\":\"b\"}'",
+    );
+  });
+
+  test('sends a non-ASCII PowerShell body as UTF-8 bytes', () => {
+    const row = { method: 'POST', url: 'https://example.com/', requestPostData: { text: '{"name":"ネットワーク"}' } };
+    expect(np.generatePowerShell(row)).toContain(
+      "-Body ([System.Text.Encoding]::UTF8.GetBytes('{\"name\":\"ネットワーク\"}'))",
+    );
+    const ascii = { method: 'POST', url: 'https://example.com/', requestPostData: { text: 'a=1\nb=2' } };
+    expect(np.generatePowerShell(ascii)).toContain("-Body 'a=1\nb=2'");
   });
 
   test('blocks full clipboard builders until explicit per-action confirmation', () => {
@@ -5289,15 +5628,15 @@ describe('outbound sensitive-data policy', () => {
 
   test('reads HAR creator versions from the extension runtime with a Node-test fallback', () => {
     expect(np.getExtensionVersion({ getManifest: () => ({ version: '9.8.7' }) })).toBe('9.8.7');
-    expect(np.getExtensionVersion({ getManifest: () => { throw new Error('runtime-failed'); } })).toBe('1.20.0');
-    expect(np.getExtensionVersion(null)).toBe('1.20.0');
+    expect(np.getExtensionVersion({ getManifest: () => { throw new Error('runtime-failed'); } })).toBe('1.21.0');
+    expect(np.getExtensionVersion(null)).toBe('1.21.0');
   });
 
   test('uses the current extension version for full and sanitized HAR creators', () => {
     const row = makeSensitiveRow();
     const fullHar = np.buildHarLogFromRows([row], new Map([[row, np.buildHarResponseContent(row)]]));
-    expect(fullHar.log.creator.version).toBe('1.20.0');
-    expect(np.sanitizeHar(fullHar).log.creator.version).toBe('1.20.0');
+    expect(fullHar.log.creator.version).toBe('1.21.0');
+    expect(np.sanitizeHar(fullHar).log.creator.version).toBe('1.21.0');
   });
 });
 
@@ -5344,6 +5683,173 @@ describe('status class statistics', () => {
     expect(np.classifyRequestFacet({ status: 200, _pendingRequest: false })).toBe('2xx');
   });
 
+  describe('failed requests', () => {
+    const failedEntry = (status, error, content = { mimeType: 'x-unknown', size: 0 }) => ({
+      startedDateTime: '2026-01-01T00:00:00.000Z',
+      time: 2,
+      request: { method: 'GET', url: 'https://example.test/failed', headers: [] },
+      response: { status, statusText: status ? 'OK' : '', headers: [], content, _error: error },
+    });
+
+    test('reads the DevTools network error and keeps a status code a CORS block left', () => {
+      const refused = np.buildRowFromRequest(failedEntry(0, 'net::ERR_CONNECTION_REFUSED'), 1);
+      expect(refused).toMatchObject({
+        failureReason: 'net::ERR_CONNECTION_REFUSED',
+        status: 0,
+        responseContentState: 'unavailable',
+        responseContentReason: 'The request failed, so there is no response body.',
+      });
+      const cors = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 2);
+      expect(cors).toMatchObject({ failureReason: 'net::ERR_FAILED', status: 200 });
+      expect(np.classifyRequestFacet(cors)).toBe('other');
+      expect(np.classifyRequestFacet({ ...cors, _pendingRequest: true })).toBe('pending');
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 3);
+      expect(ok).toMatchObject({ failureReason: '', responseContentState: 'not-loaded', responseContentReason: '' });
+      expect(np.classifyRequestFacet(ok)).toBe('2xx');
+      expect(np.buildRowFromRequest(failedEntry(0, ' net::ERR_ABORTED '), 4).failureReason).toBe('net::ERR_ABORTED');
+      expect(np.buildRowFromRequest(failedEntry(0, 'x'.repeat(500)), 5).failureReason).toHaveLength(200);
+      expect(np.buildRowFromRequest(failedEntry(0, 42), 6).failureReason).toBe('');
+      // A HAR that kept a body for a failed request still shows that body.
+      expect(np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED', { mimeType: 'text/plain', size: 2, text: 'ok' }), 7))
+        .toMatchObject({ failureReason: 'net::ERR_FAILED', responseContentState: 'pending-admission', responseContent: 'ok' });
+    });
+
+    test('counts failed requests as errors in the overview', () => {
+      const rows = [
+        { clientStartEpoch: 0, duration: 10, status: 200 },
+        { clientStartEpoch: 0, duration: 10, status: 200, failureReason: 'net::ERR_FAILED' },
+        { clientStartEpoch: 0, duration: 10, status: 0, failureReason: 'net::ERR_ABORTED', _pendingRequest: true },
+      ];
+      const model = np.computeTrafficTimeline(rows);
+      expect(model.bins[0]).toEqual({ start: 0, end: 1, count: 3, errors: 1 });
+      expect(model.peak).toMatchObject({ start: 0, errors: 1 });
+      expect(rows.map((row) => np.buildOverviewRequestEntry(row, model.range).statusClass))
+        .toEqual(['2xx', 'failed', 'pending']);
+    });
+
+    test('carries the network error through export, import, sanitizing and the pop-out', () => {
+      const row = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 1);
+      const har = np.buildHarLogFromRows([row]);
+      const [exported] = har.log.entries;
+      expect(exported.response._error).toBe('net::ERR_FAILED');
+      expect(exported.response.content._networkPlus).toEqual({
+        status: 'unavailable',
+        reason: 'The request failed, so there is no response body.',
+      });
+      const imported = np.normalizeHarEntry(exported);
+      expect(imported.response._error).toBe('net::ERR_FAILED');
+      expect(np.buildRowFromRequest(imported, 2)).toMatchObject({ failureReason: 'net::ERR_FAILED', status: 200 });
+      expect(np.sanitizeHar(har).log.entries[0].response._error).toBe('net::ERR_FAILED');
+      // Sanitized output keeps only a network error code, never other text.
+      const free = np.sanitizeHar({ log: { entries: [{ ...exported, response: { ...exported.response, _error: 'token=abc' } }] } });
+      expect(free.log.entries[0].response).not.toHaveProperty('_error');
+      const wire = np.serializeRowForMirror(row);
+      expect(wire.response._error).toBe('net::ERR_FAILED');
+      expect(np.buildRowFromRequest(np.buildMirrorEntryFromWire(wire), 3).failureReason).toBe('net::ERR_FAILED');
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 4);
+      expect(np.buildHarLogFromRows([ok]).log.entries[0].response).not.toHaveProperty('_error');
+      expect(np.serializeRowForMirror(ok).response).not.toHaveProperty('_error');
+      expect(np.normalizeHarEntry(failedEntry(200, null)).response).not.toHaveProperty('_error');
+      for (const error of ['net::err_failed', 'net::ERR_' + 'X'.repeat(65), 'ERR_FAILED', 'net::ERR_FAILED extra']) {
+        const other = np.sanitizeHar({ log: { entries: [{ ...exported, response: { ...exported.response, _error: error } }] } });
+        expect(other.log.entries[0].response).not.toHaveProperty('_error');
+      }
+    });
+
+    test('names the failure in copies, the hosts summary and request search', () => {
+      const cors = np.buildRowFromRequest(failedEntry(200, 'net::ERR_FAILED'), 1);
+      const aborted = np.buildRowFromRequest(failedEntry(0, 'net::ERR_ABORTED'), 2);
+      const ok = np.buildRowFromRequest(failedEntry(200, null), 3);
+      expect(np.buildClipboardPayload('summary', cors).text).toContain('Status: Failed (net::ERR_FAILED · HTTP 200 OK)');
+      expect(np.buildClipboardPayload('summary', aborted).text).toContain('Status: Canceled (net::ERR_ABORTED)');
+      expect(np.buildClipboardPayload('summary', ok).text).toContain('Status: 200 OK');
+      expect(np.buildClipboardPayload('markdown', cors).text).toContain('| Status | Failed (net::ERR_FAILED · HTTP 200 OK) |');
+      expect(np.formatRowsMarkdownTable([aborted, ok])).toContain('| Canceled (net::ERR_ABORTED) |');
+      // Copies keep only a network error code from an imported HAR.
+      const imported = { ...cors, failureReason: 'see https://example.test/?token=abc' };
+      expect(np.buildClipboardPayload('summary', imported).text).toContain('Status: 200 OK');
+      expect(np.buildClipboardPayload('summary', { ...aborted, _pendingRequest: true }).text).toContain('Status: 0');
+      expect(np.computeDomainSummary([cors, aborted, ok, { ...aborted, _pendingRequest: true }]))
+        .toEqual([{ domain: 'example.test', count: 4, totalBytes: 0, errorCount: 2 }]);
+      const scope = { url: true, reqBody: false, resBody: false, reqHeaders: false, resHeaders: false };
+      expect(np.deepSearchMatch(cors, 'ERR_FAILED', scope)).toBe(true);
+      expect(np.deepSearchMatch(ok, 'ERR_FAILED', scope)).toBe(false);
+    });
+  });
+
+  describe('responses served without the network', () => {
+    // Chrome 158 HAR: a disk-cache hit has _fromCache 'disk' and bodySize 0, a
+    // reload's memory-cache hit _fromCache 'memory', and a service worker's
+    // answer response._fetchedViaServiceWorker true with bodySize -1.
+    const servedEntry = (extra = {}, response = {}) => ({
+      startedDateTime: '2026-01-01T00:00:00.000Z',
+      time: 1,
+      ...extra,
+      request: { method: 'GET', url: 'https://example.test/cached?q=1', headers: [] },
+      response: { status: 200, statusText: 'OK', headers: [], bodySize: 0, content: { mimeType: 'application/json', size: 15 }, ...response },
+    });
+
+    test('reads where Chrome says the response came from, in the DevTools order', () => {
+      expect(np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1)).toMatchObject({ servedFrom: 'disk', size: 15 });
+      expect(np.buildRowFromRequest(servedEntry({ _fromCache: 'memory' }), 2).servedFrom).toBe('memory');
+      expect(np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 3).servedFrom)
+        .toBe('service-worker');
+      expect(np.getRequestServedFrom(servedEntry({ _fromCache: 'memory' }, { _fetchedViaServiceWorker: true }))).toBe('memory');
+      expect(np.getRequestServedFrom(servedEntry({ _fromCache: 'disk' }, { _fetchedViaServiceWorker: true }))).toBe('service-worker');
+      expect(np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 4)).toMatchObject({ servedFrom: '', size: 25 });
+      for (const extra of [{ _fromCache: 'Disk' }, { _fromCache: true }, { _fromCache: 'prefetch' }]) {
+        expect(np.getRequestServedFrom(servedEntry(extra))).toBe('');
+      }
+      expect(np.getRequestServedFrom(servedEntry({}, { _fetchedViaServiceWorker: 'true' }))).toBe('');
+      expect(np.getRequestServedFrom(null)).toBe('');
+    });
+
+    test('names the source in copies and leaves it out of the transferred bytes', () => {
+      const disk = np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1);
+      const worker = np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 2);
+      const network = np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 3);
+      expect(np.formatRowSizeText(disk)).toBe('15 B (disk cache)');
+      expect(np.formatRowSizeText({ ...disk, servedFrom: 'memory' })).toBe('15 B (memory cache)');
+      expect(np.formatRowSizeText(worker)).toBe('15 B (service worker)');
+      expect(np.formatRowSizeText(network)).toBe('25 B');
+      expect(np.formatRowSizeText({ ...network, servedFrom: 'elsewhere' })).toBe('25 B');
+      expect(np.buildClipboardPayload('summary', disk).text).toContain('Size: 15 B (disk cache)');
+      expect(np.buildClipboardPayload('summary', network).text).toContain('Size: 25 B');
+      expect(np.buildClipboardPayload('markdown', worker).text).toContain('| Size | 15 B (service worker) |');
+      expect(np.formatRowsMarkdownTable([disk, network])).toContain('| 15 B (disk cache) |');
+      expect([disk, worker, network].map(np.getTransferredBytes)).toEqual([0, 0, 25]);
+      expect(np.planDetailsSummary(disk)).toMatchObject({ size: '15 B', servedFrom: 'disk' });
+      expect(np.planDetailsSummary(network).servedFrom).toBe('');
+    });
+
+    test('carries the source through export, import, sanitizing and the pop-out', () => {
+      const rows = [
+        np.buildRowFromRequest(servedEntry({ _fromCache: 'disk' }), 1),
+        np.buildRowFromRequest(servedEntry({ _fromCache: 'memory' }), 2),
+        np.buildRowFromRequest(servedEntry({}, { bodySize: -1, _fetchedViaServiceWorker: true }), 3),
+        np.buildRowFromRequest(servedEntry({}, { bodySize: 25 }), 4),
+      ];
+      const har = np.buildHarLogFromRows(rows);
+      const pick = (entry) => [entry._fromCache, entry.response._fetchedViaServiceWorker];
+      expect(har.log.entries.map(pick)).toEqual([['disk', undefined], ['memory', undefined], [undefined, true], [undefined, undefined]]);
+      expect(har.log.entries[3]).not.toHaveProperty('_fromCache');
+      expect(har.log.entries[3].response).not.toHaveProperty('_fetchedViaServiceWorker');
+      const imported = har.log.entries.map((entry, index) => np.buildRowFromRequest(np.normalizeHarEntry(entry), 10 + index));
+      expect(imported.map((row) => row.servedFrom)).toEqual(['disk', 'memory', 'service-worker', '']);
+      expect(np.sanitizeHar(har).log.entries.map(pick)).toEqual(har.log.entries.map(pick));
+      // Sanitized output keeps only Chrome's own values.
+      const odd = np.sanitizeHar({ log: { entries: [{ ...har.log.entries[0], _fromCache: 'token=abc',
+        response: { ...har.log.entries[0].response, _fetchedViaServiceWorker: 'yes' } }] } });
+      expect(odd.log.entries[0]).not.toHaveProperty('_fromCache');
+      expect(odd.log.entries[0].response).not.toHaveProperty('_fetchedViaServiceWorker');
+      expect(np.normalizeHarEntry({ ...har.log.entries[0], _fromCache: 'token=abc' })).not.toHaveProperty('_fromCache');
+      const mirrored = rows.map((row) => np.buildRowFromRequest(np.buildMirrorEntryFromWire(np.serializeRowForMirror(row)), row.id));
+      expect(mirrored.map((row) => row.servedFrom)).toEqual(['disk', 'memory', 'service-worker', '']);
+      expect(np.serializeRowForMirror(rows[3])).not.toHaveProperty('_fromCache');
+      expect(np.serializeRowForMirror(rows[3]).response).not.toHaveProperty('_fetchedViaServiceWorker');
+    });
+  });
+
   test.each([
     [599, ['status-5xx']],
     [600, []],
@@ -5364,6 +5870,7 @@ describe('status class statistics', () => {
       statsElement,
       {
         statusClassCounts: { '2xx': 2, '3xx': 0, '4xx': 0, '5xx': 1, other: 0 },
+        measured: 3,
         avgDuration: 25,
         minDuration: 10,
         maxDuration: 40,
@@ -5376,6 +5883,14 @@ describe('status class statistics', () => {
     expect(duration.textContent).toBe('avg 25 ms');
     expect(duration.title).toBe(accessibleSummary.textContent);
     expect(duration.setAttribute).toHaveBeenCalledWith('aria-hidden', 'true');
+
+    // With nothing measured yet, such as requests still pending, no time is shown.
+    np.renderStatsSummary(statsElement, {
+      statusClassCounts: { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0, other: 1 },
+      measured: 0, avgDuration: 0, minDuration: 0, maxDuration: 0,
+    });
+    expect(accessibleSummary.textContent).toBe('avg — · min — · max —');
+    expect(duration.textContent).toBe('avg —');
   });
 
   test('counts every row exactly once, including malformed and missing statuses', () => {
@@ -5412,6 +5927,7 @@ describe('status class statistics', () => {
 describe('computeStats', () => {
   const zeroStats = {
     count: 0,
+    measured: 0,
     totalDuration: 0,
     avgDuration: 0,
     minDuration: 0,
@@ -5456,18 +5972,24 @@ describe('computeStats', () => {
     expect(stats.totalSize).toBe(3000);
   });
 
-  test('treats missing/non-finite duration and size as 0', () => {
+  test('averages only measured durations and treats a missing size as 0', () => {
     const rows = [
       { duration: undefined, size: NaN },
       { duration: null, size: undefined },
       { duration: 500, size: 2000 },
+      { duration: 100, size: 10, _pendingRequest: true },
+      { duration: 90000, size: 20, _wsSocketId: 4 },
+      { duration: 60000, size: 30, _overviewUnknownDuration: true },
+      { duration: 300, size: 40 },
     ];
     const stats = np.computeStats(rows);
-    expect(stats.count).toBe(3);
-    expect(stats.totalDuration).toBe(500);
-    expect(stats.minDuration).toBe(0);
+    expect(stats).toMatchObject({ count: 7, measured: 2, totalDuration: 800, avgDuration: 400 });
+    expect(stats.minDuration).toBe(300);
     expect(stats.maxDuration).toBe(500);
-    expect(stats.totalSize).toBe(2000);
+    expect(stats.totalSize).toBe(2100);
+    expect(np.computeStats([{ duration: 100, _pendingRequest: true }])).toMatchObject({
+      count: 1, measured: 0, avgDuration: 0, minDuration: 0, maxDuration: 0,
+    });
   });
 });
 
@@ -6240,6 +6762,50 @@ describe('details pane width preference', () => {
   });
 });
 
+describe('stacked split preference', () => {
+  test('round-trips the list share as a whole percent and ignores anything outside 1 to 99', () => {
+    expect(np.STACKED_SPLIT_KEY).toBe('networkPlus.stackedSplit.v1');
+    localStorage.getItem.mockReturnValueOnce(null);
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('tall');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('0');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('100');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('-5');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('NaN');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    // Rounding comes first, so a share that rounds to 0 or 100 is never used.
+    localStorage.getItem.mockReturnValueOnce('0.4');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('99.6');
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.getItem.mockReturnValueOnce('0.6');
+    expect(np.loadStackedSplitPref()).toBe(1);
+    localStorage.getItem.mockReturnValueOnce('51.4');
+    expect(np.loadStackedSplitPref()).toBe(51);
+    localStorage.getItem.mockReturnValueOnce('95');
+    expect(np.loadStackedSplitPref()).toBe(95);
+    np.saveStackedSplitPref(47.6);
+    expect(localStorage.setItem).toHaveBeenCalledWith('networkPlus.stackedSplit.v1', '48');
+  });
+
+  test('a throwing localStorage degrades to the stylesheet default without throwing', () => {
+    localStorage.getItem.mockImplementationOnce(() => {
+      throw new Error('denied');
+    });
+    expect(np.loadStackedSplitPref()).toBeNull();
+    localStorage.setItem.mockImplementationOnce(() => {
+      throw new Error('denied');
+    });
+    expect(() => np.saveStackedSplitPref(45)).not.toThrow();
+  });
+});
+
 describe('inspector split preference', () => {
   test('normalizes the percent and the collapsed half from an allow-list', () => {
     expect(np.INSPECTOR_SPLIT_KEY).toBe('networkPlus.inspectorSplit.v1');
@@ -6788,6 +7354,8 @@ describe('details reopen status', () => {
       { key: 'reasonResponseRetrievalFailed', slot: 'reason', values: ['importReasonSessionDisconnected', 'importReasonSessionDisconnectedBeforeResponse'], others: { id: 5 } },
       { key: 'importRetentionSummary', slot: 'action', values: ['importRetentionBodyOmitted'] },
       { key: 'analysisRemove', slot: 'filter', values: ['analysisSearchOnly'] },
+      // The Settings density choice, named the way its option reads.
+      { key: 'statusDensityApplied', slot: 'density', values: ['settingsDensityAuto', 'settingsDensityStandard', 'settingsDensityCompact'] },
     ];
     for (const frame of COMPOSED_JAPANESE_FRAMES) {
       // A row names either the dictionary keys whose text can land in the slot
@@ -7856,6 +8424,74 @@ describe('getWrappedMatchIndex', () => {
   });
 });
 
+describe('planDetailsKeywordSearch', () => {
+  test('keeps only keywords that can highlight, with their colours', () => {
+    const plan = np.planDetailsKeywordSearch(
+      [
+        { query: 'token', colorIdx: 0 },
+        { query: '   ', colorIdx: 1 },
+        { query: 'Bearer', colorIdx: 2 },
+      ],
+      { caseSensitive: true },
+    );
+    expect(plan.keywords).toEqual([
+      { query: 'token', colorIdx: 0 },
+      { query: 'Bearer', colorIdx: 2 },
+    ]);
+    expect(plan.options).toEqual({ caseSensitive: true, regex: false, wholeWord: false });
+  });
+
+  test('returns null when nothing would highlight', () => {
+    expect(np.planDetailsKeywordSearch([], {})).toBeNull();
+    expect(np.planDetailsKeywordSearch(null, {})).toBeNull();
+    expect(np.planDetailsKeywordSearch([{ query: '  ', colorIdx: 0 }], {})).toBeNull();
+    // An invalid pattern is not applicable in regex mode, as in the request list.
+    expect(np.planDetailsKeywordSearch([{ query: '(', colorIdx: 0 }], { regex: true })).toBeNull();
+    expect(np.planDetailsKeywordSearch([{ query: '(', colorIdx: 0 }], {})).not.toBeNull();
+  });
+
+  test('changes its key exactly when a keyword, colour or option changes', () => {
+    const keywords = [{ query: 'id', colorIdx: 0, extra: 'ignored' }];
+    const base = np.planDetailsKeywordSearch(keywords, {}).key;
+    expect(np.planDetailsKeywordSearch([{ query: 'id', colorIdx: 0 }], { caseSensitive: false }).key).toBe(base);
+    expect(np.planDetailsKeywordSearch([{ query: 'ID', colorIdx: 0 }], {}).key).not.toBe(base);
+    expect(np.planDetailsKeywordSearch([{ query: 'id', colorIdx: 1 }], {}).key).not.toBe(base);
+    expect(np.planDetailsKeywordSearch(keywords, { wholeWord: true }).key).not.toBe(base);
+  });
+});
+
+describe('planDetailsKeywordStep', () => {
+  test('starts at the first or last match across panes', () => {
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], null, 'next')).toEqual({ pane: 1, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], null, 'prev')).toEqual({ pane: 3, hit: 0 });
+  });
+
+  test('steps across panes in tab order, passing empty panes', () => {
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 1, hit: 0 }, 'next')).toEqual({ pane: 1, hit: 1 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 1, hit: 1 }, 'next')).toEqual({ pane: 3, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 3, hit: 0 }, 'prev')).toEqual({ pane: 1, hit: 1 });
+  });
+
+  test('wraps at both ends', () => {
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 3, hit: 0 }, 'next')).toEqual({ pane: 1, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 1, hit: 0 }, 'prev')).toEqual({ pane: 3, hit: 0 });
+  });
+
+  test('treats a stale current match as no current match', () => {
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 2, hit: 0 }, 'next')).toEqual({ pane: 1, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2, 0, 1], { pane: 1, hit: 5 }, 'prev')).toEqual({ pane: 3, hit: 0 });
+    expect(np.planDetailsKeywordStep([0, 2], { pane: 9, hit: 0 }, 'next')).toEqual({ pane: 1, hit: 0 });
+  });
+
+  test('returns null without matches or with an unknown direction', () => {
+    expect(np.planDetailsKeywordStep([0, 0, 0], null, 'next')).toBeNull();
+    expect(np.planDetailsKeywordStep([], null, 'prev')).toBeNull();
+    expect(np.planDetailsKeywordStep(null, null, 'next')).toBeNull();
+    expect(np.planDetailsKeywordStep([1], null, 'sideways')).toBeNull();
+    expect(np.planDetailsKeywordStep([-1, 1.5, 2], null, 'next')).toEqual({ pane: 2, hit: 0 });
+  });
+});
+
 describe('SAZ body charset decoding', () => {
   const buildMessageBytes = (headerText, bodyBytes) =>
     new Uint8Array([...Buffer.from(headerText, 'latin1'), ...bodyBytes]);
@@ -8308,6 +8944,128 @@ describe('navigation body persistence', () => {
       'The inspected page navigated away before this response body was retrieved.',
     );
   });
+
+  const navigatedEntry = (url, overrides = {}) => ({
+    startedDateTime: '2026-12-06T01:02:03.004Z',
+    time: 10,
+    request: { method: 'GET', url, headers: [] },
+    response: { status: 200, statusText: 'OK', headers: [], bodySize: 5, content: { mimeType: 'text/plain', size: 5 } },
+    timings: {},
+    ...overrides,
+  });
+  const navigatedRow = (url, id, overrides) => {
+    const row = np.buildRowFromRequest({ ...navigatedEntry(url, overrides), getContent: () => {} }, id);
+    np.markUnfetchedRowsForNavigation([row]);
+    return row;
+  };
+  const body = (content, encoding = '') => ({ content, encoding });
+
+  test('reads back a navigated body only when the capture names its request unambiguously', async () => {
+    const base = 'https://example.test/spa/';
+    const named = navigatedRow(base + 'named', 1);
+    const repeated = navigatedRow(base + 'repeated', 2);
+    const otherStart = navigatedRow(base + 'other-start', 3);
+    const otherMethod = navigatedRow(base + 'other-method', 4);
+    const unlisted = navigatedRow(base + 'unlisted', 5);
+    const empty = navigatedRow(base + 'empty', 6, {
+      response: { status: 204, statusText: 'No Content', headers: [], bodySize: 0, content: { mimeType: 'text/plain', size: 0 } },
+    });
+    const largeSize = np.MAX_RESPONSE_BODY_BYTES + 1;
+    const large = navigatedRow(base + 'large', 7, {
+      response: { status: 200, statusText: 'OK', headers: [], bodySize: largeSize, content: { mimeType: 'text/plain', size: largeSize } },
+    });
+    const loading = np.buildRowFromRequest({ ...navigatedEntry(base + 'loading'), getContent: () => {} }, 8);
+    loading.responseContentState = 'loading';
+    const rows = [named, repeated, otherStart, otherMethod, unlisted, empty, large, loading];
+    const entries = [
+      navigatedEntry(base + 'named'),
+      navigatedEntry(base + 'repeated'),
+      navigatedEntry(base + 'repeated', { startedDateTime: '2026-12-06T01:02:04.000Z' }),
+      navigatedEntry(base + 'other-start', { startedDateTime: '2026-12-06T01:02:05.000Z' }),
+      navigatedEntry(base + 'other-method', { request: { method: 'POST', url: base + 'other-method', headers: [] } }),
+      navigatedEntry(base + 'empty'),
+      navigatedEntry(base + 'large'),
+      navigatedEntry(base + 'loading'),
+    ];
+
+    expect(np.planNavigatedBodyReads(rows, entries)).toEqual([named]);
+    expect(np.restoreNavigatedBodies(rows, rows.map(() => body('hello')), entries)).toEqual([named]);
+    expect(named.responseContentState).toBe('not-loaded');
+    expect(named.responseContentReason).toBe('');
+    for (const row of [repeated, otherStart, otherMethod, unlisted, empty, large]) {
+      expect(row.responseContentState).toBe('unavailable');
+      expect(row.responseContentReason).toBe(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+      expect(row._reqObj).toBeNull();
+    }
+    expect(loading.responseContentState).toBe('loading');
+    await expect(np.cacheResponseContent(named)).resolves.toBe(named);
+    expect(named.responseContent).toBe('hello');
+    // A row is read back once; later calls leave it alone.
+    expect(np.planNavigatedBodyReads(rows, entries)).toEqual([]);
+    expect(np.restoreNavigatedBodies(rows, rows.map(() => body('hello')), entries)).toEqual([]);
+    expect(np.planNavigatedBodyReads(undefined, undefined)).toEqual([]);
+    expect(np.restoreNavigatedBodies(undefined, undefined, undefined)).toEqual([]);
+  });
+
+  test('a body read back is dropped when the HAR read after it names another request or none', () => {
+    const url = 'https://example.test/spa/again';
+    const before = [navigatedEntry(url)];
+    const replaced = navigatedRow(url, 21);
+    expect(np.planNavigatedBodyReads([replaced], before)).toEqual([replaced]);
+    // A same-URL request that started while the body was read may own it.
+    const after = before.concat(navigatedEntry(url, { startedDateTime: '2026-12-06T01:02:09.000Z' }));
+    expect(np.restoreNavigatedBodies([replaced], [body('hello')], after)).toEqual([]);
+    // A new document drops the request from the log.
+    expect(np.restoreNavigatedBodies([replaced], [body('hello')], [])).toEqual([]);
+    // DevTools did not answer the body read.
+    expect(np.restoreNavigatedBodies([replaced], [null], before)).toEqual([]);
+    expect(replaced.responseContentState).toBe('unavailable');
+    expect(replaced.responseContentReason).toBe(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+    expect(replaced._reqObj).toBeNull();
+  });
+
+  test('a body read back with another size stays a navigation loss', async () => {
+    const url = 'https://example.test/spa/changed';
+    const changed = navigatedRow(url, 11);
+    expect(np.restoreNavigatedBodies([changed], [body('hello, world')], [navigatedEntry(url)])).toEqual([]);
+    expect(changed.responseContentState).toBe('unavailable');
+    expect(changed.responseContentReason).toBe(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+    await expect(np.cacheResponseContent(changed)).rejects.toThrow(np.NAVIGATION_BODY_UNAVAILABLE_REASON);
+
+    const imageUrl = 'https://example.test/spa/pixel.png';
+    const imageResponse = {
+      response: { status: 200, statusText: 'OK', headers: [], bodySize: 4, content: { mimeType: 'image/png', size: 4 } },
+    };
+    const image = navigatedRow(imageUrl, 12, imageResponse);
+    expect(np.restoreNavigatedBodies(
+      [image],
+      [body('AAECAw==', 'base64')],
+      [navigatedEntry(imageUrl, imageResponse)],
+    )).toEqual([image]);
+    await expect(np.cacheResponseContent(image)).resolves.toBe(image);
+    expect(image.responseContentEncoding).toBe('base64');
+
+    const textUrl = 'https://example.test/spa/kana';
+    const kana = { response: { status: 200, statusText: 'OK', headers: [], bodySize: 6, content: { mimeType: 'text/plain', size: 6 } } };
+    const text = navigatedRow(textUrl, 13, kana);
+    expect(np.restoreNavigatedBodies([text], [body('かな')], [navigatedEntry(textUrl, kana)])).toEqual([text]);
+    await expect(np.cacheResponseContent(text)).resolves.toBe(text);
+    expect(text.responseContent).toBe('かな');
+  });
+
+  test('a body read back survives a later URL change and is let go once cached', async () => {
+    const url = 'https://example.test/spa/held';
+    const held = navigatedRow(url, 14);
+    expect(np.restoreNavigatedBodies([held], [body('hello')], [navigatedEntry(url)])).toEqual([held]);
+    const reader = held._reqObj;
+    expect(np.markUnfetchedRowsForNavigation([held])).toEqual([]);
+    expect(held._reqObj).toBe(reader);
+    expect(held.responseContentState).toBe('not-loaded');
+    await expect(np.cacheResponseContent(held)).resolves.toBe(held);
+    expect(held.responseContent).toBe('hello');
+    const after = await new Promise((resolve) => reader.getContent((content) => resolve(content)));
+    expect(after).toBeNull();
+  });
 });
 
 describe('selected-rows export scope', () => {
@@ -8523,7 +9281,8 @@ describe('websocket capture pieces', () => {
   });
 
   test('frame lines carry direction arrows and bounded text trims from the front', () => {
-    const at = Date.parse('2026-08-22T01:02:03.456Z');
+    // Lines show local time, as the Start column does.
+    const at = new Date(2026, 7, 22, 1, 2, 3, 456).getTime();
     expect(np.formatWsFrameLine({ kind: 'ws-sent', at, preview: 'hello' })).toBe('↑ 01:02:03.456 hello');
     expect(np.formatWsFrameLine({ kind: 'ws-received', at, preview: 'world' })).toBe('↓ 01:02:03.456 world');
     expect(np.formatWsFrameLine({ kind: 'ws-closed', at, code: 1006, reason: 'gone' })).toBe(
@@ -8643,6 +9402,108 @@ describe('websocket capture pieces', () => {
     expect(row._wsMessages[0].id).toBe(count - 99);
     expect(row._wsMessages.at(-1)).toMatchObject({ id: count, type: 'send', time: at, data: String(count - 1) });
     expect(row._wsMessagesOmitted).toBe(count - 100);
+  });
+
+  // Chat clients such as Copilot send the prompt once, then stream the answer
+  // as one received frame per update on the same or a fresh socket.
+  const copilotStyleEvents = (at, updates) => [
+    { kind: 'ws-sent', socketId: 1, at, preview: '{"protocol":"json","version":1}\u001e' },
+    { kind: 'ws-sent', socketId: 1, at: at + 1, preview: '{"target":"chat","message":{"text":"my prompt"}}\u001e' },
+    ...Array.from({ length: updates }, (_, index) => ({
+      kind: 'ws-received',
+      socketId: 1,
+      at: at + 2 + index,
+      preview: '{"type":1,"target":"update","n":' + (index + 1) + '}\u001e',
+    })),
+  ];
+
+  test('a long streamed reply cannot push the sent prompt out of the message history', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    np.ingestWsEvents(copilotStyleEvents(at, 150), { variant: 'ws', getRow: () => row });
+    expect(row._wsMessages).toHaveLength(100);
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual([
+      '{"protocol":"json","version":1}\u001e',
+      '{"target":"chat","message":{"text":"my prompt"}}\u001e',
+    ]);
+    const received = row._wsMessages.filter((frame) => frame.type === 'receive');
+    expect(received).toHaveLength(98);
+    expect(received[0].data).toContain('"n":53}');
+    expect(received.at(-1).data).toContain('"n":150}');
+    expect(row._wsMessagesOmitted).toBe(52);
+  });
+
+  test('when one direction floods the history, each direction keeps at least its latest 50 frames', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const events = [
+      ...Array.from({ length: 120 }, (_, index) => ({ kind: 'ws-sent', socketId: 1, at: at + index, preview: 's' + index })),
+      ...Array.from({ length: 200 }, (_, index) => ({ kind: 'ws-received', socketId: 1, at: at + 200 + index, preview: 'r' + index })),
+    ];
+    np.ingestWsEvents(events, { variant: 'ws', getRow: () => row });
+    const data = (type) => row._wsMessages.filter((frame) => frame.type === type).map((frame) => frame.data);
+    expect(data('send')).toEqual(Array.from({ length: 50 }, (_, index) => 's' + (70 + index)));
+    expect(data('receive')).toEqual(Array.from({ length: 50 }, (_, index) => 'r' + (150 + index)));
+    expect(row._wsMessagesOmitted).toBe(220);
+  });
+
+  test('a later prompt on a persistent chat socket keeps the earlier prompt in the message history', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const turn = (prompt, start) => [
+      { kind: 'ws-sent', socketId: 1, at: start, preview: prompt },
+      ...Array.from({ length: 150 }, (_, index) => ({
+        kind: 'ws-received', socketId: 1, at: start + 1 + index, preview: prompt + '-r' + (index + 1),
+      })),
+    ];
+    np.ingestWsEvents([...turn('p1', at), ...turn('p2', at + 1000)], { variant: 'ws', getRow: () => row });
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual(['p1', 'p2']);
+    const received = row._wsMessages.filter((frame) => frame.type === 'receive').map((frame) => frame.data);
+    expect(received).toEqual(Array.from({ length: 98 }, (_, index) => 'p2-r' + (53 + index)));
+    expect(row._wsMessagesOmitted).toBe(202);
+  });
+
+  test('stream memory accounting releases the frame the history actually evicts', () => {
+    const at = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'WS' };
+    const charged = [];
+    const prompt = 'p'.repeat(600);
+    const events = [
+      { kind: 'ws-sent', socketId: 1, at, preview: prompt },
+      ...Array.from({ length: 100 }, (_, index) => ({ kind: 'ws-received', socketId: 1, at: at + 1 + index, preview: 'r' })),
+    ];
+    np.ingestWsEvents(events, {
+      variant: 'ws',
+      getRow: () => row,
+      allowMessage: (_row, bytes) => {
+        charged.push(bytes);
+        return true;
+      },
+    });
+    // The 101st frame replaces the oldest received frame of the same size,
+    // not the 600-character prompt, so it costs nothing extra.
+    expect(charged.at(-1)).toBe(0);
+    expect(row._wsMessages[0].data).toBe(prompt);
+    expect(row._wsMessagesOmitted).toBe(1);
+  });
+
+  test('HAR import keeps the prompt of a long Copilot-style conversation in the message history', () => {
+    const start = Date.parse('2026-12-06T03:00:00.000Z');
+    const row = { method: 'GET' };
+    const messages = copilotStyleEvents(start, 150).map((event) => ({
+      type: event.kind === 'ws-sent' ? 'send' : 'receive',
+      time: event.at / 1000,
+      opcode: 1,
+      data: event.preview,
+    }));
+    np.applyHarWebSocketMessages(row, messages);
+    expect(row._wsMessages).toHaveLength(100);
+    expect(row._wsMessages.filter((frame) => frame.type === 'send').map((frame) => frame.data)).toEqual([
+      '{"protocol":"json","version":1}\u001e',
+      '{"target":"chat","message":{"text":"my prompt"}}\u001e',
+    ]);
+    expect(row._wsMessages.at(-1).data).toContain('"n":150}');
+    expect(row._wsMessagesOmitted).toBe(52);
   });
 
   test('HAR message history orders mixed epoch units and preserves the latest bounded payload', () => {
@@ -9353,6 +10214,234 @@ describe('sse capture pieces', () => {
     expect(source).toContain('source.close = function () {');
   });
 
+  describe('fetch event streams', () => {
+    const STREAM_URL = 'https://api.example.test/v1/subscribe';
+    const encoder = new TextEncoder();
+    // A network response keeps url, redirected and type in internal slots;
+    // a constructed stand-in pins them on the object instead.
+    const streamResponse = (chunks, options = {}) => {
+      const hooks = { cancelled: undefined };
+      const queue = chunks.map((chunk) => (typeof chunk === 'string' ? encoder.encode(chunk) : chunk));
+      const bytes = Buffer.concat(queue.map((chunk) => Buffer.from(chunk)));
+      const body = new ReadableStream({
+        pull(controller) {
+          if (queue.length > 0) controller.enqueue(queue.shift());
+          else if (options.error) controller.error(options.error);
+          else if (!options.open) controller.close();
+        },
+        cancel(reason) {
+          hooks.cancelled = reason;
+        },
+      });
+      const response = new Response(body, {
+        status: options.status || 200,
+        statusText: options.statusText ?? 'OK',
+        headers: { 'content-type': options.contentType || 'text/event-stream; charset=utf-8', 'x-trace': 'abc' },
+      });
+      Object.defineProperty(response, 'url', { value: options.url || STREAM_URL });
+      Object.defineProperty(response, 'redirected', { value: true });
+      Object.defineProperty(response, 'type', { value: 'cors' });
+      return { response, hooks, bytes };
+    };
+    const pageWindow = (results, extra = {}) => {
+      const calls = [];
+      const win = { Response, ReadableStream, TextDecoder, ...extra };
+      if (!('top' in extra)) win.top = win;
+      win.fetch = function () {
+        calls.push({ self: this, args: Array.from(arguments) });
+        const next = results.shift();
+        return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+      };
+      const install = () => new Function('window', 'return ' + np.buildSseWrapperSource())(win);
+      return { win, calls, install };
+    };
+    const drain = (win) => win.__networkPlusSSE__.drain().map(({ at, ...event }) => {
+      expect(Number.isFinite(at)).toBe(true);
+      return event;
+    });
+    const opened = (socketId = 1) => [
+      { kind: 'ws-open-attempt', socketId, url: STREAM_URL, protocols: '', transport: 'fetch' },
+      { kind: 'ws-open', socketId },
+    ];
+    const received = (preview, socketId = 1) => ({ kind: 'ws-received', socketId, preview });
+
+    test('records each event the page reads while the page gets the same bytes and response', async () => {
+      const stream = streamResponse([
+        ': keep-alive\n\n',
+        'data: hel',
+        'lo\n\nevent: update\r\ndata: {"n":1}\r\n\r',
+        '\ndata: line1\ndata:line2\n\nid: 7\nretry: 10\n\n',
+        new Uint8Array([...encoder.encode('data: caf'), 0xc3]),
+        new Uint8Array([0xa9, 0x0a, 0x0a]),
+        'data: cr-only\r\rdata\n\n',
+        'data: unterminated',
+      ]);
+      const page = pageWindow([stream.response]);
+      expect(page.install()).toBe('installed');
+      const init = { headers: { accept: 'text/event-stream' } };
+      const response = await page.win.fetch(STREAM_URL, init);
+      expect(page.calls).toEqual([{ self: page.win, args: [STREAM_URL, init] }]);
+      expect(response).not.toBe(stream.response);
+      expect(response).toBeInstanceOf(Response);
+      expect([response.status, response.statusText, response.ok, response.url, response.redirected, response.type])
+        .toEqual([200, 'OK', true, STREAM_URL, true, 'cors']);
+      expect(response.headers.get('x-trace')).toBe('abc');
+      expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+      const copy = response.clone();
+      expect([copy.url, copy.redirected, copy.type]).toEqual([STREAM_URL, true, 'cors']);
+      const [bytes, copied] = await Promise.all([response.arrayBuffer(), copy.arrayBuffer()]);
+      expect(Buffer.from(bytes).equals(stream.bytes)).toBe(true);
+      expect(Buffer.from(copied).equals(stream.bytes)).toBe(true);
+      // Comments, id/retry-only blocks and the unterminated tail are not events.
+      expect(drain(page.win)).toEqual([
+        ...opened(),
+        received('hello'),
+        received('update: {"n":1}'),
+        received('line1\nline2'),
+        received('café'),
+        received('cr-only'),
+        received(''),
+        { kind: 'ws-closed', socketId: 1 },
+      ]);
+    });
+
+    test('shows a stream while it is open, and a page cancel closes the network stream', async () => {
+      const stream = streamResponse(['data: first\n\n'], { open: true });
+      const page = pageWindow([stream.response]);
+      page.install();
+      const response = await page.win.fetch(STREAM_URL);
+      const reader = response.body.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toBe('data: first\n\n');
+      expect(drain(page.win)).toEqual([...opened(), received('first')]);
+      // The page cancels while its next read still waits for the network.
+      const waiting = reader.read();
+      await reader.cancel('page closed the stream');
+      expect(await waiting).toEqual({ done: true, value: undefined });
+      expect(stream.hooks.cancelled).toBe('page closed the stream');
+      expect(drain(page.win)).toEqual([{ kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('an aborted stream fails for the page with the same error and closes its row', async () => {
+      const failure = new DOMException('The operation was aborted.', 'AbortError');
+      const stream = streamResponse(['data: partial\n\n'], { error: failure });
+      const page = pageWindow([stream.response]);
+      page.install();
+      const reader = (await page.win.fetch(STREAM_URL)).body.getReader();
+      expect((await reader.read()).done).toBe(false);
+      await expect(reader.read()).rejects.toBe(failure);
+      expect(drain(page.win)).toEqual([...opened(), received('partial'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('a BYOB reader receives every byte', async () => {
+      const stream = streamResponse(['data: byob\n\n']);
+      const page = pageWindow([stream.response]);
+      page.install();
+      const reader = (await page.win.fetch(STREAM_URL)).body.getReader({ mode: 'byob' });
+      let text = '';
+      for (;;) {
+        const { done, value } = await reader.read(new Uint8Array(4));
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      expect(text).toBe('data: byob\n\n');
+      expect(drain(page.win)).toEqual([...opened(), received('byob'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('other responses and failures reach the page untouched', async () => {
+      const json = new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } });
+      const failed = streamResponse(['data: x\n\n'], { status: 503, statusText: 'Service Unavailable' }).response;
+      const blob = streamResponse(['data: x\n\n'], { url: 'blob:https://api.example.test/1' }).response;
+      const longUrl = streamResponse(['data: x\n\n'], { url: STREAM_URL + '?' + 'a'.repeat(16 * 1024) }).response;
+      const lookalike = streamResponse(['data: x\n\n'], { contentType: 'text/event-stream-ish' }).response;
+      const failure = new TypeError('Failed to fetch');
+      const page = pageWindow([json, failed, blob, longUrl, lookalike, failure]);
+      page.install();
+      for (const expected of [json, failed, blob, longUrl, lookalike]) {
+        expect(await page.win.fetch(STREAM_URL)).toBe(expected);
+      }
+      const init = { method: 'POST', body: 'prompt' };
+      await expect(page.win.fetch.call(page.win, 'https://api.example.test/v1/messages', init)).rejects.toBe(failure);
+      expect(page.calls[5]).toEqual({ self: page.win, args: ['https://api.example.test/v1/messages', init] });
+      expect(drain(page.win)).toEqual([]);
+    });
+
+    test('recording off hands back the native response, and reinstalling keeps one wrapper', async () => {
+      const first = streamResponse(['data: a\n\n']);
+      const second = streamResponse(['data: b\n\n']);
+      const page = pageWindow([first.response, second.response]);
+      page.install();
+      const wrapped = page.win.fetch;
+      page.win.__networkPlusSSE__.setEnabled(false);
+      expect(await page.win.fetch(STREAM_URL)).toBe(first.response);
+      expect(drain(page.win)).toEqual([]);
+      expect(page.install()).toBe('already-installed');
+      expect(page.win.fetch).toBe(wrapped);
+      await (await page.win.fetch(STREAM_URL)).text();
+      expect(drain(page.win).filter((event) => event.kind === 'ws-received')).toEqual([received('b')]);
+    });
+
+    test('bounds long lines to the preview and keeps parsing after them', async () => {
+      const long = 'x'.repeat(100000);
+      const stream = streamResponse([
+        'data: ' + long.slice(0, 50000),
+        long.slice(50000) + '\n\n',
+        'event: ' + 'e'.repeat(5000) + '\ndata: after\n\n',
+        'data: next\n\n',
+      ]);
+      const page = pageWindow([stream.response]);
+      page.install();
+      const text = await (await page.win.fetch(STREAM_URL)).text();
+      expect(text.length).toBe(stream.bytes.length);
+      const previews = drain(page.win).filter((event) => event.kind === 'ws-received').map((event) => event.preview);
+      expect(previews.length).toBe(3);
+      expect(previews[0]).toBe('x'.repeat(np.WS_FRAME_PREVIEW_CHARS));
+      expect(previews[1]).toBe('e'.repeat(64) + ': after');
+      expect(previews[2]).toBe('next');
+    });
+
+    test('a leading BOM is skipped, and a recording fault never reaches the page', async () => {
+      const stream = streamResponse(['\uFEFFdata: first\n\n', 'data: boom\n\n', 'data: after\n\n']);
+      // A decoder that fails on one chunk stands in for any fault while recording.
+      class FaultyDecoder extends TextDecoder {
+        decode(input, options) {
+          const text = super.decode(input, options);
+          if (text.includes('boom')) throw new Error('decoder fault');
+          return text;
+        }
+      }
+      const page = pageWindow([stream.response], { TextDecoder: FaultyDecoder });
+      page.install();
+      const bytes = await (await page.win.fetch(STREAM_URL)).arrayBuffer();
+      expect(Buffer.from(bytes).equals(stream.bytes)).toBe(true);
+      expect(drain(page.win)).toEqual([...opened(), received('first'), { kind: 'ws-closed', socketId: 1 }]);
+    });
+
+    test('installs for fetch without EventSource, and only in the top frame', () => {
+      const page = pageWindow([]);
+      expect(page.install()).toBe('installed');
+      expect(page.win.EventSource).toBeUndefined();
+      const framed = pageWindow([], { top: {} });
+      const nativeFetch = framed.win.fetch;
+      expect(framed.install()).toBe('not-top-frame');
+      expect(framed.win.fetch).toBe(nativeFetch);
+      expect(framed.win.__networkPlusSSE__).toBeUndefined();
+    });
+
+    test('the drain forwards the fetch transport and only SSE rows accept it', () => {
+      const event = { kind: 'ws-open-attempt', socketId: 1, at: 1000, url: STREAM_URL, protocols: '', transport: 'fetch' };
+      const win = { __networkPlusSSE__: { drain: () => [{ ...event, extra: 'dropped' }, { ...event, transport: 'xhr' }] } };
+      const wire = new Function('window', 'return ' + np.buildStreamDrainSource('__networkPlusSSE__'))(win);
+      expect(JSON.parse(wire)).toEqual([event, { ...event, transport: undefined }].map((item) => JSON.parse(JSON.stringify(item))));
+      const createRow = jest.fn();
+      np.ingestWsEvents([event], { variant: 'sse', createRow, getRow: () => null });
+      expect(createRow).toHaveBeenCalledTimes(1);
+      np.ingestWsEvents([{ ...event, url: 'wss://api.example.test/socket' }], { variant: 'ws', createRow, getRow: () => null });
+      np.ingestWsEvents([{ ...event, transport: 'xhr' }], { variant: 'sse', createRow, getRow: () => null });
+      expect(createRow).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test('keeps placeholder-like WebSocket text and rejects oversized or invalid incoming events', () => {
     const row = { method: 'WS' };
     const createRow = jest.fn();
@@ -9376,14 +10465,15 @@ describe('sse capture pieces', () => {
   });
 
   test('formatWsFrameLine renders an SSE close without a close code', () => {
-    const at = Date.parse('2026-08-22T10:00:00.123Z');
+    const at = new Date(2026, 7, 22, 10, 0, 0, 123).getTime();
     expect(np.formatWsFrameLine({ kind: 'ws-closed', at })).toBe('— 10:00:00.123 closed');
     expect(np.formatWsFrameLine({ kind: 'ws-closed', at, code: 1000 })).toBe('— 10:00:00.123 closed (code 1000)');
   });
 
   test('ingestWsEvents threads SSE-dialect events into a receive-only row', () => {
+    const local = (milliseconds) => new Date(2026, 7, 22, 10, 0, 0, milliseconds).getTime();
     const row = {
-      startedDateTime: '2026-08-22T10:00:00.000Z',
+      startedDateTime: new Date(local(0)).toISOString(),
       statusText: 'Connecting',
       responseContent: '',
       size: 0,
@@ -9392,10 +10482,10 @@ describe('sse capture pieces', () => {
     const changed = np.ingestWsEvents(
       [
         { kind: 'ws-open-attempt', socketId: 1, url: 'https://api.example.test/stream', protocols: '', at: 1 },
-        { kind: 'ws-open', socketId: 1, at: Date.parse('2026-08-22T10:00:00.200Z') },
-        { kind: 'ws-received', socketId: 1, preview: 'hello', at: Date.parse('2026-08-22T10:00:00.300Z') },
-        { kind: 'ws-received', socketId: 1, preview: 'update: {"n":1}', at: Date.parse('2026-08-22T10:00:00.400Z') },
-        { kind: 'ws-closed', socketId: 1, at: Date.parse('2026-08-22T10:00:01.000Z') },
+        { kind: 'ws-open', socketId: 1, at: local(200) },
+        { kind: 'ws-received', socketId: 1, preview: 'hello', at: local(300) },
+        { kind: 'ws-received', socketId: 1, preview: 'update: {"n":1}', at: local(400) },
+        { kind: 'ws-closed', socketId: 1, at: local(1000) },
       ],
       {
         createRow: (event) => {
@@ -10934,6 +12024,7 @@ describe('planDetailsSummary', () => {
       status: { code: 503, text: '503 Service Unavailable', statusClass: '5xx' },
       contentType: 'application/json',
       size: '1.5 KB',
+      servedFrom: '',
       duration: '2.45 s',
       protocol: 'HTTP/2',
       operation: '',
@@ -10989,6 +12080,7 @@ describe('planDetailsSummary', () => {
       status: null,
       contentType: '',
       size: '',
+      servedFrom: '',
       duration: '',
       protocol: '',
       operation: 'GetViewer',
@@ -11494,5 +12586,87 @@ describe('json tree, raw view and tab signal contracts', () => {
     expect([expandAll.textContent, collapseAll.textContent]).toEqual(['すべて展開', 'すべて折りたたむ']);
     const folded = np.renderJsonTree(JSON.stringify({ s: 'a\nb' }));
     expect(byClass(folded, 'json-tree-str-toggle')[0].getAttribute('aria-label')).toBe('文字列全体を表示');
+  });
+});
+
+describe('panel density', () => {
+  // Auto, the default, compacts only a short panel (SHORT_PANEL_MEDIA_QUERY);
+  // Standard and Compact fix the layout whatever the panel height.
+  test('resolves Auto from the panel height and keeps a fixed choice', () => {
+    expect(np.resolveCompactDensity('auto', true)).toBe(true);
+    expect(np.resolveCompactDensity('auto', false)).toBe(false);
+    expect(np.resolveCompactDensity('compact', true)).toBe(true);
+    expect(np.resolveCompactDensity('compact', false)).toBe(true);
+    expect(np.resolveCompactDensity('standard', true)).toBe(false);
+    expect(np.resolveCompactDensity('standard', false)).toBe(false);
+    // Only a real match counts as short.
+    expect(np.resolveCompactDensity('auto', 'true')).toBe(false);
+    expect(np.resolveCompactDensity('auto', undefined)).toBe(false);
+  });
+
+  // Nothing stored reaches the callback as loadStoredPref's 'system'
+  // fallback, which, like any value the setting never wrote, reads as Auto.
+  test('reads a missing or unknown stored value as Auto', () => {
+    for (const value of ['auto', 'standard', 'compact']) expect(np.normalizeDensityPref(value)).toBe(value);
+    for (const value of ['system', 'Compact', 'dense', '', null, undefined, 1]) {
+      expect(np.normalizeDensityPref(value)).toBe('auto');
+    }
+    expect(np.resolveCompactDensity('system', true)).toBe(true);
+    expect(np.resolveCompactDensity('system', false)).toBe(false);
+  });
+
+  test('names the setting and each choice in both languages', () => {
+    np.applyLanguage('en');
+    expect(['settingsDensitySection', 'settingsDensityAuto', 'settingsDensityStandard', 'settingsDensityCompact'].map(np.uiText))
+      .toEqual(['📏 Density', 'Auto', 'Standard', 'Compact']);
+    expect(np.uiTextFormat('statusDensityApplied', { density: np.uiText('settingsDensityCompact') }))
+      .toBe('Density set to Compact.');
+    np.applyLanguage('ja');
+    expect(['settingsDensitySection', 'settingsDensityAuto', 'settingsDensityStandard', 'settingsDensityCompact'].map(np.uiText))
+      .toEqual(['📏 表示密度', '自動', '標準', 'コンパクト']);
+    expect(np.uiTextFormat('statusDensityApplied', { density: np.uiText('settingsDensityCompact') }))
+      .toBe('表示密度を「コンパクト」に設定しました。');
+    expect(np.uiText('densityHelp')).toContain('360px');
+    np.applyLanguage('en');
+    expect(np.uiText('densityHelp')).toContain('360 px');
+  });
+});
+
+describe('search notice wording', () => {
+  const SINGULAR = {
+    payloadSearchCoverageTotal: ['1 body not searched', '3 bodies not searched'],
+    payloadSearchCoveragePending: ['1 response pending', '3 responses pending'],
+    payloadSearchCoverageReceiving: ['1 response still arriving', '3 responses still arriving'],
+    payloadSearchCoverageMissing: ['1 body unavailable', '3 bodies unavailable'],
+    payloadSearchCoverageBinary: ['1 binary body', '3 binary bodies'],
+    payloadSearchCoverageTimeout: ['1 search timed out', '3 searches timed out'],
+  };
+
+  test('reads a count of one in the singular and other counts in the plural', () => {
+    np.applyLanguage('en');
+    for (const [key, [one, three]] of Object.entries(SINGULAR)) {
+      expect([np.uiTextCount(key, 1), np.uiTextCount(key, 3), np.uiTextCount(key, 0)])
+        .toEqual([one, three, three.replace('3', '0')]);
+    }
+    // Entries that read right for one keep a single form.
+    expect(np.uiTextCount('payloadSearchCoverageQueued', 1)).toBe('1 awaiting search');
+    expect(np.uiTextCount('payloadSearchCoverageOverBudget', 1)).toBe('1 over the search limit');
+    expect(np.uiText('searchShowingMatchesOnly')).toBe('Showing matches only');
+  });
+
+  test('keeps the Japanese note whole for one and many', () => {
+    try {
+      np.applyLanguage('ja');
+      expect(np.uiTextCount('payloadSearchCoverageTotal', 1)).toBe('本文未検索 1 件');
+      expect(np.uiTextCount('payloadSearchCoverageTotal', 3)).toBe('本文未検索 3 件');
+      expect(np.uiTextCount('payloadSearchCoverageMissing', 1)).toBe('1 件は本文なし');
+      expect(np.uiTextCount('payloadSearchCoverageBinary', 1)).toBe('1 件はバイナリ本文');
+      expect(np.uiTextCount('payloadSearchCoveragePending', 1)).toBe('1 件はレスポンス待ち');
+      expect(np.uiTextCount('payloadSearchCoverageReceiving', 1)).toBe('1 件は受信中');
+      expect(np.uiTextCount('payloadSearchCoverageTimeout', 1)).toBe('1 件は検索がタイムアウト');
+      expect(np.uiText('searchShowingMatchesOnly')).toBe('一致のみ表示中');
+    } finally {
+      np.applyLanguage('en');
+    }
   });
 });

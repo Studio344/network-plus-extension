@@ -36,7 +36,6 @@ const _NetworkPlus = (function () {
   const DATA_SAFETY_ANNOUNCE_MS = 500;
   const CLEAR_UNDO_TIMEOUT_MS = 10000;
   const COPY_FEEDBACK_DURATION_MS = 1800;
-  const SCROLL_THRESHOLD = 10;
   const TRUNCATE_LIMIT = 2000;
   const INSPECTOR_PAYLOAD_PREVIEW_BYTES = 16 * 1024;
   const PAYLOAD_DOWNLOAD_CHUNK_CHARS = 256 * 1024;
@@ -136,6 +135,17 @@ const _NetworkPlus = (function () {
   const RETENTION_KEY = 'networkPlus.retention.v1';
   const THEMES = ['system', 'dark', 'light'];
   const LANGS = ['system', 'en', 'ja'];
+  const DENSITY_KEY = 'networkPlus.density';
+  const DENSITIES = ['auto', 'standard', 'compact'];
+  const DENSITY_LABEL_KEYS = {
+    auto: 'settingsDensityAuto',
+    standard: 'settingsDensityStandard',
+    compact: 'settingsDensityCompact',
+  };
+  // Auto compacts the panel at or below this height: DevTools docked at the
+  // bottom often leaves Network+ only four or five request rows. The compact
+  // rules in panel.css key off html[data-density="compact"], set by panel.js.
+  const SHORT_PANEL_MEDIA_QUERY = '(max-height: 360px)';
   const COL_PREF_KEY = 'networkPlus.cols';
   // Columns the reader pinned back through "Show anyway". Auto-hide itself is
   // never persisted; only this opt-out is, and it lives beside the column
@@ -148,6 +158,7 @@ const _NetworkPlus = (function () {
   const CUSTOM_HEADER_DEFAULT_LABEL = 'Header';
   const DOMAIN_SUMMARY_KEY = 'networkPlus.domainSummary.v1'; // '1' = per-domain summary panel shown
   const DETAILS_WIDTH_KEY = 'networkPlus.detailsWidth.v1'; // dragged side-by-side details pane width in px
+  const STACKED_SPLIT_KEY = 'networkPlus.stackedSplit.v1'; // dragged stacked list share in percent
   const INSPECTOR_SPLIT_KEY = 'networkPlus.inspectorSplit.v1'; // request/response split percent + collapsed half
   const INSPECTOR_HALVES = ['request', 'response'];
   const COL_PREF_VERSION_KEY = 'networkPlus.cols.v';
@@ -196,7 +207,7 @@ const _NetworkPlus = (function () {
    }),
   });
   const TIMING_EVIDENCE_LIMITATION = 'Browser-observed timing phases help locate reported delay. They do not prove packet loss, cabling or RF faults, or a definitive root cause on the server.';
-  const TEST_EXTENSION_VERSION_FALLBACK = '1.20.0';
+  const TEST_EXTENSION_VERSION_FALLBACK = '1.21.0';
   const SAFE_SUPPORT_UNKNOWN = 'unknown';
   const SAFE_SUPPORT_OTHER_OS = 'Other/unknown';
   const SAFE_SUPPORT_REVIEW_NOTICE = 'This summary intentionally excludes captured traffic. Review it before posting to a public issue.';
@@ -1199,6 +1210,53 @@ const _NetworkPlus = (function () {
     return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(2) + ' s';
   }
 
+  // Chrome's HAR marks a response that never came over the network: the entry
+  // has _fromCache 'memory' or 'disk' when nothing was transferred, and
+  // response._fetchedViaServiceWorker is true when a service worker answered.
+  // The order follows the DevTools Size column. A request the worker made
+  // itself is an entry of its own.
+  const SERVED_FROM_TEXT_KEYS = {
+    memory: { tag: 'sizeServedFromMemoryTag', label: 'sizeServedFromMemory', title: 'sizeServedFromMemoryTitle' },
+    disk: { tag: 'sizeServedFromDiskTag', label: 'sizeServedFromDisk', title: 'sizeServedFromDiskTitle' },
+    'service-worker': {
+      tag: 'sizeServedFromServiceWorkerTag',
+      label: 'sizeServedFromServiceWorker',
+      title: 'sizeServedFromServiceWorkerTitle',
+    },
+  };
+
+  function normalizeServedFrom(value) {
+    return Object.prototype.hasOwnProperty.call(SERVED_FROM_TEXT_KEYS, value) ? value : '';
+  }
+
+  function getRequestServedFrom(entry) {
+    const fromCache = entry && entry._fromCache;
+    if (fromCache === 'memory') return 'memory';
+    if (entry && entry.response && entry.response._fetchedViaServiceWorker === true) return 'service-worker';
+    return fromCache === 'disk' ? 'disk' : '';
+  }
+
+  // The Chrome HAR fields again, for exports and the pop-out mirror.
+  function toHarFromCache(servedFrom) {
+    return servedFrom === 'memory' || servedFrom === 'disk' ? { _fromCache: servedFrom } : {};
+  }
+
+  function toHarServiceWorkerFlag(servedFrom) {
+    return servedFrom === 'service-worker' ? { _fetchedViaServiceWorker: true } : {};
+  }
+
+  // Copies and comparisons are English like the rest of their text.
+  function formatRowSizeText(row) {
+    const servedFrom = normalizeServedFrom(row && row.servedFrom);
+    const size = fmtBytes(row && row.size);
+    return servedFrom ? size + ' (' + UI_TEXT[SERVED_FROM_TEXT_KEYS[servedFrom].label].en + ')' : size;
+  }
+
+  // The status bar counts what came over the network.
+  function getTransferredBytes(row) {
+    return normalizeServedFrom(row.servedFrom) ? 0 : row.size || 0;
+  }
+
   // Opaque schemes — data:, blob:, about: — parse cleanly but carry no host,
   // and their whole payload lands in pathname with the scheme dropped. Split
   // naively, a local blob renders as a request to the origin embedded in it
@@ -1502,6 +1560,7 @@ const _NetworkPlus = (function () {
         : null,
       contentType: contentTypeHeader || rowType,
       size: fmtBytes(source.size),
+      servedFrom: normalizeServedFrom(source.servedFrom),
       duration: fmtTime(source.duration),
       protocol: String(source.protocol || ''),
       operation: String(source.operation || ''),
@@ -2632,6 +2691,10 @@ const _NetworkPlus = (function () {
     return { value: metadata == null || ['number', 'boolean'].includes(typeof metadata) ? metadata : null, summary: createSanitizationSummary() };
   }
 
+  // Copies and sanitized HAR keep only a Chromium network error code; an
+  // imported HAR may hold any text there.
+  const NET_ERROR_CODE_PATTERN = /^net::ERR_[A-Z0-9_]{1,64}$/;
+
   function createOutboundRowView(source) {
     return {
       id: source.id,
@@ -2639,6 +2702,9 @@ const _NetworkPlus = (function () {
       url: '',
       status: Number.isFinite(source.status) ? source.status : 0,
       statusText: String(source.statusText || ''),
+      failureReason: isFailedRequestRow(source) && NET_ERROR_CODE_PATTERN.test(source.failureReason)
+        ? source.failureReason : '',
+      servedFrom: normalizeServedFrom(source.servedFrom),
       type: String(source.type || ''),
       // A derived name (GraphQL operationName or JSON-RPC method), never a
       // payload value; NON_SENSITIVE_KEY_NAMES settles why it is copied
@@ -2707,11 +2773,45 @@ const _NetworkPlus = (function () {
     return "'" + String(value == null ? '' : value).replace(/['\u2018-\u201b]/g, (quote) => quote + quote) + "'";
   }
 
+  // Copy as cURL, fetch and PowerShell leave out the headers that the tool sets
+  // itself, as Chrome's own Copy as does. HTTP/2 pseudo-headers (:authority,
+  // :path, ...) are not request headers at all: fetch() throws on them. A
+  // copied Host or Content-Length goes stale once a value is redacted, and
+  // Accept-Encoding makes curl print the compressed bytes.
+  const CURL_TOOL_MANAGED_HEADERS = new Set(['accept-encoding', 'content-length', 'host']);
+  // PowerShell asks for the encodings it can decode itself; a copied
+  // br or zstd would leave the response undecoded.
+  const POWERSHELL_TOOL_MANAGED_HEADERS = new Set([
+    'accept-encoding',
+    'connection',
+    'content-length',
+    'expect',
+    'host',
+    'proxy-connection',
+    'range',
+  ]);
+
+  function copyableRequestHeaders(row, isToolManaged) {
+    const headers = [];
+    for (const header of (row && row.requestHeaders) || []) {
+      const name = String((header && header.name) || '');
+      if (!name || name.startsWith(':') || isToolManaged(name.toLowerCase())) continue;
+      headers.push({ name, value: String((header && header.value) || '') });
+    }
+    return headers;
+  }
+
   function generateCurl(row) {
     if (!row) return '';
-    const parts = ['curl', '--request', quoteShell(row.method || 'GET'), quoteShell(row.url || '')];
-    for (const header of row.requestHeaders || []) {
-      parts.push('--header', quoteShell(String(header.name || '') + ': ' + String(header.value || '')));
+    const url = String(row.url || '');
+    const parts = ['curl'];
+    // curl reads [] and {} in a URL as a range pattern unless globbing is off.
+    if (/[[\]{}]/.test(url)) parts.push('--globoff');
+    parts.push('--request', quoteShell(row.method || 'GET'), quoteShell(url));
+    for (const header of copyableRequestHeaders(row, (name) => CURL_TOOL_MANAGED_HEADERS.has(name))) {
+      // "Name:" with no value tells curl to drop the header; "Name;" sends it empty.
+      const line = header.value.trim() ? header.name + ': ' + header.value : header.name + ';';
+      parts.push('--header', quoteShell(line));
     }
     if (row.requestPostData && typeof row.requestPostData.text === 'string') {
       parts.push('--data-raw', quoteShell(row.requestPostData.text));
@@ -2722,35 +2822,60 @@ const _NetworkPlus = (function () {
   function generateFetch(row) {
     if (!row) return '';
     const options = { method: row.method || 'GET' };
-    if (Array.isArray(row.requestHeaders) && row.requestHeaders.length > 0) {
-      options.headers = row.requestHeaders.map((header) => [String(header.name || ''), String(header.value || '')]);
+    // fetch() ignores or rejects the headers a browser sets itself, as Edit and
+    // resend does. Referer and cookies map to the options that stand for them.
+    const headers = copyableRequestHeaders(row, isBrowserManagedHeaderName);
+    if (headers.length > 0) {
+      options.headers = headers.map((header) => [header.name, header.value]);
     }
     if (row.requestPostData && typeof row.requestPostData.text === 'string') {
       options.body = row.requestPostData.text;
     }
+    const requestHeaders = Array.isArray(row.requestHeaders) ? row.requestHeaders : [];
+    const headerNamed = (wanted) =>
+      requestHeaders.find((header) => String((header && header.name) || '').toLowerCase() === wanted);
+    const referer = headerNamed('referer');
+    if (referer && referer.value) options.referrer = String(referer.value);
+    if (headerNamed('cookie') || headerNamed('authorization')) options.credentials = 'include';
     return 'fetch(' + JSON.stringify(row.url || '') + ', ' + JSON.stringify(options, null, 2) + ');';
   }
 
   function generatePowerShell(row) {
     if (!row) return '';
+    // -UseBasicParsing keeps Windows PowerShell 5.1 working where the Internet
+    // Explorer engine is gone; PowerShell 7 accepts and ignores it.
     const parts = [
       'Invoke-WebRequest',
+      '-UseBasicParsing',
       '-Uri',
       quotePowerShell(row.url || ''),
       '-Method',
       quotePowerShell(row.method || 'GET'),
     ];
+    // Content-Type and User-Agent are refused in -Headers; they have their own parameters.
+    let contentType = null;
+    let userAgent = null;
     const uniqueHeaders = new Map();
-    for (const header of row.requestHeaders || []) {
-      uniqueHeaders.set(String(header.name || ''), String(header.value || ''));
+    for (const header of copyableRequestHeaders(row, (name) => POWERSHELL_TOOL_MANAGED_HEADERS.has(name))) {
+      const lower = header.name.toLowerCase();
+      if (lower === 'content-type') contentType = header.value;
+      else if (lower === 'user-agent') userAgent = header.value;
+      else uniqueHeaders.set(header.name, header.value);
     }
+    if (userAgent !== null) parts.push('-UserAgent', quotePowerShell(userAgent));
     if (uniqueHeaders.size > 0) {
       const entries = Array.from(uniqueHeaders.entries(), ([name, value]) =>
         quotePowerShell(name) + ' = ' + quotePowerShell(value));
       parts.push('-Headers', '@{ ' + entries.join('; ') + ' }');
     }
+    if (contentType !== null) parts.push('-ContentType', quotePowerShell(contentType));
     if (row.requestPostData && typeof row.requestPostData.text === 'string') {
-      parts.push('-Body', quotePowerShell(row.requestPostData.text));
+      const body = row.requestPostData.text;
+      // Before PowerShell 7.4 a string body is sent as ASCII unless Content-Type
+      // names a charset, which turns other text into question marks; send UTF-8 bytes.
+      parts.push('-Body', /[^\x20-\x7e\t\r\n]/.test(body)
+        ? '([System.Text.Encoding]::UTF8.GetBytes(' + quotePowerShell(body) + '))'
+        : quotePowerShell(body));
     }
     return parts.join(' ');
   }
@@ -2894,14 +3019,19 @@ const _NetworkPlus = (function () {
           redirectURL = redirect.value;
           summary = mergeSanitizationSummaries(summary, redirect.summary);
         }
+        // Where a response came from is an enum and a flag, never captured data.
         const sanitizedEntry = {
           pageref: String(entry.pageref || ''),
           startedDateTime: String(entry.startedDateTime || ''),
           time: Number.isFinite(entry.time) ? entry.time : 0,
+          ...toHarFromCache(entry._fromCache),
           request: sanitizedRequest,
           response: {
             status: Number.isFinite(response.status) ? response.status : 0,
             statusText: String(response.statusText || ''),
+            ...(typeof response._error === 'string' && NET_ERROR_CODE_PATTERN.test(response._error)
+              ? { _error: response._error } : {}),
+            ...(response._fetchedViaServiceWorker === true ? { _fetchedViaServiceWorker: true } : {}),
             httpVersion: String(response.httpVersion || ''),
             cookies: responseCookies.value,
             headers: responseHeaders.value,
@@ -3650,17 +3780,31 @@ const _NetworkPlus = (function () {
     return !!resolvedRow && selectedRow === resolvedRow;
   }
 
-  function isIncrementalAppendEligible(sort, activeFilterCount, searchKeywords, renderedActiveFilterCount, searchOptions) {
+  // The search a full render painted the rows for. Blank keyword rows and an
+  // invalid regular expression search nothing, so they leave the key empty.
+  function getSearchRenderKey(search) {
+    if (!search || !hasActiveSearchKeywords(search.keywords, search.options)) return '';
+    return JSON.stringify([
+      search.keywords.map((keyword) => [String(keyword.query || ''), keyword.colorIdx]),
+      search.options,
+      search.scope,
+      search.matchesOnly === true,
+    ]);
+  }
+
+  // New rows may be appended under the search the rendered rows were painted
+  // for. A search edited since then needs a full render first.
+  function isIncrementalAppendEligible(sort, activeFilterCount, searchRenderKey, renderedActiveFilterCount, renderedSearchKey) {
     const hasNaturalOrder =
       !sort || !sort.colId || !sort.direction || (sort.colId === 'id' && sort.direction === 'asc');
-    const hasActiveSearch = hasActiveSearchKeywords(searchKeywords, searchOptions);
     const synchronizedFilterCount =
       Number.isFinite(renderedActiveFilterCount) ? renderedActiveFilterCount : activeFilterCount;
+    const synchronizedSearchKey = typeof renderedSearchKey === 'string' ? renderedSearchKey : '';
     return (
       hasNaturalOrder &&
       activeFilterCount === 0 &&
       activeFilterCount === synchronizedFilterCount &&
-      !hasActiveSearch
+      (searchRenderKey || '') === synchronizedSearchKey
     );
   }
 
@@ -3703,14 +3847,12 @@ const _NetworkPlus = (function () {
   function getRetentionPresentation(requestLimit, unlimited) {
     const formattedLimit = requestLimit.toLocaleString();
     const buttonLabel = unlimited ? 'Retention: Unlimited' : 'Retention: ' + formattedLimit;
-    const policyLabel = unlimited
-      ? 'Unlimited requests (warning: memory can grow without bound)'
-      : formattedLimit + ' requests';
+    const policyLabel = unlimited ? 'Unlimited requests' : formattedLimit + ' requests';
     return {
       buttonLabel,
       policyLabel,
       accessibleName: unlimited
-        ? buttonLabel + '. Open retention settings. Warning: memory can grow without bound'
+        ? buttonLabel + '. Open retention settings'
         : buttonLabel + ' requests. Open retention settings',
     };
   }
@@ -4366,6 +4508,9 @@ const _NetworkPlus = (function () {
       headers: normalizeHarHeaders(response.headers),
       content: normalizedContent,
     };
+    const failureReason = getRequestFailureReason(entry);
+    if (failureReason) normalizedResponse._error = failureReason;
+    if (response._fetchedViaServiceWorker === true) normalizedResponse._fetchedViaServiceWorker = true;
     const normalizedRequest = {
       method: normalizeImportString(request.method),
       url: normalizeImportString(request.url),
@@ -4381,6 +4526,7 @@ const _NetworkPlus = (function () {
     return {
       startedDateTime: normalizeImportString(entry.startedDateTime),
       time: Math.max(0, duration ?? 0),
+      ...toHarFromCache(entry._fromCache),
       ...(entry._networkPlus?.overviewUnknownStart === true ? { overviewUnknownStart: true } : {}),
       ...(duration === null || duration < 0 || entry._networkPlus?.overviewUnknownDuration === true
         ? { overviewUnknownDuration: true } : {}),
@@ -4790,7 +4936,9 @@ const _NetworkPlus = (function () {
   }
 
   function canReadResponseBody(row) {
-    return !row._pendingRequest && row._responseBodyIssue !== 'navigation' &&
+    // DevTools returns no body for a failed request; a HAR may still have one.
+    return !row._pendingRequest && !row._unfinishedResponse && row._responseBodyIssue !== 'navigation' &&
+      !(row.failureReason && !row._originalHarHasBody) &&
       (typeof row._reqObj?.getContent === 'function' ||
         (row._originalHarHasBody && typeof row._readImportedHarEntry === 'function') ||
         (typeof row._mirrorFetchBody === 'function' && row._mirrorBodyConnected?.() !== false));
@@ -4844,8 +4992,9 @@ const _NetworkPlus = (function () {
       if (!row || typeof row !== 'object') continue;
       if (typeof row._reqObj?.getContent !== 'function') continue;
       row._responseBodyNavigationObserved = true;
-      // Existing and in-flight bodies can still be available in DevTools.
-      if (row.responseContentState !== 'not-loaded') continue;
+      // Existing and in-flight bodies can still be available in DevTools, and
+      // a body read back after an earlier URL change is already in hand.
+      if (row.responseContentState !== 'not-loaded' || row._reqObj.holdsNavigatedBody) continue;
       row.responseContentState = 'unavailable';
       row.responseContentReason = NAVIGATION_BODY_UNAVAILABLE_REASON;
       row.responseContentError = null;
@@ -4865,7 +5014,83 @@ const _NetworkPlus = (function () {
     row.responseContentError = null;
     row._reqObj = null;
     setResponseBodyIssue(row, 'navigation');
+    state.onNavigatedBodyLost?.(row);
     return true;
+  }
+
+  // DevTools forgets every request it has handed to extensions whenever the
+  // inspected URL changes, a history.pushState or a fragment change included,
+  // so getContent() answers null for those requests even while the page and
+  // DevTools still hold their bodies. The page resources DevTools lists can
+  // still serve such a body, but they keep only the latest finished request
+  // for each URL. A marked row takes a body back only when the HAR, read both
+  // before and after the body, lists one request for the URL with the row's
+  // method and start time, and the body has the size DevTools recorded for
+  // the row. Anything else stays unavailable.
+  const NAVIGATED_BODY_READ_BATCH = 16;
+
+  function indexNavigatedRequests(harEntries) {
+    const requestsByUrl = new Map();
+    for (const entry of Array.isArray(harEntries) ? harEntries : []) {
+      const url = entry?.request?.url;
+      if (typeof url !== 'string') continue;
+      requestsByUrl.set(url, requestsByUrl.has(url) ? null : entry);
+    }
+    return requestsByUrl;
+  }
+
+  function canReadBackNavigatedBody(row) {
+    if (!row || row._retentionDisposed || row._reqObj !== null || row.responseContentState !== 'unavailable') return false;
+    if (row.responseContentReason !== NAVIGATION_BODY_UNAVAILABLE_REASON) return false;
+    const size = row.responseContentSize;
+    return Number.isFinite(size) && size > 0 && size <= MAX_RESPONSE_BODY_BYTES;
+  }
+
+  function namesNavigatedRequest(row, requestsByUrl) {
+    if (!canReadBackNavigatedBody(row)) return false;
+    const entry = requestsByUrl.get(row.url);
+    return !!entry && entry.request.method === row.method && entry.startedDateTime === row.startedDateTime;
+  }
+
+  function planNavigatedBodyReads(rows, harEntries) {
+    const requestsByUrl = indexNavigatedRequests(harEntries);
+    return (Array.isArray(rows) ? rows : []).filter((row) => namesNavigatedRequest(row, requestsByUrl));
+  }
+
+  // bodies[i] is what the page resource for rows[i] served, read after the
+  // HAR the plan came from and before harEntries. The row holds the body only
+  // until the response cache admits it.
+  function restoreNavigatedBodies(rows, bodies, harEntries) {
+    const requestsByUrl = indexNavigatedRequests(harEntries);
+    const restored = [];
+    (Array.isArray(rows) ? rows : []).forEach((row, index) => {
+      const body = Array.isArray(bodies) ? bodies[index] : null;
+      if (!namesNavigatedRequest(row, requestsByUrl)) return;
+      if (measureRecoveredBodyBytes(body?.content, body?.encoding) !== row.responseContentSize) return;
+      let held = { content: body.content, encoding: body.encoding };
+      row._reqObj = {
+        holdsNavigatedBody: true,
+        getContent(callback) {
+          callback(held ? held.content : null, held ? held.encoding : '');
+        },
+        releaseNavigatedBody() {
+          held = null;
+        },
+      };
+      row.responseContentState = 'not-loaded';
+      row.responseContentReason = '';
+      row.responseContentError = null;
+      setResponseBodyIssue(row, null);
+      restored.push(row);
+    });
+    return restored;
+  }
+
+  function measureRecoveredBodyBytes(content, encoding) {
+    if (typeof content !== 'string') return -1;
+    if (encoding !== 'base64') return getUtf8ByteLength(content);
+    const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
+    return Math.floor(content.length / 4) * 3 - padding;
   }
 
   function getUtf8ByteLength(value) {
@@ -4981,7 +5206,7 @@ const _NetworkPlus = (function () {
 
     // URL / Domain / Path search
     if (scope.url !== false) {
-      const urlFields = [row.url, row.domain, row.path, row.method, String(row.status || ''), row.type];
+      const urlFields = [row.url, row.domain, row.path, row.method, String(row.status || ''), row.type, row.failureReason];
       for (let i = 0; i < urlFields.length; i++) {
         if (urlFields[i] && matchesValue(urlFields[i])) return true;
       }
@@ -5016,12 +5241,79 @@ const _NetworkPlus = (function () {
     return false;
   }
 
+  // Every row field deepSearchMatch reads, including what
+  // hasBinaryCachedResponse reads. A row whose fields hold the same values
+  // keeps its earlier answers.
+  function readSearchedRowFields(row) {
+    const post = row.requestPostData;
+    return [
+      row.url, row.domain, row.path, row.method, row.status, row.type, row.failureReason,
+      post, post && post.text, row.requestHeaders, row.responseHeaders,
+      row.responseContentState, row.responseContentEncoding, row.responseContent, row.responseContentText,
+    ];
+  }
+
+  function hasSameSearchedRowFields(fields, row) {
+    const current = readSearchedRowFields(row);
+    for (let i = 0; i < current.length; i++) {
+      if (fields[i] !== current[i]) return false;
+    }
+    return true;
+  }
+
+  // Answers deepSearchMatch for one search refresh, reusing the previous
+  // refresh's answer for a row whose searched fields did not change. While
+  // traffic streams, a refresh then searches only new or changed rows instead
+  // of every cached body. The new memo holds only the rows asked about, so a
+  // removed row is not kept alive past the next refresh; a released body is
+  // dropped at once (forgetSearchAnswers). changedRows lists the rows whose
+  // fields changed since the previous refresh, whose painted matches may be
+  // out of date.
+  function createSearchMatcher(previousMemo, scope, options, queries) {
+    const contextKey = JSON.stringify([scope, options]);
+    const reusable = previousMemo && previousMemo.contextKey === contextKey ? previousMemo.rows : null;
+    const wanted = new Set(queries);
+    const rows = new Map();
+    const changedRows = [];
+    const entryFor = (row) => {
+      let entry = rows.get(row);
+      if (entry) return entry;
+      entry = reusable && reusable.get(row);
+      if (entry && hasSameSearchedRowFields(entry.fields, row)) {
+        if (entry.results.size > wanted.size) {
+          for (const query of entry.results.keys()) {
+            if (!wanted.has(query)) entry.results.delete(query);
+          }
+        }
+      } else {
+        if (entry) changedRows.push(row);
+        entry = { fields: readSearchedRowFields(row), results: new Map() };
+      }
+      rows.set(row, entry);
+      return entry;
+    };
+    return {
+      memo: { contextKey, rows },
+      changedRows,
+      matches(row, query) {
+        const results = entryFor(row).results;
+        let result = results.get(query);
+        if (result === undefined) {
+          result = deepSearchMatch(row, query, scope, options);
+          results.set(query, result);
+        }
+        return result;
+      },
+    };
+  }
+
   function countUnsearchedResponseBodies(rows, search) {
     return Object.values(getUnsearchedResponseBodyReasons(rows, search)).reduce((total, count) => total + count, 0);
   }
 
   const RESPONSE_SEARCH_COVERAGE_KEYS = Object.freeze({
     pending: 'payloadSearchCoveragePending',
+    receiving: 'payloadSearchCoverageReceiving',
     queued: 'payloadSearchCoverageQueued',
     missing: 'payloadSearchCoverageMissing',
     overBudget: 'payloadSearchCoverageOverBudget',
@@ -5050,7 +5342,9 @@ const _NetworkPlus = (function () {
       }
       if (search?.searched.has(row)) continue;
       let reason = search?.reasons?.get(row);
-      if (row._pendingRequest) reason = 'pending';
+      // A response that has its status but is still arriving is not counted
+      // as pending, so the note agrees with the Pending filter.
+      if (row._pendingRequest) reason = row._receivingResponse ? 'receiving' : 'pending';
       if (!reason) {
         if (hasResponseSearchSource(row)) reason = 'queued';
         else reason = row.responseContentState === 'omitted' ? 'overBudget' : 'missing';
@@ -5067,10 +5361,10 @@ const _NetworkPlus = (function () {
   function formatRowSummary(row) {
     const lines = [];
     lines.push('[' + row.id + '] ' + row.method + ' ' + (row.url || ''));
-    lines.push('Status: ' + row.status + (row.statusText ? ' ' + row.statusText : ''));
+    lines.push('Status: ' + (isFailedRequestRow(row) ? formatRequestStatusText(row) : row.status + (row.statusText ? ' ' + row.statusText : '')));
     lines.push('Type: ' + (row.type || '(none)'));
     lines.push('Duration: ' + fmtTime(row.duration));
-    lines.push('Size: ' + fmtBytes(row.size));
+    lines.push('Size: ' + formatRowSizeText(row));
     lines.push('Time: ' + (row.clientStart || '') + ' - ' + (row.serverDone || ''));
     if (row.domain) lines.push('Domain: ' + row.domain);
     if (row.initiator && row.initiator.text) lines.push('Initiator: ' + row.initiator.text);
@@ -5088,11 +5382,11 @@ const _NetworkPlus = (function () {
 
   function formatRowMarkdown(row) {
     const fields = [
-      ['Status', String(row.status || '') + (row.statusText ? ' ' + row.statusText : '')],
+      ['Status', formatRequestStatusText(row)],
       ...(row.operation ? [['Operation', row.operation]] : []),
       ['Type', row.type || '(none)'],
       ['Duration', fmtTime(row.duration)],
-      ['Size', fmtBytes(row.size)],
+      ['Size', formatRowSizeText(row)],
       ['Time', (row.clientStart || '') + ' – ' + (row.serverDone || '')],
       ...(row.initiator && row.initiator.text ? [['Initiator', row.initiator.text]] : []),
     ];
@@ -5114,10 +5408,10 @@ const _NetworkPlus = (function () {
       lines.push(
         '| ' + (index + 1) +
         ' | ' + escapeMarkdownTableCell(row.method || '') +
-        ' | ' + escapeMarkdownTableCell(String(row.status || '') + (row.statusText ? ' ' + row.statusText : '')) +
+        ' | ' + escapeMarkdownTableCell(formatRequestStatusText(row)) +
         ' | ' + escapeMarkdownTableCell(row.url || '') +
         ' | ' + escapeMarkdownTableCell(fmtTime(row.duration)) +
-        ' | ' + escapeMarkdownTableCell(fmtBytes(row.size)) + ' |',
+        ' | ' + escapeMarkdownTableCell(formatRowSizeText(row)) + ' |',
       );
     });
     return lines.join('\n');
@@ -5208,10 +5502,26 @@ const _NetworkPlus = (function () {
     row._wsFrames.push(frame);
   }
 
+  // When the bounded history is full, the oldest frame of whichever direction
+  // holds the majority of the history plus the incoming frame leaves. A chat
+  // client sends its prompt once and then receives the answer as a long run
+  // of update frames; evicting by age alone pushed the prompt out. With an odd
+  // total there is never a tie, so each direction keeps at least its latest
+  // half of the limit, and evenly mixed traffic still keeps the latest frames.
+  function getWsMessageEvictionIndex(messages, incomingType, typeOf = (message) => message.type) {
+    let sent = incomingType === 'send' ? 1 : 0;
+    for (const message of messages) {
+      if (typeOf(message) === 'send') sent += 1;
+    }
+    const type = sent * 2 > messages.length + 1 ? 'send' : 'receive';
+    const index = messages.findIndex((message) => typeOf(message) === type);
+    return index >= 0 ? index : 0;
+  }
+
   function recordWsMessage(row, frame) {
     if (!row._wsMessages) row._wsMessages = [];
     if (row._wsMessages.length === WS_MESSAGE_HISTORY_LIMIT) {
-      row._wsMessages.shift();
+      row._wsMessages.splice(getWsMessageEvictionIndex(row._wsMessages, frame.type), 1);
       row._wsMessagesOmitted = (row._wsMessagesOmitted || 0) + 1;
     }
     row._wsMessageId = (row._wsMessageId || 0) + 1;
@@ -5271,7 +5581,14 @@ const _NetworkPlus = (function () {
       }
       applied += 1;
     }
-    const recent = usable.slice(-WS_MESSAGE_HISTORY_LIMIT);
+    // Select the same frames live capture would have kept.
+    const recent = [];
+    for (const item of usable) {
+      if (recent.length === WS_MESSAGE_HISTORY_LIMIT) {
+        recent.splice(getWsMessageEvictionIndex(recent, item.message.type, ({ message }) => message.type), 1);
+      }
+      recent.push(item);
+    }
     for (const { message, fullIndex } of recent) {
       const binary = message.opcode === 2;
       const data = binary ? '' : normalizeImportString(message.data);
@@ -5501,8 +5818,8 @@ const _NetworkPlus = (function () {
       if (start === null || start < first || start >= end) continue;
       const bin = bins[Math.min(bins.length - 1, Math.floor((start - first) / width))];
       bin.count += 1;
-      const statusClass = classifyStatusClass(row.status);
-      if (!row._pendingRequest && (statusClass === '4xx' || statusClass === '5xx')) bin.errors += 1;
+      const statusClass = classifyRequestFacet(row);
+      if (statusClass === '4xx' || statusClass === '5xx' || isFailedRequestRow(row)) bin.errors += 1;
     }
     const peak = bins.reduce((best, bin) => bin.errors > (best?.errors || 0) ? bin : best, null);
     return { bins, untimed, peak, range, fullRange };
@@ -5525,7 +5842,7 @@ const _NetworkPlus = (function () {
       startsAt: (clippedStart - range.start) / span,
       width: Math.max(0, clippedEnd - clippedStart) / span,
       duration,
-      statusClass: row._pendingRequest ? 'pending' : classifyStatusClass(row.status),
+      statusClass: isFailedRequestRow(row) ? 'failed' : classifyRequestFacet(row),
     };
   }
 
@@ -5562,6 +5879,7 @@ const _NetworkPlus = (function () {
     if (count === 0) {
       return {
         count: 0,
+        measured: 0,
         totalDuration: 0,
         avgDuration: 0,
         minDuration: 0,
@@ -5570,23 +5888,30 @@ const _NetworkPlus = (function () {
         statusClassCounts,
       };
     }
+    let measured = 0;
     let totalDuration = 0;
     let minDuration = Infinity;
     let maxDuration = -Infinity;
     let totalSize = 0;
     for (const row of validRows) {
       const sourceRow = row && typeof row === 'object' ? row : {};
-      const dur = Number.isFinite(sourceRow.duration) ? sourceRow.duration : 0;
-      totalDuration += dur;
-      if (dur < minDuration) minDuration = dur;
-      if (dur > maxDuration) maxDuration = dur;
+      // Requests still under way and stream lifetimes have no duration to
+      // average, as in the traffic overview.
+      const dur = getOverviewDuration(sourceRow);
+      if (dur !== null) {
+        measured += 1;
+        totalDuration += dur;
+        if (dur < minDuration) minDuration = dur;
+        if (dur > maxDuration) maxDuration = dur;
+      }
       totalSize += Number.isFinite(sourceRow.size) ? sourceRow.size : 0;
       statusClassCounts[classifyStatusClass(sourceRow.status)] += 1;
     }
     return {
       count,
+      measured,
       totalDuration,
-      avgDuration: totalDuration / count,
+      avgDuration: measured > 0 ? totalDuration / measured : 0,
       minDuration: minDuration === Infinity ? 0 : minDuration,
       maxDuration: maxDuration === -Infinity ? 0 : maxDuration,
       totalSize,
@@ -5613,7 +5938,7 @@ const _NetworkPlus = (function () {
       bucket.count += 1;
       bucket.totalBytes += Number.isFinite(sourceRow.size) ? sourceRow.size : 0;
       const statusClass = classifyStatusClass(sourceRow.status);
-      if (statusClass === '4xx' || statusClass === '5xx') bucket.errorCount += 1;
+      if (statusClass === '4xx' || statusClass === '5xx' || isFailedRequestRow(sourceRow)) bucket.errorCount += 1;
     }
     return Array.from(buckets.values()).sort(
       (a, b) => b.count - a.count || (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0),
@@ -5720,6 +6045,8 @@ const _NetworkPlus = (function () {
     },
     visibleBytes: 0,
     renderedActiveFilterCount: 0,
+    // getSearchRenderKey of the search the last full render painted.
+    renderedSearchKey: '',
     selectedRow: null, // [U5] track by row object reference, not index
     focusedRow: null,
     pendingRowFocusId: null,
@@ -5731,8 +6058,10 @@ const _NetworkPlus = (function () {
     highlightedRows: new Map(), // [U7] highlighted rows: row -> color class
     onResponseContentChanged: null,
     onResponseBodyIssueChanged: null,
+    onNavigatedBodyLost: null,
     publishResponseBodyIssue: null,
     syncSearchUI: null,
+    syncSearchKeywordCounts: null,
     syncDomainSummary: null,
     syncTrafficOverview: null,
     domainSummaryVisible: false,
@@ -5741,6 +6070,8 @@ const _NetworkPlus = (function () {
     sort: { ...DEFAULT_SORT },
     nextId: 1,
     paused: false,
+    // Set whenever recording stops; the next live sample consumes it.
+    recordingInterrupted: false,
     autoScroll: true,
     clearUndoSnapshot: null,
     sampleCaptureActive: false,
@@ -5763,6 +6094,11 @@ const _NetworkPlus = (function () {
       rowKeywords: new Map(),
       // Per-keyword matches: kwIndex -> { matches: [rows], currentIndex: number }
       perKeyword: new Map(),
+      // The last refresh's per-row answers (createSearchMatcher).
+      matchMemo: null,
+      // Rows whose matches may differ from what their element shows, checked
+      // by the next incremental append or late-body refresh.
+      repaintCandidates: new Set(),
     },
   };
   let clearUndoTimer = null;
@@ -6187,6 +6523,15 @@ const _NetworkPlus = (function () {
     row.responseContentEncoding = '';
     row.responseContentBytes = 0;
     row.responseContentState = nextState;
+    forgetSearchAnswers(row);
+  }
+
+  // The search memo must not keep a released body reachable while the panel
+  // is hidden and no refresh runs. The row's painted matches are checked at
+  // the next refresh instead.
+  function forgetSearchAnswers(row) {
+    const search = state.search;
+    if (search.matchMemo && search.matchMemo.rows.delete(row)) search.repaintCandidates.add(row);
   }
 
   function admitResponsePayload(row, payload) {
@@ -6229,6 +6574,7 @@ const _NetworkPlus = (function () {
     row.responseContentReason = '';
     row.responseContentError = null;
     setResponseBodyIssue(row, null);
+    row._reqObj?.releaseNavigatedBody?.();
     if (state.automaticResponsePrefetchScheduler) {
       state.automaticResponsePrefetchScheduler.markRecovered(row);
     }
@@ -6265,8 +6611,9 @@ const _NetworkPlus = (function () {
       pendingRows: state.pendingLiveRows,
     });
 
+    // The same bytes the status bar added: transferred ones only.
     const evictedVisibleBytes = state.filteredRows.reduce(
-      (total, row) => total + (evictedSet.has(row) ? row.size || 0 : 0),
+      (total, row) => total + (evictedSet.has(row) ? getTransferredBytes(row) : 0),
       0,
     );
     state.filteredRows = state.filteredRows.filter((row) => !evictedSet.has(row));
@@ -6296,6 +6643,8 @@ const _NetworkPlus = (function () {
     for (const row of evictedRows) {
       search.rowColors.delete(row);
       search.rowKeywords.delete(row);
+      search.matchMemo?.rows.delete(row);
+      search.repaintCandidates.delete(row);
       state.highlightedRows.delete(row);
       releaseResponseContent(row, 'row-evicted', false);
       row._responseContentPromise = null;
@@ -6749,14 +7098,74 @@ const _NetworkPlus = (function () {
     saveStoredPref(THEME_KEY, 'Theme', v);
   }
 
-  function applyTheme(pref) {
+  // The stored theme applies quietly when the panel opens; a choice in
+  // Settings, or one made in the other page, is announced.
+  function applyTheme(pref, announce = true) {
     const html = document.documentElement;
     html.removeAttribute('data-theme');
     if (pref === 'light') html.setAttribute('data-theme', 'light');
     if (pref === 'dark') html.setAttribute('data-theme', 'dark');
     const select = $('#themeSelect');
     if (select) select.value = THEMES.includes(pref) ? pref : 'system';
-    setStatus(uiTextFormat('statusThemeApplied', { theme: pref }));
+    if (announce) setStatus(uiTextFormat('statusThemeApplied', { theme: pref }));
+  }
+
+  // ============================================================
+  // Section 5a: Density
+  // ============================================================
+  // Auto (the default) compacts a short panel and returns to Standard when
+  // the panel grows; Standard and Compact fix the layout whatever the height.
+  // The choice persists like the theme. Compact only tightens vertical space:
+  // every control keeps its 24px target and focus ring, and nothing moves.
+  function normalizeDensityPref(value) {
+    return DENSITIES.includes(value) ? value : 'auto';
+  }
+
+  function resolveCompactDensity(pref, isShortPanel) {
+    const density = normalizeDensityPref(pref);
+    return density === 'compact' || (density === 'auto' && isShortPanel === true);
+  }
+
+  function loadDensityPref(cb) {
+    loadStoredPref(DENSITY_KEY, 'Density', cb);
+  }
+
+  function saveDensityPref(v) {
+    saveStoredPref(DENSITY_KEY, 'Density', v);
+  }
+
+  let densityPref = 'auto';
+  let shortPanelQuery = null;
+
+  function syncDensity() {
+    const isShortPanel = Boolean(shortPanelQuery && shortPanelQuery.matches);
+    if (resolveCompactDensity(densityPref, isShortPanel)) {
+      document.documentElement.setAttribute('data-density', 'compact');
+    } else {
+      document.documentElement.removeAttribute('data-density');
+    }
+  }
+
+  function applyDensity(pref) {
+    densityPref = normalizeDensityPref(pref);
+    const select = $('#densitySelect');
+    if (select) select.value = densityPref;
+    syncDensity();
+  }
+
+  // Without matchMedia the panel never counts as short, so Auto stays
+  // Standard; a fixed Compact still applies.
+  function watchShortPanel() {
+    const matchMediaApi = getMatchMediaApi();
+    if (!matchMediaApi) return;
+    const query = matchMediaApi(SHORT_PANEL_MEDIA_QUERY);
+    if (!query || typeof query.matches !== 'boolean') return;
+    shortPanelQuery = query;
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', syncDensity);
+    } else if (typeof query.addListener === 'function') {
+      query.addListener(syncDensity);
+    }
   }
 
   // ============================================================
@@ -7085,6 +7494,26 @@ const _NetworkPlus = (function () {
       en: 'Light',
       ja: 'ライト',
     },
+    settingsDensitySection: {
+      en: '📏 Density',
+      ja: '📏 表示密度',
+    },
+    settingsDensityAuto: {
+      en: 'Auto',
+      ja: '自動',
+    },
+    settingsDensityStandard: {
+      en: 'Standard',
+      ja: '標準',
+    },
+    settingsDensityCompact: {
+      en: 'Compact',
+      ja: 'コンパクト',
+    },
+    densityHelp: {
+      en: 'Compact tightens the toolbars and rows so more requests fit. Auto uses it while the panel is 360 px tall or less, as when DevTools is docked at the bottom.',
+      ja: 'コンパクトはツールバーと行を詰めて、より多くのリクエストを表示します。自動では、DevTools を下に表示したときなど、パネルの高さが 360px 以下の間だけコンパクトになります。',
+    },
     settingsRetentionLimitLabel: {
       en: 'Maximum retained requests',
       ja: '保持するリクエストの最大数',
@@ -7300,10 +7729,6 @@ const _NetworkPlus = (function () {
     retentionHelp: {
       en: 'Oldest requests are removed after this limit. Response bodies use a separate 1 MiB per-body and 32 MiB total cache.',
       ja: '上限を超えると古いリクエストから削除されます。レスポンスボディは別枠(1 リクエストあたり 1 MiB・全体 32 MiB)のキャッシュを使います。',
-    },
-    retentionWarning: {
-      en: 'Unlimited request retention can exhaust DevTools memory. Response-body limits remain active.',
-      ja: '無制限保持は DevTools のメモリを使い切るおそれがあります。レスポンスボディの上限は引き続き有効です。',
     },
     dataSafetyDetail: {
       en: 'Sanitized output is the safe default.',
@@ -7743,6 +8168,14 @@ const _NetworkPlus = (function () {
     settingsSseCapture: {
       en: 'Record SSE in this session',
       ja: 'このセッションでSSEを記録',
+    },
+    settingsSseHelp: {
+      en: 'Records EventSource and fetch event streams. A stream the page opened before recording started appears only after a reload.',
+      ja: 'EventSourceとfetchのイベントストリームを記録します。記録を始める前にページが開いたストリームは、再読み込みの後に表示されます。',
+    },
+    settingsSseNativeHelp: {
+      en: "Event streams from EventSource and fetch are recorded from DevTools' own record, with no change to the page. A stream that began before DevTools was open appears after a reload. Events that arrive while recording is paused are left out.",
+      ja: 'EventSourceとfetchのイベントストリームは、DevTools自身の記録から記録します。ページには手を加えません。DevToolsを開く前に始まったストリームは、再読み込みの後に表示されます。記録を一時停止している間に届いたイベントは記録しません。',
     },
     emptyFilteredTitle: {
       en: 'No requests match the current filters.',
@@ -8654,6 +9087,46 @@ const _NetworkPlus = (function () {
       en: 'No matches',
       ja: '一致なし',
     },
+    detailsSearchNavLabel: {
+      en: 'Search matches in this request',
+      ja: 'このリクエスト内の検索一致',
+    },
+    detailsSearchPrev: {
+      en: 'Previous search match in this request',
+      ja: 'このリクエスト内の前の検索一致',
+    },
+    detailsSearchNext: {
+      en: 'Next search match in this request',
+      ja: 'このリクエスト内の次の検索一致',
+    },
+    detailsSearchCount: {
+      en: '{count} matches',
+      ja: '{count} 件一致',
+    },
+    detailsSearchCountOne: {
+      en: '1 match',
+      ja: '1 件一致',
+    },
+    detailsSearchPosition: {
+      en: '{position} / {count}',
+      ja: '{position} / {count}',
+    },
+    detailsSearchNone: {
+      en: 'Not in view',
+      ja: '表示外',
+    },
+    detailsSearchNoneTitle: {
+      en: 'This request matches the search in text the details do not show, such as a truncated or unread body.',
+      ja: 'このリクエストは、詳細に表示されていない部分（省略された本文や未取得の本文など）で検索に一致しています。',
+    },
+    detailsSearchTabHits: {
+      en: '{count} search matches in this tab',
+      ja: 'このタブに検索一致 {count} 件',
+    },
+    detailsSearchTabHitsOne: {
+      en: '1 search match in this tab',
+      ja: 'このタブに検索一致 1 件',
+    },
     searchOutsideListFilters: {
       en: 'Matches outside list filters ({count})',
       ja: '一覧の絞り込み対象外に {count} 件一致',
@@ -8661,6 +9134,10 @@ const _NetworkPlus = (function () {
     payloadSearchRunning: {
       en: 'Searching full text…',
       ja: '全文を検索中…',
+    },
+    searchShowingMatchesOnly: {
+      en: 'Showing matches only',
+      ja: '一致のみ表示中',
     },
     payloadSearchPartial: {
       en: 'Some text could not be searched',
@@ -8670,9 +9147,25 @@ const _NetworkPlus = (function () {
       en: '{count} bodies not searched',
       ja: '本文未検索 {count} 件',
     },
+    payloadSearchCoverageTotalOne: {
+      en: '{count} body not searched',
+      ja: '本文未検索 {count} 件',
+    },
     payloadSearchCoveragePending: {
       en: '{count} responses pending',
       ja: '{count} 件はレスポンス待ち',
+    },
+    payloadSearchCoveragePendingOne: {
+      en: '{count} response pending',
+      ja: '{count} 件はレスポンス待ち',
+    },
+    payloadSearchCoverageReceiving: {
+      en: '{count} responses still arriving',
+      ja: '{count} 件は受信中',
+    },
+    payloadSearchCoverageReceivingOne: {
+      en: '{count} response still arriving',
+      ja: '{count} 件は受信中',
     },
     payloadSearchCoverageQueued: {
       en: '{count} awaiting search',
@@ -8680,6 +9173,10 @@ const _NetworkPlus = (function () {
     },
     payloadSearchCoverageMissing: {
       en: '{count} bodies unavailable',
+      ja: '{count} 件は本文なし',
+    },
+    payloadSearchCoverageMissingOne: {
+      en: '{count} body unavailable',
       ja: '{count} 件は本文なし',
     },
     payloadSearchCoverageOverBudget: {
@@ -8690,8 +9187,16 @@ const _NetworkPlus = (function () {
       en: '{count} binary bodies',
       ja: '{count} 件はバイナリ本文',
     },
+    payloadSearchCoverageBinaryOne: {
+      en: '{count} binary body',
+      ja: '{count} 件はバイナリ本文',
+    },
     payloadSearchCoverageTimeout: {
       en: '{count} searches timed out',
+      ja: '{count} 件は検索がタイムアウト',
+    },
+    payloadSearchCoverageTimeoutOne: {
+      en: '{count} search timed out',
       ja: '{count} 件は検索がタイムアウト',
     },
     payloadSearchCoverageFailed: {
@@ -9144,6 +9649,10 @@ const _NetworkPlus = (function () {
       en: 'Restored {requests} from the last Clear.',
       ja: '直前のクリアからリクエスト {count} 件を復元しました。',
     },
+    statusSeededRequests: {
+      en: 'Added {requests} that DevTools recorded before Network+ opened.',
+      ja: 'Network+ を開く前に DevTools が記録したリクエスト {count} 件を追加しました。',
+    },
     statusRestoredRequestsWithEviction: {
       en: 'Restored {requests} from the last Clear; {missingRequests} had already been evicted by retention.',
       ja: '直前のクリアからリクエスト {count} 件を復元しました。{missingCount} 件は保持上限により削除済みでした。',
@@ -9249,6 +9758,10 @@ const _NetworkPlus = (function () {
     statusThemeApplied: {
       en: 'Theme set to {theme}.',
       ja: 'テーマを {theme} に設定しました。',
+    },
+    statusDensityApplied: {
+      en: 'Density set to {density}.',
+      ja: '表示密度を「{density}」に設定しました。',
     },
     statusLanguageApplied: {
       en: 'Language set to {language}.',
@@ -9605,6 +10118,70 @@ const _NetworkPlus = (function () {
       en: 'Waiting for the response to finish.',
       ja: 'レスポンスの完了を待っています。',
     },
+    statusReceivingShort: {
+      en: 'receiving',
+      ja: '受信中',
+    },
+    durationReceivingTitle: {
+      en: 'Still receiving: {time} so far.',
+      ja: '受信中です。ここまで {time}。',
+    },
+    statusReceivingResponse: {
+      en: 'The response is still arriving. DevTools never finishes a response whose body the page does not read.',
+      ja: 'レスポンスを受信中です。ページが本文を読まないレスポンスは、DevTools 上で完了しません。',
+    },
+    statusUnfinishedResponse: {
+      en: 'DevTools never finished this response, so its body is not available.',
+      ja: 'DevTools がこのレスポンスを完了しなかったため、本文はありません。',
+    },
+    statusFailed: {
+      en: 'Failed',
+      ja: '失敗',
+    },
+    statusCanceled: {
+      en: 'Canceled',
+      ja: 'キャンセル',
+    },
+    statusFailedResponse: {
+      en: 'The request failed, so there is no response body.',
+      ja: 'リクエストが失敗したため、レスポンス本文はありません。',
+    },
+    sizeServedFromMemoryTag: {
+      en: 'memory',
+      ja: 'メモリ',
+    },
+    sizeServedFromDiskTag: {
+      en: 'disk',
+      ja: 'ディスク',
+    },
+    sizeServedFromServiceWorkerTag: {
+      en: 'SW',
+      ja: 'SW',
+    },
+    sizeServedFromMemory: {
+      en: 'memory cache',
+      ja: 'メモリ キャッシュ',
+    },
+    sizeServedFromDisk: {
+      en: 'disk cache',
+      ja: 'ディスク キャッシュ',
+    },
+    sizeServedFromServiceWorker: {
+      en: 'service worker',
+      ja: 'Service Worker',
+    },
+    sizeServedFromMemoryTitle: {
+      en: 'Served from the memory cache. Nothing came over the network.',
+      ja: 'メモリ キャッシュから返されました。通信はしていません。',
+    },
+    sizeServedFromDiskTitle: {
+      en: 'Served from the disk cache. Nothing came over the network.',
+      ja: 'ディスク キャッシュから返されました。通信はしていません。',
+    },
+    sizeServedFromServiceWorkerTitle: {
+      en: 'Answered by a service worker. A request the worker sent itself has its own row.',
+      ja: 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。',
+    },
     statusCapturing: {
       en: 'Capturing...',
       ja: 'キャプチャ中...',
@@ -9923,6 +10500,13 @@ const _NetworkPlus = (function () {
     return text;
   }
 
+  // A count of one reads from the entry's "<key>One" form where English
+  // needs a singular ("1 body unavailable"); other counts keep the entry.
+  function uiTextCount(key, count, replacements) {
+    const singular = count === 1 && UI_TEXT[key + 'One'] ? key + 'One' : key;
+    return uiTextFormat(singular, { ...replacements, count });
+  }
+
   // Rows keep their canonical English responseContentReason (it crosses the
   // mirror port and lands in exports); only these fixed reasons translate,
   // and only where they are rendered.
@@ -9934,6 +10518,9 @@ const _NetworkPlus = (function () {
     [HAR_EXPLICIT_RESPONSE_REASON, 'reasonHarExplicitResponse'],
     [BODY_UNAVAILABLE_REASON, 'reasonBodyUnavailable'],
     [UI_TEXT.statusPendingResponse.en, 'statusPendingResponse'],
+    [UI_TEXT.statusReceivingResponse.en, 'statusReceivingResponse'],
+    [UI_TEXT.statusUnfinishedResponse.en, 'statusUnfinishedResponse'],
+    [UI_TEXT.statusFailedResponse.en, 'statusFailedResponse'],
     [UI_TEXT.importReasonSessionDisconnected.en, 'importReasonSessionDisconnected'],
     [UI_TEXT.importReasonSessionDisconnectedBeforeResponse.en, 'importReasonSessionDisconnectedBeforeResponse'],
   ]);
@@ -10018,7 +10605,9 @@ const _NetworkPlus = (function () {
     return uiTextFormat('mainSplitPercentValue', { percent: String(percent) });
   }
 
-  function applyLanguage(pref) {
+  // The stored preference is applied on every load; only a change the person
+  // made is announced, so the status bar does not open on a stale message.
+  function applyLanguage(pref, announce = true) {
     const normalized = LANGS.includes(pref) ? pref : 'system';
     activeLanguage = resolveLanguage(normalized);
     document.documentElement.lang = activeLanguage;
@@ -10052,11 +10641,14 @@ const _NetworkPlus = (function () {
     if (refreshStreamCaptureLabel) refreshStreamCaptureLabel();
     if (state.syncDomainSummary) state.syncDomainSummary();
     renderAnalysisBar();
+    // The note beside the search keywords is rewritten only as the search
+    // runs; repaint it so an active search does not keep the old language.
+    updateListSearchStatus();
     const statsElement = $('#statsSummary');
     const currentStats = statsSummaryStructures.get(statsElement)?.stats;
     if (currentStats) renderStatsSummary(statsElement, currentStats);
     state.syncTrafficOverview?.();
-    setStatus(uiTextFormat('statusLanguageApplied', { language: normalized }));
+    if (announce) setStatus(uiTextFormat('statusLanguageApplied', { language: normalized }));
   }
 
   // The details pane is painted once per selection, so its toolbars, tab
@@ -10079,7 +10671,7 @@ const _NetworkPlus = (function () {
       renderComparisonPanel(state.comparedRows[0], state.comparedRows[1]);
       return;
     }
-    if (!state.selectedRow) return;
+    if (!state.selectedRow || !detailsPaneShowsSelectedRow()) return;
     renderRowDetails(state.selectedRow);
   }
 
@@ -10226,7 +10818,7 @@ const _NetworkPlus = (function () {
   }
 
   // Side-by-side details pane width. Only a dragged/keyed width is stored;
-  // the stacked (narrow) split is height-based and never persisted.
+  // the stacked (narrow) split is stored apart, as the list's share below.
   function loadDetailsWidthPref() {
     try {
       const width = Number(localStorage.getItem(DETAILS_WIDTH_KEY));
@@ -10241,6 +10833,28 @@ const _NetworkPlus = (function () {
       localStorage.setItem(DETAILS_WIDTH_KEY, String(Math.round(width)));
     } catch (_e) {
       console.warn('Failed to save details pane width');
+    }
+  }
+
+  // Stacked (narrow) split: the list's share of the column in percent, so a
+  // dragged or keyed split follows the panel's height across opens. Only a
+  // whole percent from 1 to 99 (after rounding) is used; the stylesheet's
+  // 45/55 and the panes' minimum heights cover the rest.
+  function loadStackedSplitPref() {
+    try {
+      const raw = localStorage.getItem(STACKED_SPLIT_KEY);
+      const percent = raw == null || raw === '' ? NaN : Math.round(Number(raw));
+      return Number.isFinite(percent) && percent >= 1 && percent <= 99 ? percent : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function saveStackedSplitPref(percent) {
+    try {
+      localStorage.setItem(STACKED_SPLIT_KEY, String(Math.round(percent)));
+    } catch (_e) {
+      console.warn('Failed to save the stacked split');
     }
   }
 
@@ -10429,6 +11043,12 @@ const _NetworkPlus = (function () {
   }
 
   function compareRowValues(a, b, colId) {
+    // As in DevTools, responses that never came over the network sort before
+    // the transferred ones, then by body size.
+    if (colId === 'size') {
+      const servedA = normalizeServedFrom(a.servedFrom) !== '';
+      if (servedA !== (normalizeServedFrom(b.servedFrom) !== '')) return servedA ? -1 : 1;
+    }
     const av = getRowFilterValue(a, colId);
     const bv = getRowFilterValue(b, colId);
 
@@ -10584,8 +11204,11 @@ const _NetworkPlus = (function () {
     state.filteredRows = state.requestScopeRows ? scopeRows.filter(matchesRequestFacets) : scopeRows;
   }
 
+  // A response that is still arriving already has its status code. A failed
+  // request is Other even when a CORS block kept the server's status code.
   function classifyRequestFacet(row) {
-    return row._pendingRequest === true ? 'pending' : classifyStatusClass(row.status);
+    if (row._pendingRequest === true && !row._receivingResponse) return 'pending';
+    return isFailedRequestRow(row) ? 'other' : classifyStatusClass(row.status);
   }
 
   function hasRequestFacets() {
@@ -10802,6 +11425,38 @@ const _NetworkPlus = (function () {
     return describeEntry(parsed);
   }
 
+  // DevTools keeps the network error of a failed request, such as
+  // net::ERR_CONNECTION_REFUSED, in response._error. A CORS block keeps the
+  // status code the server sent, so only the error says that it failed.
+  const REQUEST_FAILURE_REASON_MAX_CHARS = 200;
+
+  function getRequestFailureReason(req) {
+    const error = req && req.response && req.response._error;
+    return typeof error === 'string' ? error.trim().slice(0, REQUEST_FAILURE_REASON_MAX_CHARS) : '';
+  }
+
+  function isFailedRequestRow(row) {
+    return Boolean(row.failureReason) && !row._pendingRequest;
+  }
+
+  function getRequestFailureLabelKey(row) {
+    return row.failureReason === 'net::ERR_ABORTED' ? 'statusCanceled' : 'statusFailed';
+  }
+
+  // The error, and the status code a CORS block kept, for titles and details.
+  function describeRequestFailure(row) {
+    const status = Number(row.status);
+    return row.failureReason + (Number.isInteger(status) && status > 0 ? ' · HTTP ' + status : '');
+  }
+
+  // Copies and comparisons name a failure instead of a bare 0 or the 200 a
+  // CORS block kept.
+  function formatRequestStatusText(row) {
+    const status = row.status ? String(row.status) + (row.statusText ? ' ' + row.statusText : '') : '';
+    if (!isFailedRequestRow(row)) return status;
+    return UI_TEXT[getRequestFailureLabelKey(row)].en + ' (' + row.failureReason + (status ? ' · HTTP ' + status : '') + ')';
+  }
+
   function buildRowFromRequest(req, assignedId) {
     const isoStr = (req && req.startedDateTime) || '';
     const durationMs = req && Number.isFinite(req.time) ? req.time : 0;
@@ -10817,6 +11472,8 @@ const _NetworkPlus = (function () {
       embeddedContent && typeof embeddedContent.text === 'string' ? embeddedContent.text : null;
     const embeddedResponseEncoding =
       embeddedResponseContent !== null && embeddedContent.encoding === 'base64' ? 'base64' : '';
+    const failureReason = getRequestFailureReason(req);
+    const failedWithoutBody = Boolean(failureReason) && embeddedResponseContent === null;
     const requestBodySize = req && req.request ? req.request.bodySize : undefined;
     const responseBodySize = req && req.response ? req.response.bodySize : undefined;
     const requestPostData = req && req.request && req.request.postData;
@@ -10876,8 +11533,10 @@ const _NetworkPlus = (function () {
       responseContentEncoding: embeddedResponseEncoding,
       responseContentText: null,
       responseContentBytes: 0,
-      responseContentState: embeddedResponseContent === null ? 'not-loaded' : 'pending-admission',
-      responseContentReason: '',
+      responseContentState: failedWithoutBody ? 'unavailable' : embeddedResponseContent === null ? 'not-loaded' : 'pending-admission',
+      responseContentReason: failedWithoutBody ? UI_TEXT.statusFailedResponse.en : '',
+      failureReason,
+      servedFrom: getRequestServedFrom(req),
       _responseContentPromise: null,
       _responsePayloadPromise: null,
       responseContentError: null,
@@ -10888,6 +11547,21 @@ const _NetworkPlus = (function () {
     r.path = p.path;
     r.id = Number.isInteger(assignedId) ? assignedId : state.nextId++;
     return r;
+  }
+
+  // Rows found together share out the IDs they were given in the order their
+  // requests started; rows that started together keep the order they were
+  // found in. Returns the rows in that order.
+  function renumberRowsInStartOrder(rows) {
+    const startOf = (row) => (Number.isFinite(row.clientStartEpoch) ? row.clientStartEpoch : INVALID_REQUEST_EPOCH);
+    const ids = rows.map((row) => row.id).sort((first, second) => first - second);
+    const ordered = rows.slice().sort((first, second) => startOf(first) - startOf(second) || first.id - second.id);
+    ordered.forEach((row, index) => {
+      // A row read from DevTools' own stream record is its own socket.
+      if (row._nativeWsKey || row._nativeStreamKey) row._wsSocketId = ids[index];
+      row.id = ids[index];
+    });
+    return ordered;
   }
 
   // ---- DevTools-session mirror (pop-out browser tab) ----
@@ -10946,6 +11620,8 @@ const _NetworkPlus = (function () {
         ...(row.responseContentState === 'omitted' ? { omitted: true } : {}),
       } } : {}),
       ...(row._pendingRequest ? { pending: true } : {}),
+      ...(row._pendingRequest && row._receivingResponse ? { receiving: true } : {}),
+      ...(row._unfinishedResponse ? { unfinished: true } : {}),
       ...(row._overviewUnknownStart ? { overviewUnknownStart: true } : {}),
       ...(row._overviewUnknownDuration ? { overviewUnknownDuration: true } : {}),
       ...(row._wsArchive ? { wsArchive: true } : {}),
@@ -10955,6 +11631,7 @@ const _NetworkPlus = (function () {
       startedDateTime: row.startedDateTime,
       time: row.duration,
       initiator: row.initiator || null,
+      ...toHarFromCache(row.servedFrom),
       request: {
         method: row.method,
         url: row.url,
@@ -10965,6 +11642,8 @@ const _NetworkPlus = (function () {
       response: {
         status: row.status,
         statusText: row.statusText,
+        ...(row.failureReason ? { _error: row.failureReason } : {}),
+        ...toHarServiceWorkerFlag(row.servedFrom),
         httpVersion: row.protocol,
         headers: Array.isArray(row.responseHeaders) ? row.responseHeaders : [],
         bodySize: Number.isFinite(row.responseBodySize) ? row.responseBodySize : row.size,
@@ -10988,6 +11667,7 @@ const _NetworkPlus = (function () {
       ...(wire.overviewUnknownDuration === true || !Number.isFinite(wire.time) ? { overviewUnknownDuration: true } : {}),
       ...(wire.wsArchive === true ? { wsArchive: true } : {}),
       ...(Number.isSafeInteger(wire.wsArchiveOmitted) && wire.wsArchiveOmitted > 0 ? { wsArchiveOmitted: wire.wsArchiveOmitted } : {}),
+      ...toHarFromCache(wire._fromCache),
       request: {
         method: request.method,
         url: request.url,
@@ -11016,6 +11696,13 @@ const _NetworkPlus = (function () {
   const STREAM_CAPTURE_MEMORY_BUDGET = 32 * 1024 * 1024;
   const STREAM_URL_LIMIT_CHARS = 16 * 1024;
   const STREAM_DRAIN_WIRE_CHARS = 2 * 1024 * 1024;
+  // Longest wait for the inspected page to name its document after a
+  // navigation; a slower answer counts as a new document.
+  const STREAM_DOCUMENT_CHECK_TIMEOUT_MS = 1500;
+  // Names the document only where the stream wrappers are, so a page that
+  // replaced it after they were put back is not taken for theirs.
+  const WRAPPED_DOCUMENT_ORIGIN_SOURCE =
+    '(window.__networkPlusWS__ || window.__networkPlusSSE__) ? performance.timeOrigin : null';
   const MAX_DATE_EPOCH_MS = 8640000000000000;
   // Even with JSON escaping, a chunk of previews stays below the snapshot
   // message budget. The host's existing per-conversation frame cap still applies.
@@ -11042,6 +11729,54 @@ const _NetworkPlus = (function () {
     return Array.isArray(entry?._webSocketMessages) && typeof entry.request?.url === 'string' &&
       entry.request.url.length <= STREAM_URL_LIMIT_CHARS && /^wss?:\/\//i.test(entry.request.url) &&
       Number.isFinite(Date.parse(entry.startedDateTime));
+  }
+
+  // Public HAR entries do not expose DevTools' request ID. Only entries with
+  // the same start time, method and URL are taken for the same request.
+  function getHarRequestKey(entry) {
+    return JSON.stringify([entry.startedDateTime, entry.request && entry.request.method, entry.request && entry.request.url]);
+  }
+
+  // An event stream, from EventSource or from fetch. An EventSource request is
+  // known from its start; a fetch one only once its response headers arrive.
+  function isEventStreamHarEntry(entry) {
+    if (!entry || !isRecord(entry.response)) return false;
+    if (Array.isArray(entry._eventSourceMessages) || entry._resourceType === 'eventsource') return true;
+    const contentType = entry.response.content && entry.response.content.mimeType;
+    if (/^\s*text\/event-stream\s*(?:;|$)/i.test(String(contentType || ''))) return true;
+    const headers = Array.isArray(entry.response.headers) ? entry.response.headers : [];
+    return headers.some((header) => header && /^content-type$/i.test(String(header.name)) &&
+      /^\s*text\/event-stream\s*(?:;|$)/i.test(String(header.value)));
+  }
+
+  // Stream capture records an event stream it can key and bound. Any other
+  // stays an ordinary request, pending until DevTools reports its end.
+  function isRecordableEventStream(entry) {
+    return isEventStreamHarEntry(entry) && isRecord(entry.request) && typeof entry.request.url === 'string' &&
+      entry.request.url.length <= STREAM_URL_LIMIT_CHARS && Number.isFinite(Date.parse(entry.startedDateTime));
+  }
+
+  // Chrome's HAR lists the events of an event stream, open or finished, as
+  // _eventSourceMessages ({ time in epoch seconds, eventName, eventId, data }).
+  // Each event becomes a received line in the row's transcript, written as
+  // the page wrapper writes it: named events carry their name first.
+  function planNativeEventStreamMessages(entry, cursor, socketId, minimumEpoch) {
+    const messages = Array.isArray(entry._eventSourceMessages) ? entry._eventSourceMessages : [];
+    const events = [];
+    const first = Math.max(cursor, messages.length - WS_QUEUE_CAP);
+    for (let index = first; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (!isRecord(message)) continue;
+      const at = getHarWsTime(message);
+      if (at === null || at <= minimumEpoch) continue;
+      const name = typeof message.eventName === 'string' && message.eventName ? message.eventName.slice(0, 64) : 'message';
+      const data = typeof message.data === 'string' ? message.data : '';
+      const text = (name === 'message' ? '' : name + ': ') + data;
+      // Materialize a small independent string, as WebSocket previews do.
+      const preview = text.length > WS_FRAME_PREVIEW_CHARS ? text.slice(0, WS_FRAME_PREVIEW_CHARS).split('').join('') : text;
+      events.push({ kind: 'ws-received', socketId, at, preview });
+    }
+    return { events, cursor: Math.max(cursor, messages.length), skipped: Math.max(0, first - cursor) };
   }
 
   function getNativeWebSocketKey(entry) {
@@ -11289,12 +12024,19 @@ const _NetworkPlus = (function () {
   // received frame, and open/error/close become the same lifecycle marks.
   // Named events (event: foo) are observable only once the page registers a
   // listener for them, which the wrapped addEventListener surfaces.
+  // Event streams read through fetch (text/event-stream responses) are parsed
+  // as the page reads them: the page gets the same bytes through a
+  // pass-through body, and only events the page consumed are recorded.
   function pageEventSourceWrapper(queueCap, previewChars, urlLimit) {
+    // A reload injects this into every frame, but only the top frame drains.
+    if (window.top !== window) return 'not-top-frame';
     if (window.__networkPlusSSE__) {
       window.__networkPlusSSE__.setEnabled(true);
       return 'already-installed';
     }
-    if (!window.EventSource) return 'no-eventsource';
+    const NativeFetch = typeof window.fetch === 'function' && typeof window.Response === 'function' &&
+      typeof window.ReadableStream === 'function' && typeof window.TextDecoder === 'function' ? window.fetch : null;
+    if (!window.EventSource && !NativeFetch) return 'no-eventsource';
     const queue = [];
     let enabled = true;
     let nextSocketId = 1;
@@ -11370,11 +12112,193 @@ const _NetworkPlus = (function () {
       };
       return source;
     };
-    Wrapped.prototype = Native.prototype;
-    Wrapped.CONNECTING = 0;
-    Wrapped.OPEN = 1;
-    Wrapped.CLOSED = 2;
-    window.EventSource = Wrapped;
+    if (Native) {
+      Wrapped.prototype = Native.prototype;
+      Wrapped.CONNECTING = 0;
+      Wrapped.OPEN = 1;
+      Wrapped.CLOSED = 2;
+      window.EventSource = Wrapped;
+    }
+    if (NativeFetch) {
+      const NativeResponse = window.Response;
+      const NativeReadableStream = window.ReadableStream;
+      const NativeTextDecoder = window.TextDecoder;
+      // The rest of a longer line cannot change a preview, so it is skipped
+      // instead of buffered.
+      const lineLimit = previewChars + 80;
+      // Follows the HTML event-stream rules: CR, LF and CRLF end a line, a
+      // blank line dispatches, comments and data-less blocks dispatch
+      // nothing, and an unterminated last event is discarded.
+      const createParser = function (socketId) {
+        const decoder = new NativeTextDecoder();
+        const lineBreak = /[\r\n]/g;
+        let line = '';
+        let afterCR = false;
+        let eventType = '';
+        let data = '';
+        let hasData = false;
+        const takeLine = function () {
+          const text = line;
+          line = '';
+          if (text === '') {
+            if (hasData) {
+              // Bounded like EventSource names, so a long name cannot hide the data.
+              const type = (eventType || 'message').slice(0, 64);
+              record({
+                kind: 'ws-received',
+                socketId,
+                preview: ((type === 'message' ? '' : type + ': ') + data).slice(0, previewChars),
+              });
+            }
+            eventType = '';
+            data = '';
+            hasData = false;
+            return;
+          }
+          if (text.charCodeAt(0) === 58) return;
+          const colon = text.indexOf(':');
+          const field = colon < 0 ? text : text.slice(0, colon);
+          const value = colon < 0 ? '' : text.slice(colon + (text.charCodeAt(colon + 1) === 32 ? 2 : 1));
+          if (field === 'data') {
+            data = ((hasData ? data + '\n' : '') + value).slice(0, previewChars);
+            hasData = true;
+          } else if (field === 'event') {
+            eventType = value;
+          }
+        };
+        return function (chunk) {
+          const text = decoder.decode(chunk, { stream: true });
+          if (text === '') return;
+          let start = 0;
+          if (afterCR) {
+            afterCR = false;
+            if (text.charCodeAt(0) === 10) start = 1;
+          }
+          while (start < text.length) {
+            lineBreak.lastIndex = start;
+            const match = lineBreak.exec(text);
+            const end = match ? match.index : text.length;
+            if (line.length < lineLimit) line += text.slice(start, Math.min(end, start + lineLimit - line.length));
+            if (!match) return;
+            takeLine();
+            start = end + 1;
+            if (text.charCodeAt(end) === 13) {
+              if (start === text.length) afterCR = true;
+              else if (text.charCodeAt(start) === 10) start += 1;
+            }
+          }
+        };
+      };
+      // A rebuilt response cannot hold these in its internal slots, so the
+      // values the page would have read are pinned on the object itself.
+      const pinSurface = function (rebuilt, original) {
+        Object.defineProperty(rebuilt, 'url', { value: original.url, configurable: true });
+        Object.defineProperty(rebuilt, 'redirected', { value: original.redirected, configurable: true });
+        Object.defineProperty(rebuilt, 'type', { value: original.type, configurable: true });
+        const nativeClone = rebuilt.clone;
+        Object.defineProperty(rebuilt, 'clone', {
+          value: function clone() {
+            return pinSurface(nativeClone.call(this), original);
+          },
+          configurable: true,
+          writable: true,
+        });
+        return rebuilt;
+      };
+      const observeResponse = function (response) {
+        if (!enabled || !(response instanceof NativeResponse) || !response.ok || response.status === 204 ||
+            response.status === 205 || !response.body || response.body.locked) return response;
+        const contentType = response.headers.get('content-type');
+        if (typeof contentType !== 'string' || !/^\s*text\/event-stream\s*(?:;|$)/i.test(contentType)) return response;
+        const url = response.url;
+        if (typeof url !== 'string' || url.length > urlLimit || !/^https?:\/\//i.test(url)) return response;
+        const socketId = nextSocketId;
+        const source = response.body;
+        const parse = createParser(socketId);
+        let observing = true;
+        let reader = null;
+        let closed = false;
+        let cancelled = false;
+        const close = function () {
+          if (closed) return;
+          closed = true;
+          record({ kind: 'ws-closed', socketId });
+        };
+        const fail = function (error) {
+          close();
+          throw error;
+        };
+        // Reads only when the page reads, so nothing is buffered ahead and a
+        // page cancel reaches the network stream.
+        const readNext = function (controller) {
+          return reader.read().then(function (result) {
+            // A read still pending when the page cancelled settles here; the
+            // page's stream is already closed, so nothing is delivered.
+            if (cancelled) return undefined;
+            if (result.done) {
+              close();
+              controller.close();
+              if (controller.byobRequest) controller.byobRequest.respond(0);
+              return undefined;
+            }
+            const chunk = result.value;
+            // A byte stream refuses an empty chunk; read on so the page's read settles.
+            if (!chunk || chunk.byteLength === 0) return readNext(controller);
+            if (observing) {
+              try {
+                parse(chunk);
+              } catch (_error) {
+                // A recording fault must not reach the page: the stream keeps
+                // flowing, and the row simply receives no further events.
+                observing = false;
+              }
+            }
+            controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength).slice());
+            return undefined;
+          }).catch(fail);
+        };
+        let rebuilt;
+        try {
+          const body = new NativeReadableStream({
+            type: 'bytes',
+            pull: function (controller) {
+              if (!reader) reader = source.getReader();
+              return readNext(controller);
+            },
+            cancel: function (reason) {
+              cancelled = true;
+              close();
+              return reader ? reader.cancel(reason) : source.cancel(reason);
+            },
+          });
+          rebuilt = new NativeResponse(body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
+        } catch (_error) {
+          // Observation must never change what the page receives: a response
+          // that cannot be rebuilt is handed back untouched and not recorded.
+          return response;
+        }
+        nextSocketId += 1;
+        record({ kind: 'ws-open-attempt', socketId, url, protocols: '', transport: 'fetch' });
+        record({ kind: 'ws-open', socketId });
+        return pinSurface(rebuilt, response);
+      };
+      // Observation must never turn into a rejection of the page's fetch.
+      const observeSafely = function (response) {
+        try {
+          return observeResponse(response);
+        } catch (_error) {
+          return response;
+        }
+      };
+      window.fetch = function fetch(_input) {
+        const pending = NativeFetch.apply(this, arguments);
+        return enabled ? pending.then(observeSafely) : pending;
+      };
+    }
     window.__networkPlusSSE__ = {
       drain: function () {
         const events = queue.splice(0, queue.length);
@@ -11416,6 +12340,7 @@ const _NetworkPlus = (function () {
         url: typeof event.url === 'string' && event.url.length <= urlLimit ? event.url : undefined,
         protocols: typeof event.protocols === 'string' && event.protocols.length <= previewChars
           ? event.protocols : undefined,
+        transport: event.transport === 'fetch' ? 'fetch' : undefined,
         preview: typeof event.preview === 'string' && event.preview.length <= previewChars
           ? event.preview : undefined,
         binary: typeof event.binary === 'boolean' ? event.binary : undefined,
@@ -11457,7 +12382,8 @@ const _NetworkPlus = (function () {
   }
 
   function formatWsFrameLine(event) {
-    const stamp = isStreamEpoch(event.at) ? new Date(event.at).toISOString().slice(11, 23) : '??:??:??.???';
+    // Local time, as the Start column shows it.
+    const stamp = isStreamEpoch(event.at) ? fmtLocalTime(new Date(event.at).toISOString()) : '??:??:??.???';
     if (event.kind === 'ws-sent') return '↑ ' + stamp + ' ' + (event.preview || '');
     if (event.kind === 'ws-received') return '↓ ' + stamp + ' ' + (event.preview || '');
     if (event.kind === 'ws-open') return '— ' + stamp + ' connection open';
@@ -11515,7 +12441,8 @@ const _NetworkPlus = (function () {
         return typeof event.url === 'string' && event.url.length <= STREAM_URL_LIMIT_CHARS &&
           (variant === 'sse' ? /^https?:\/\//i : variant === 'ws' ? /^wss?:\/\//i : /^(?:https?|wss?):\/\//i).test(event.url) &&
           (event.protocols === undefined ||
-            typeof event.protocols === 'string' && event.protocols.length <= WS_FRAME_PREVIEW_CHARS);
+            typeof event.protocols === 'string' && event.protocols.length <= WS_FRAME_PREVIEW_CHARS) &&
+          (event.transport === undefined || event.transport === 'fetch' && variant !== 'ws');
       case 'ws-sent':
       case 'ws-received':
         return typeof event.preview === 'string' && event.preview.length <= WS_FRAME_PREVIEW_CHARS &&
@@ -11605,9 +12532,11 @@ const _NetworkPlus = (function () {
           data: binary ? '' : event.preview,
         };
         if (keepTranscript) recordWsFrame(row, frame);
-        // The messages pane retains the latest history, independently of
-        // the full HAR's existing first-frames retention.
-        const evicted = row._wsMessages?.length === WS_MESSAGE_HISTORY_LIMIT ? row._wsMessages[0] : null;
+        // The messages pane retains a bounded recent history per
+        // getWsMessageEvictionIndex, independently of the full HAR's
+        // existing first-frames retention.
+        const evicted = row._wsMessages?.length === WS_MESSAGE_HISTORY_LIMIT
+          ? row._wsMessages[getWsMessageEvictionIndex(row._wsMessages, frame.type)] : null;
         const historyBytes = evicted ? 2 * (frame.data.length - evicted.data.length) : 128 + 2 * frame.data.length;
         if (!context.allowMessage || context.allowMessage(row, historyBytes)) {
           const binaryLength = binary ? /^\[binary (\d+) bytes\]$/.exec(event.preview) : null;
@@ -12803,6 +13732,7 @@ const _NetworkPlus = (function () {
         row.responseContentReason = '';
         row.responseContentError = null;
         setResponseBodyIssue(row, null);
+        row._reqObj?.releaseNavigatedBody?.();
         if (state.automaticResponsePrefetchScheduler) {
           state.automaticResponsePrefetchScheduler.markRecovered(row);
         }
@@ -13124,6 +14054,9 @@ const _NetworkPlus = (function () {
           const colonAt = line.indexOf(':');
           if (colonAt > 0) {
             spec.headers.push({ name: line.slice(0, colonAt).trim(), value: line.slice(colonAt + 1).trim() });
+          } else if (/^[^\s;]+;$/.test(line.trim())) {
+            // curl's "Name;" sends the header with an empty value.
+            spec.headers.push({ name: line.trim().slice(0, -1), value: '' });
           }
           continue;
         }
@@ -13760,6 +14693,9 @@ const _NetworkPlus = (function () {
   function createKvGrid(items, kind) {
     const grid = document.createElement('div');
     grid.className = 'kv';
+    // Read by the details' keyword highlights: a 'plain' grid's keys are the
+    // panel's own labels, not captured names.
+    if (kind) grid.setAttribute('data-kind', kind);
     const copyButtons = [];
     for (const item of items) {
       const keyEl = document.createElement('div');
@@ -14356,9 +15292,12 @@ const _NetworkPlus = (function () {
   }
 
   function renderStatsSummary(statsElement, stats) {
-    const average = fmtTime(stats.avgDuration);
+    const measured = stats.measured > 0;
+    const average = measured ? fmtTime(stats.avgDuration) : '—';
     const durationText = uiTextFormat('analysisDurationRange', {
-      average, minimum: fmtTime(stats.minDuration), maximum: fmtTime(stats.maxDuration),
+      average,
+      minimum: measured ? fmtTime(stats.minDuration) : '—',
+      maximum: measured ? fmtTime(stats.maxDuration) : '—',
     });
     const structure = getOrCreateStatsSummaryStructure(statsElement);
     structure.stats = stats;
@@ -14585,6 +15524,15 @@ const _NetworkPlus = (function () {
     }
   }
 
+  // The keywords each row's element was painted with, so a refresh that
+  // changes a row's matches can tell whether its element is out of date.
+  const paintedSearchKeywords = new WeakMap();
+
+  function describeRowSearchKeywords(search, row) {
+    const keywords = search.rowKeywords.get(row);
+    return keywords ? Array.from(keywords).sort((a, b) => a - b).join(',') : '';
+  }
+
   function createTableRow(row, onClick, isTabStop, rowState) {
     const rowStateSource = rowState || state;
     const tr = document.createElement('tr');
@@ -14618,6 +15566,7 @@ const _NetworkPlus = (function () {
     }
     // Unified search match highlight — apply first matching keyword color
     const srch = rowStateSource.search;
+    paintedSearchKeywords.set(row, describeRowSearchKeywords(srch, row));
     const rowColorSet = srch.rowColors.get(row);
     const firstColor = rowColorSet && rowColorSet.size > 0 ? rowColorSet.values().next().value : null;
     const rowStateClasses = planRowStateClasses({
@@ -14654,8 +15603,9 @@ const _NetworkPlus = (function () {
     const methodClass = methodClassToken(row.method);
     if (methodClass) tr.classList.add(methodClass);
     // Status code row class
-    const statusClass = row._pendingRequest ? 'pending' : classifyStatusClass(row.status);
+    const statusClass = classifyRequestFacet(row);
     if (statusClass !== 'other') tr.classList.add('status-' + statusClass);
+    if (isFailedRequestRow(row)) tr.classList.add('request-failed');
 
     const visibleCols = getEffectiveVisibleColumns();
     for (const c of visibleCols) {
@@ -14691,9 +15641,20 @@ const _NetworkPlus = (function () {
           }
           if (txt) td.title = txt;
         }
+      } else if (c.id === 'status' && row._pendingRequest && row._receivingResponse) {
+        // The dot after the code (panel.css) marks the row as unfinished even
+        // when a narrow grid hides the Duration column.
+        td.classList.add('status-receiving');
+        td.textContent = String(row.status);
+        td.title = uiText('statusReceivingResponse');
       } else if (c.id === 'status' && row._pendingRequest) {
         td.setAttribute('data-i18n', 'statusPendingRequest');
         td.textContent = uiText('statusPendingRequest');
+      } else if (c.id === 'status' && isFailedRequestRow(row)) {
+        const labelKey = getRequestFailureLabelKey(row);
+        td.setAttribute('data-i18n', labelKey);
+        td.textContent = uiText(labelKey);
+        td.title = describeRequestFailure(row);
       } else if (c.id === 'status' && (isLiveStreamRow(row) || row._mirrorStreamRevision != null)) {
         td.textContent = row.statusText;
       } else if (c.id === 'waterfall') {
@@ -14728,6 +15689,26 @@ const _NetworkPlus = (function () {
           track.appendChild(fill);
           td.appendChild(track);
         }
+      } else if (c.id === 'duration' && row._pendingRequest && row._receivingResponse) {
+        // Like the DevTools Time column for an unfinished request, the cell
+        // names the state instead of a duration that is not final; the time
+        // so far moves to the tooltip.
+        td.classList.add('duration-cell');
+        td.setAttribute('data-i18n', 'statusReceivingShort');
+        td.textContent = uiText('statusReceivingShort');
+        td.title = uiTextFormat('durationReceivingTitle', { time: fmtTime(row.duration) });
+      } else if (c.id === 'size' && normalizeServedFrom(row.servedFrom)) {
+        // Like the DevTools Size column, a response that never came over the
+        // network says where it came from. The tag stays short for the narrow
+        // column; the tooltip and the details summary spell it out.
+        const keys = SERVED_FROM_TEXT_KEYS[row.servedFrom];
+        const tag = document.createElement('span');
+        tag.className = 'served-from-tag';
+        tag.setAttribute('data-i18n', keys.tag);
+        tag.textContent = uiText(keys.tag);
+        td.appendChild(tag);
+        td.setAttribute('data-i18n-title', keys.title);
+        td.title = uiText(keys.title);
       } else {
         let v = row[c.id];
         if (c.id === 'customHeader') v = getRowHeaderColumnValue(row);
@@ -14736,10 +15717,13 @@ const _NetworkPlus = (function () {
           v = row._overviewUnknownDuration && !isLiveStreamRow(row) && row._mirrorStreamRevision == null
             ? '—' : fmtTime(row.duration);
           td.classList.add('duration-cell');
-          // Color duration: green (<100ms), yellow (<500ms), orange (<2s), red (>2s)
-          if (row.duration > 2000) td.classList.add('dur-slow');
-          else if (row.duration > 500) td.classList.add('dur-med');
-          else if (row.duration > 100) td.classList.add('dur-ok');
+          // Color duration: green (<100ms), yellow (<500ms), orange (<2s), red (>2s).
+          // A stream's duration is how long it stayed open, so it stays plain.
+          if (!isLiveStreamRow(row) && row._mirrorStreamRevision == null) {
+            if (row.duration > 2000) td.classList.add('dur-slow');
+            else if (row.duration > 500) td.classList.add('dur-med');
+            else if (row.duration > 100) td.classList.add('dur-ok');
+          }
         }
         const text = v == null ? '' : String(v);
         // Known methods render as a colored badge; the pill keys off the
@@ -15724,7 +16708,7 @@ const _NetworkPlus = (function () {
     time.className = 'ws-message-time';
     if (isStreamEpoch(frame.time)) {
       time.dateTime = new Date(frame.time).toISOString();
-      time.textContent = time.dateTime.slice(11, 23);
+      time.textContent = fmtLocalTime(time.dateTime);
       time.title = time.dateTime;
     }
 
@@ -15832,6 +16816,7 @@ const _NetworkPlus = (function () {
   function resetWsMessagesView() {
     wsMessagesView?.fullSearch?.controller.abort();
     wsMessagesView = null;
+    paintWsMessageHits(null);
     const pane = $('#ws-timeline-scroll');
     pane.querySelector('ol').replaceChildren();
     pane.scrollTop = 0;
@@ -15956,6 +16941,7 @@ const _NetworkPlus = (function () {
       target?.focus({ preventScroll: true });
     }
     updateWsSearchResults(view);
+    scheduleWsMessageHitsPaint();
     if (follow) pane.scrollTop = pane.scrollHeight;
     if (remote) requestWsMessagesForView(view);
   }
@@ -15998,8 +16984,23 @@ const _NetworkPlus = (function () {
       const index = getWrappedMatchIndex(view.matches.length, view.matches.indexOf(view.currentMatch), direction);
       const item = view.matches[index];
       setCurrentWsMatch(view, item);
-      item.querySelector('details').open = true;
-      item.querySelector('summary').scrollIntoView({ block: 'nearest' });
+      const disclosure = item.querySelector('details');
+      // The payload is built by the disclosure's own toggle listener, which
+      // runs before this one; then the hit inside it is the one to show.
+      const revealHit = () => {
+        if (wsMessagesView !== view || view.currentMatch !== item) return;
+        const hit = paintWsMessageHits(view);
+        if (hit) scrollRangeIntoView(hit);
+      };
+      if (disclosure.open) {
+        item.querySelector('summary').scrollIntoView({ block: 'nearest' });
+        revealHit();
+      } else {
+        disclosure.addEventListener('toggle', revealHit, { once: true });
+        disclosure.open = true;
+        item.querySelector('summary').scrollIntoView({ block: 'nearest' });
+        paintWsMessageHits(view);
+      }
       updateWsSearchResults(view);
     };
     toggle.addEventListener('click', () => {
@@ -16107,6 +17108,18 @@ const _NetworkPlus = (function () {
     prompt.hidden = hidden;
     $('#wsReloadBtn').hidden = !wsReloadCaptureAvailable || capture.hidden ||
       state.sampleCaptureActive || capture.getAttribute('aria-pressed') !== 'true';
+    $('#sseReloadActions').hidden = !wsReloadCaptureAvailable || state.sampleCaptureActive ||
+      !$('#sseCaptureToggle').checked;
+  }
+
+  // Read from DevTools' own record, event streams need no switch and no
+  // reload; the page wrapper stays an opt-in where that record is missing.
+  function showSseCaptureMode(native) {
+    $('#sseCaptureOption').hidden = native;
+    const help = $('#sseCaptureHelp');
+    const key = native ? 'settingsSseNativeHelp' : 'settingsSseHelp';
+    help.setAttribute('data-i18n', key);
+    help.textContent = uiText(key);
   }
 
   function initializeWsDetailTabs() {
@@ -16788,12 +17801,16 @@ const _NetworkPlus = (function () {
           indicator.className = 'sort-indicator';
           indicator.setAttribute('aria-hidden', 'true');
           indicator.textContent = sortState === 'ascending' ? ' ▲' : ' ▼';
-          th.appendChild(indicator);
-          // The stylesheet parks the arrow at the right edge and gives the
-          // label a gutter to shrink into. Inline, the arrow was simply the
-          // last thing in the line box and the ellipsis ate it: a column no
-          // wider than its own label announced its sort to a screen reader
-          // and showed nothing at all on screen.
+          // Inline, the arrow was simply the last thing in the line box and
+          // the ellipsis ate it: a column no wider than its own label
+          // announced its sort to a screen reader and showed nothing at all
+          // on screen. The stylesheet makes this wrapper a row in which only
+          // the label shrinks. The th itself stays a table cell, which
+          // position: sticky needs to keep the header at the top.
+          const content = document.createElement('span');
+          content.className = 'column-header-content';
+          content.append(label, indicator);
+          th.appendChild(content);
           th.classList.add('is-sorted');
         }
       }
@@ -17138,10 +18155,7 @@ const _NetworkPlus = (function () {
       } finally {
         search.close();
         job.running = false;
-        if (current()) {
-          renderBody();
-          syncSearchUIAfterRender();
-        }
+        if (current()) refreshSearchForChangedRows(rows);
       }
     };
     setTimeout(run, 0);
@@ -17159,11 +18173,15 @@ const _NetworkPlus = (function () {
       srch.matches = [];
       srch.currentIndex = -1;
       srch.perKeyword.clear();
+      srch.matchMemo = null;
+      srch.repaintCandidates.clear();
+      syncDetailsKeywordHits();
       return;
     }
     srch.rowColors.clear();
     srch.rowKeywords.clear();
     const sorted = getSortedRows(state.rows);
+    const matcher = createSearchMatcher(srch.matchMemo, srch.scope, srch.options, activeKws.map((kw) => kw.query));
     const matchSet = new Set();
     // Build per-keyword match lists while retaining each navigated row when it still matches.
     for (let ki = 0; ki < srch.keywords.length; ki++) {
@@ -17174,7 +18192,7 @@ const _NetworkPlus = (function () {
       }
       const kwMatches = [];
       for (const row of sorted) {
-        if (deepSearchMatch(row, kw.query, srch.scope, srch.options) || srch.fullResponses?.matches.get(row)?.has(ki)) {
+        if (matcher.matches(row, kw.query) || srch.fullResponses?.matches.get(row)?.has(ki)) {
           matchSet.add(row);
           if (!srch.rowColors.has(row)) srch.rowColors.set(row, new Set());
           if (!srch.rowKeywords.has(row)) srch.rowKeywords.set(row, new Set());
@@ -17195,8 +18213,12 @@ const _NetworkPlus = (function () {
     for (const key of srch.perKeyword.keys()) {
       if (key >= srch.keywords.length) srch.perKeyword.delete(key);
     }
+    srch.matchMemo = matcher.memo;
+    for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
     srch.matches = sorted.filter((row) => matchSet.has(row));
     srch.currentIndex = preserveMatchingRowIndex(previousMatches, previousIndex, srch.matches);
+    // The selected request's highlights follow an edited keyword or option.
+    syncDetailsKeywordHits();
   }
 
   function updateSampleGuideAvailability(visibleRowCount) {
@@ -17228,6 +18250,7 @@ const _NetworkPlus = (function () {
   }
 
   function updateRecordState(announceStatus) {
+    if (state.paused || state.sampleCaptureActive) state.recordingInterrupted = true;
     const pauseBtn = $('#pauseBtn');
     const topbar = $('.topbar');
     if (!pauseBtn || !topbar) return;
@@ -17704,7 +18727,8 @@ const _NetworkPlus = (function () {
         const measured = duration !== null;
         const timing = measured ? formatTimingDuration(duration) :
           uiText(row._pendingRequest ? 'analysisPending' : 'overviewUnknownDuration');
-        const statusCode = statusClass === 'pending' || statusClass === 'other' ? '' : String(row.status);
+        const statusCode = statusClass === 'failed' ? uiText(getRequestFailureLabelKey(row)) :
+          statusClass === 'pending' || statusClass === 'other' ? '' : String(row.status);
         name.textContent = row.path || row.url;
         status.textContent = statusCode;
         status.hidden = !statusCode;
@@ -18209,7 +19233,7 @@ const _NetworkPlus = (function () {
     if (selectedSizeEl) {
       if (state.selectedRows.size > 0) {
         let selectedBytes = 0;
-        for (const row of state.selectedRows) selectedBytes += row.size || 0;
+        for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);
         selectedSizeEl.textContent = state.selectedRows.size + ' selected / ' + fmtBytes(selectedBytes);
       } else {
         selectedSizeEl.textContent = '';
@@ -18238,7 +19262,8 @@ const _NetworkPlus = (function () {
     const active = srch.keywords.some((keyword) => isApplicableSearchKeyword(keyword, srch.options));
     const running = active && srch.fullResponses?.running;
     const noMatches = active && !srch.matches.length;
-    const countText = !active ? '' : noMatches ? (running ? '…' : 'No matches') : srch.matches.length + ' matches';
+    const countText = !active ? '' : noMatches ? (running ? '…' : 'No matches') :
+      srch.matches.length + (srch.matches.length === 1 ? ' match' : ' matches');
     const count = $('#searchCount');
     if (count) {
       count.textContent = countText;
@@ -18246,7 +19271,7 @@ const _NetworkPlus = (function () {
     }
     // Keep progress and incomplete-search notes out of the fixed-width count.
     const noticeParts = [];
-    if (srch.matchesOnly && active) noticeParts.push('Showing matches only');
+    if (srch.matchesOnly && active) noticeParts.push(uiText('searchShowingMatchesOnly'));
     if (active) {
       const outsideCount = srch.matches.length - countSearchMatchesInList();
       if (outsideCount > 0) {
@@ -18257,9 +19282,9 @@ const _NetworkPlus = (function () {
     if (active && srch.scope.resBody) {
       const reasons = getUnsearchedResponseBodyReasons(state.rows, srch.fullResponses);
       const unsearchedBodies = Object.values(reasons).reduce((total, count) => total + count, 0);
-      if (unsearchedBodies > 0) noticeParts.push(uiTextFormat('payloadSearchCoverageTotal', { count: unsearchedBodies }));
+      if (unsearchedBodies > 0) noticeParts.push(uiTextCount('payloadSearchCoverageTotal', unsearchedBodies));
       for (const [reason, count] of Object.entries(reasons)) {
-        noticeParts.push(uiTextFormat(RESPONSE_SEARCH_COVERAGE_KEYS[reason], { count }));
+        noticeParts.push(uiTextCount(RESPONSE_SEARCH_COVERAGE_KEYS[reason], count));
       }
     }
     const notice = $('#searchPanelNotice');
@@ -18269,6 +19294,7 @@ const _NetworkPlus = (function () {
       notice.title = text;
     }
     queueSearchCountAnnouncement([running && noMatches ? '' : countText, ...noticeParts].filter(Boolean).join(' · '));
+    state.syncSearchKeywordCounts?.();
   }
 
   function appendIncrementalRows(liveRows) {
@@ -18287,9 +19313,9 @@ const _NetworkPlus = (function () {
       !isIncrementalAppendEligible(
         state.sort,
         activeFilterCount,
-        state.search.keywords,
+        getSearchRenderKey(state.search),
         state.renderedActiveFilterCount,
-        state.search.options,
+        state.renderedSearchKey,
       )
     ) {
       return false;
@@ -18314,10 +19340,14 @@ const _NetworkPlus = (function () {
       }
       rowsToAppend = scopeBatch.filter(matchesRequestFacets);
     }
-    refreshSearchMatches();
+    // Rows already on screen whose matches changed since they were painted
+    // (a receiving row's headers, an evicted current match handing its
+    // marker on) are repainted before the new rows are painted.
+    if (refreshSearchAndRepaintStaleRows([]) < 0) return false;
     if (rowsToAppend.length === 0) {
-      updateEmptyState(state.filteredRows.length);
-      updateTableSummary(countVisibleRows());
+      const visibleCount = countVisibleRows();
+      updateEmptyState(visibleCount);
+      updateTableSummary(visibleCount);
       restoreFocusAfterEmptyStateChange(restoreEmptyStateFocus);
       return true;
     }
@@ -18328,22 +19358,30 @@ const _NetworkPlus = (function () {
         filteredSet.add(row);
       }
     }
+    // Matches only shows the new rows that match, as a full render would.
+    const rowsToShow = planVisibleSearchRows(
+      rowsToAppend,
+      state.search.rowColors,
+      state.search.matchesOnly,
+      hasActiveSearchKeywords(state.search.keywords, state.search.options),
+    );
     const fragment = document.createDocumentFragment();
     const currentTabStop = tbody.querySelector(`tr[tabindex="0"]`);
     const tabStopRow = currentTabStop
       ? null
-      : rowsToAppend.includes(state.focusedRow)
+      : rowsToShow.includes(state.focusedRow)
         ? state.focusedRow
-        : rowsToAppend.includes(state.selectedRow)
+        : rowsToShow.includes(state.selectedRow)
           ? state.selectedRow
-          : rowsToAppend[0];
-    for (const row of rowsToAppend) {
+          : rowsToShow[0];
+    for (const row of rowsToShow) {
       fragment.appendChild(createTableRow(row, (event) => selectRow(row, event), row === tabStopRow));
     }
     tbody.appendChild(fragment);
-    state.visibleBytes += rowsToAppend.reduce((total, row) => total + (row.size || 0), 0);
-    updateEmptyState(state.filteredRows.length);
-    updateTableSummary(countVisibleRows());
+    state.visibleBytes += rowsToShow.reduce((total, row) => total + getTransferredBytes(row), 0);
+    const visibleCount = countVisibleRows();
+    updateEmptyState(visibleCount);
+    updateTableSummary(visibleCount);
     restoreFocusAfterEmptyStateChange(restoreEmptyStateFocus);
     return true;
   }
@@ -18405,9 +19443,12 @@ const _NetworkPlus = (function () {
     const restoreEmptyStateFocus = isFocusInsideEmptyState();
     filterRows();
     state.renderedActiveFilterCount = countActiveColumnFilters(state.columnFilterRules);
+    state.renderedSearchKey = getSearchRenderKey(state.search);
     refreshSearchMatches();
+    // Every row shown below is painted from the matches just computed.
+    state.search.repaintCandidates.clear();
     const rows = getVisibleSortedRows();
-    const visibleBytes = rows.reduce((total, row) => total + (row.size || 0), 0);
+    const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);
     updateEmptyState(rows.length);
     // Cache waterfall range once per render — createTableRow reads state.waterfallRange
     // in O(1) instead of scanning all rows on every call (prevents O(n²) render).
@@ -18469,6 +19510,53 @@ const _NetworkPlus = (function () {
   function renderGridAfterSearchChange() {
     if (recomputeAutoHiddenColumns()) renderHeader();
     renderBody();
+  }
+
+  // Refreshes the matches and repaints the rendered rows painted with other
+  // keywords than they now match: the rows given and the rows whose searched
+  // fields changed since they were painted (createSearchMatcher). When the
+  // refresh hands the current-match marker to another row, as when the
+  // current match is evicted, both rows are repainted. Returns how many rows
+  // it repainted, or -1 when Matches only has to show or hide one of them, or
+  // a repaint fell through, and the grid needs a full render.
+  function refreshSearchAndRepaintStaleRows(changedRows) {
+    const search = state.search;
+    const previousCurrentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
+    refreshSearchMatches();
+    const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
+    const candidates = new Set([...changedRows, ...search.repaintCandidates]);
+    search.repaintCandidates.clear();
+    const restricted = search.matchesOnly && hasActiveSearchKeywords(search.keywords, search.options);
+    const listed = restricted ? new Set(state.filteredRows) : null;
+    const isShown = (row) => !!document.getElementById('request-row-' + row.id);
+    const repaint = new Set();
+    for (const row of candidates) {
+      const shown = isShown(row);
+      if (listed && listed.has(row) && shown !== search.rowColors.has(row)) return -1;
+      if (shown && paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)) repaint.add(row);
+    }
+    if (currentMatch !== previousCurrentMatch) {
+      for (const row of [previousCurrentMatch, currentMatch]) {
+        if (row && isShown(row)) repaint.add(row);
+      }
+    }
+    if (repaint.size > 0 && !replaceRenderedRowStates(Array.from(repaint))) return -1;
+    return repaint.size;
+  }
+
+  // A body read after its row was painted changes only that row's matches,
+  // so late bodies repaint only the rows whose matches changed, and the whole
+  // grid only when Matches only has to show or hide one of them. The Match
+  // column depends on the keywords alone, so the header stays. Every exit
+  // refreshes the list and per-keyword counts through updateListSearchStatus.
+  function refreshSearchForChangedRows(changedRows) {
+    if (getSearchRenderKey(state.search) !== state.renderedSearchKey) {
+      renderGridAfterSearchChange();
+      return;
+    }
+    const repainted = refreshSearchAndRepaintStaleRows(changedRows);
+    if (repainted < 0) renderBody();
+    else if (repainted === 0) updateListSearchStatus();
   }
 
   // ============================================================
@@ -18542,6 +19630,7 @@ const _NetworkPlus = (function () {
   function closeDetailsPanel() {
     setDetailsPanelCollapsed(true);
     if (wsMessagesView) resetWsMessagesView();
+    syncDetailsKeywordHits();
     const tbody = $('#tbody');
     const selectedRow = state.selectedRow
       ? tbody && tbody.querySelector('tr[data-row-id="' + state.selectedRow.id + '"]')
@@ -18553,6 +19642,56 @@ const _NetworkPlus = (function () {
     const statusText = $('#statusText');
     statusBeforeDetailsClose = statusText ? statusText.textContent : '';
     setStatus(uiText('statusDetailsClosed'));
+  }
+
+  // The pane is hidden while it has nothing to show, so the list takes the
+  // whole width side by side, or the whole height in the stacked layout (the
+  // narrow @media block in panel.css), until a row is selected. Opening the
+  // stacked pane shortens the list, so the selected row is kept in view;
+  // hiding the pane with focus inside hands focus to the grid, as Close
+  // details does, rather than to the page.
+  function setDetailsEmpty(empty) {
+    const content = $('#content');
+    const details = $('#details');
+    if (!content || !details || content.classList.contains('details-empty') === empty) return;
+    const focusWasInside = details.contains(document.activeElement);
+    content.classList.toggle('details-empty', empty);
+    if (!empty) {
+      // Side by side the list keeps its height, so the row stays where it was.
+      if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
+      const selectedRow = state.selectedRow
+        ? $('#tbody tr[data-row-id="' + state.selectedRow.id + '"]')
+        : null;
+      if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (!focusWasInside) return;
+    // An eviction that empties the pane is still removing its rows from the
+    // grid here, so the focus target is picked once the grid has re-rendered.
+    setTimeout(() => {
+      // A selection in the same task reopened the pane.
+      if (!content.classList.contains('details-empty')) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && !details.contains(active)) return;
+      const tbody = $('#tbody');
+      const rowFocusTarget = tbody
+        ? tbody.querySelector('tr[tabindex="0"]') || tbody.querySelector('tr[data-row-id]')
+        : null;
+      const focusTarget = rowFocusTarget || $('#filterBtn');
+      if (focusTarget) focusTarget.focus({ preventScroll: true });
+      if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
+    }, 0);
+  }
+
+  // Whether the pane is open on the selected request: not closed with ✕ and
+  // not in its empty state. Closing a comparison empties the pane but keeps
+  // the selection, so a late repaint (a finished body, a stream frame, a
+  // language change) must not bring that request back on its own, nor open
+  // the hidden pane beside or over the list.
+  function detailsPaneShowsSelectedRow() {
+    const details = $('#details');
+    const content = $('#content');
+    return !!details && !details.hidden && !(content && content.classList.contains('details-empty'));
   }
 
   // Before any selection the pane shows one line of guidance instead of two
@@ -18567,6 +19706,7 @@ const _NetworkPlus = (function () {
       else inspectorPanels.removeAttribute('aria-hidden');
     }
     if (emptyState) emptyState.hidden = !empty;
+    setDetailsEmpty(empty);
   }
 
   function clearDetailsPanel() {
@@ -18578,6 +19718,7 @@ const _NetworkPlus = (function () {
       pane.textContent = '';
     });
     setInspectorEmptyState(true);
+    syncDetailsKeywordHits({ all: true });
   }
 
   let detailsTitlePath = '';
@@ -18803,8 +19944,20 @@ const _NetworkPlus = (function () {
       if (titleText) item.title = titleText;
       strip.appendChild(item);
     };
-    if (row._pendingRequest) {
+    if (row._pendingRequest && row._receivingResponse) {
+      addItem(
+        row.status + ' · ' + uiText('statusReceivingShort'),
+        'details-summary-status details-summary-status--pending',
+        uiText('statusReceivingResponse'),
+      );
+    } else if (row._pendingRequest) {
       addItem(uiText('statusPendingRequest'), 'details-summary-status details-summary-status--pending');
+    } else if (isFailedRequestRow(row)) {
+      addItem(
+        uiText(getRequestFailureLabelKey(row)) + ' · ' + row.failureReason,
+        'details-summary-status details-summary-status--5xx',
+        describeRequestFailure(row),
+      );
     } else if (isLiveStreamRow(row) || row._mirrorStreamRevision != null) {
       addItem(row.statusText, 'details-summary-status details-summary-status--other');
     } else if (plan.status) {
@@ -18812,6 +19965,10 @@ const _NetworkPlus = (function () {
     }
     if (plan.contentType) addItem(plan.contentType, 'details-summary-type');
     if (plan.size) addItem(plan.size, 'details-summary-size');
+    if (plan.servedFrom) {
+      const keys = SERVED_FROM_TEXT_KEYS[plan.servedFrom];
+      addItem(uiText(keys.label), 'details-summary-served-from', uiText(keys.title));
+    }
     if (plan.duration) addItem(plan.duration, 'details-summary-duration');
     if (plan.protocol) addItem(plan.protocol, 'details-summary-protocol');
     if (plan.operation) addItem(plan.operation, 'details-summary-operation');
@@ -19222,14 +20379,23 @@ const _NetworkPlus = (function () {
   // sits in, expand a clamped value around it, and press open whatever a
   // reveal toggle still hides. Only called for a hit in the visible pane.
   function revealPaneSearchHit(mark, pane) {
-    const longString = mark.parentElement ? mark.parentElement.closest('.json-tree-str') : null;
+    unfoldPaneSearchTarget(mark.parentElement, pane);
+    mark.scrollIntoView({ block: 'nearest' });
+  }
+
+  // The unfolding half of a reveal, for the element a hit's text sits in. The
+  // request-search highlights in the details share it: their hits are ranges,
+  // not marks, so they bring their own scroll.
+  function unfoldPaneSearchTarget(element, pane) {
+    if (!element) return;
+    const longString = element.closest('.json-tree-str');
     if (longString) setJsonTreeStringExpanded(longString, true);
-    let node = mark.parentElement ? mark.parentElement.closest('details') : null;
+    let node = element.closest('details');
     while (node) {
       if (!node.open) node.open = true;
       node = node.parentElement ? node.parentElement.closest('details') : null;
     }
-    const clamped = mark.parentElement ? mark.parentElement.closest('.val--clamped') : null;
+    const clamped = element.closest('.val--clamped');
     const clampToggle = clamped ? clamped.nextElementSibling : null;
     if (clampToggle && clampToggle.classList && clampToggle.classList.contains('val-clamp-toggle')) {
       clampToggle.click();
@@ -19240,12 +20406,11 @@ const _NetworkPlus = (function () {
     // The walk stops AT the pane rather than at <html>: above the pane are the
     // inactive tab panes' shared ancestors, the collapsed inspector half and
     // the details pane itself, none of which is a reveal this search owns.
-    for (let hidden = mark.parentElement; hidden && hidden !== pane; hidden = hidden.parentElement) {
+    for (let hidden = element; hidden && hidden !== pane; hidden = hidden.parentElement) {
       if (!hidden.hidden) continue;
       const revealer = paneSearchRevealerFor(hidden);
       if (revealer) revealer.click();
     }
-    mark.scrollIntoView({ block: 'nearest' });
   }
 
   // Click every unexpanded truncation control ("Show all ...", "Show full
@@ -19716,6 +20881,556 @@ const _NetworkPlus = (function () {
     } else {
       updateCount();
     }
+  }
+
+  // ---- Request search keywords inside the details ----
+  // The request search narrows the list to a request; this layer shows where
+  // in that request the keywords are. Every occurrence in the inspector panes
+  // is painted in its keyword's colour, the tabs that hold one are marked,
+  // and the details header steps from one to the next across tabs.
+  //
+  // It paints with the CSS Custom Highlight API instead of <mark> elements. A
+  // mark splits the text node it wraps, and the Body/Raw pane search walks
+  // text nodes: a highlighted "token" would have hidden "access_token" from
+  // that search, and the pane search's own marks would have cut keyword hits
+  // in two. Ranges leave the pane exactly as its renderer built it.
+  //
+  // Panes in tab order, Request then Response. Timing is left out: its rows
+  // are the panel's own readings of durations, not captured text.
+  const DETAILS_KEYWORD_PANE_IDS = [
+    'req-headers',
+    'req-body',
+    'req-query',
+    'req-cookies',
+    'req-raw',
+    'res-headers',
+    'res-body',
+    'res-cookies',
+    'res-raw',
+  ];
+  // Text that is the panel's own prose, or a second copy of text the pane
+  // already shows (the pane search skips the same copies, for the same
+  // reason): counting it would pair a hit with an echo the reader is then
+  // stepped to.
+  const DETAILS_KEYWORD_SKIP_SELECTOR = [
+    '.pane-search-bar',
+    '.pane-search-full-results',
+    'button',
+    'thead',
+    '.json-tree-preview',
+    '.url-breakdown-full',
+    '.url-breakdown-decoded',
+    '.kv-nested',
+    '.jwt-chip',
+    '.jwt-details',
+    '.image-preview-caption',
+    '.response-preview-heading',
+    '.pane-empty',
+    '.large-payload-notice',
+    '.kv-group-heading',
+    '.kv[data-kind="plain"] > .key',
+  ].join(',');
+  const DETAILS_KEYWORD_HIGHLIGHT = 'np-keyword-';
+  const DETAILS_KEYWORD_CURRENT_HIGHLIGHT = 'np-keyword-current';
+
+  const detailsKeywordState = {
+    plan: null, // planDetailsKeywordSearch() of what is painted
+    row: null, // the request the ranges were taken from
+    hits: new Map(), // pane id -> [{ range, colorIdx }]
+    current: null, // { pane, hit }: index into DETAILS_KEYWORD_PANE_IDS and that pane's hits
+    observer: null,
+    pending: new Set(), // pane ids re-rendered since the last pass
+    frame: 0, // requestAnimationFrame id of the pass that will take them
+  };
+
+  // Pure: the request search's applicable keywords and a key that changes
+  // exactly when what they would highlight changes. null = nothing to paint.
+  function planDetailsKeywordSearch(keywords, options) {
+    const opts = {
+      caseSensitive: !!(options && options.caseSensitive),
+      regex: !!(options && options.regex),
+      wholeWord: !!(options && options.wholeWord),
+    };
+    const active = (Array.isArray(keywords) ? keywords : [])
+      .filter((keyword) => isApplicableSearchKeyword(keyword, opts))
+      .map((keyword) => ({ query: String(keyword.query), colorIdx: keyword.colorIdx }));
+    if (active.length === 0) return null;
+    const key = JSON.stringify([active.map((keyword) => [keyword.query, keyword.colorIdx]), opts]);
+    return { keywords: active, options: opts, key };
+  }
+
+  // Pure: the match a step lands on when the panes are read in tab order as
+  // one list. counts[i] is the number of matches in the i-th pane, current is
+  // { pane, hit } or null. Wraps at both ends; panes without a match are
+  // passed over.
+  function planDetailsKeywordStep(counts, current, direction) {
+    if (!Array.isArray(counts)) return null;
+    const sizes = counts.map((count) => (Number.isInteger(count) && count > 0 ? count : 0));
+    const total = sizes.reduce((sum, count) => sum + count, 0);
+    if (total === 0 || (direction !== 'next' && direction !== 'prev')) return null;
+    let flat = -1;
+    if (
+      current &&
+      Number.isInteger(current.pane) &&
+      Number.isInteger(current.hit) &&
+      current.pane >= 0 &&
+      current.pane < sizes.length &&
+      current.hit >= 0 &&
+      current.hit < sizes[current.pane]
+    ) {
+      flat = sizes.slice(0, current.pane).reduce((sum, count) => sum + count, 0) + current.hit;
+    }
+    let index = getWrappedMatchIndex(total, flat, direction);
+    for (let pane = 0; pane < sizes.length; pane++) {
+      if (index < sizes[pane]) return { pane, hit: index };
+      index -= sizes[pane];
+    }
+    return null;
+  }
+
+  function getHighlightRegistry() {
+    return typeof CSS !== 'undefined' && CSS && CSS.highlights && typeof Highlight === 'function'
+      ? CSS.highlights
+      : null;
+  }
+
+  function setHighlightRanges(registry, name, ranges, priority) {
+    if (!registry) return;
+    if (!ranges || ranges.length === 0) {
+      registry.delete(name);
+      return;
+    }
+    const highlight = new Highlight();
+    for (const range of ranges) highlight.add(range);
+    if (priority) highlight.priority = priority;
+    registry.set(name, highlight);
+  }
+
+  // Scroll each scrolling ancestor, innermost first, until the range sits in
+  // its scrollport below the band the scrollport reserves for a sticky bar
+  // (scroll-padding-top: the pane toolbar, the column caption, the message
+  // timeline's header). The range lands a third of the way down, not on the
+  // edge, so the lines around it come along.
+  function scrollRangeIntoView(range) {
+    const start = range && range.startContainer;
+    const element = start && (start.nodeType === 1 ? start : start.parentElement);
+    for (let scroller = element; scroller && scroller !== document.documentElement; scroller = scroller.parentElement) {
+      const style = getComputedStyle(scroller);
+      const scrollsY = /auto|scroll/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight + 1;
+      const scrollsX = /auto|scroll/.test(style.overflowX) && scroller.scrollWidth > scroller.clientWidth + 1;
+      if (!scrollsY && !scrollsX) continue;
+      const rect = range.getBoundingClientRect();
+      const box = scroller.getBoundingClientRect();
+      if (scrollsY) {
+        const top = box.top + scroller.clientTop + (parseFloat(style.scrollPaddingTop) || 0);
+        const bottom = box.top + scroller.clientTop + scroller.clientHeight;
+        if (rect.top < top || rect.bottom > bottom) {
+          scroller.scrollTop += rect.top - top - Math.max(0, (bottom - top - rect.height) / 3);
+        }
+      }
+      if (scrollsX) {
+        const left = box.left + scroller.clientLeft;
+        const right = left + scroller.clientWidth;
+        if (rect.left < left || rect.right > right) scroller.scrollLeft += rect.left - left - 16;
+      }
+    }
+  }
+
+  function isDetailsKeywordLayerActive() {
+    const details = $('#details');
+    return !!(
+      details &&
+      !details.hidden &&
+      state.selectedRow &&
+      !state.comparedRows &&
+      // The Messages view does not repaint the inspector panes: what they hold
+      // belongs to whichever request last showed them.
+      !details.classList.contains('is-ws-messages')
+    );
+  }
+
+  // The pane's hits in document order, at most PANE_SEARCH_MAX_HITS of them;
+  // hits.capped says the walk stopped there. A hit's offset counts the
+  // characters of the walked text before it, which a split text node (the
+  // pane search's marks) or an identical re-render leaves unchanged.
+  function collectDetailsKeywordHits(pane, plan) {
+    const hits = [];
+    hits.capped = false;
+    if (!pane || !plan) return hits;
+    // Elements are tested once each and a skipped one takes its whole
+    // subtree with it, rather than every text node asking closest().
+    const walker = document.createTreeWalker(pane, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (node.nodeType === 1) {
+          return node.matches(DETAILS_KEYWORD_SKIP_SELECTOR) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let walked = 0;
+    while (!hits.capped && walker.nextNode()) {
+      const node = walker.currentNode;
+      const before = walked;
+      walked += node.nodeValue.length;
+      if (!node.nodeValue.trim()) continue;
+      for (const highlight of planKeywordHighlights(node.nodeValue, plan.keywords, plan.options)) {
+        if (hits.length >= PANE_SEARCH_MAX_HITS) {
+          hits.capped = true;
+          break;
+        }
+        const range = document.createRange();
+        range.setStart(node, highlight.start);
+        range.setEnd(node, highlight.end);
+        const colorIdx =
+          Number.isInteger(highlight.colorIdx) && highlight.colorIdx >= 0 && highlight.colorIdx < SEARCH_COLORS.length
+            ? highlight.colorIdx
+            : 0;
+        hits.push({ range, colorIdx, offset: before + highlight.start });
+      }
+    }
+    return hits;
+  }
+
+  function getDetailsKeywordTab(paneId) {
+    return document.querySelector('#details .tab-btn[aria-controls="' + paneId + '"]');
+  }
+
+  function getDetailsKeywordCounts() {
+    return DETAILS_KEYWORD_PANE_IDS.map((paneId) => (detailsKeywordState.hits.get(paneId) || []).length);
+  }
+
+  function getDetailsKeywordCurrentHit() {
+    const current = detailsKeywordState.current;
+    if (!current) return null;
+    const hits = detailsKeywordState.hits.get(DETAILS_KEYWORD_PANE_IDS[current.pane]) || [];
+    return hits[current.hit] || null;
+  }
+
+  // A pane that reached PANE_SEARCH_MAX_HITS says "1,500+", so neither the
+  // tab nor the header passes the cap off as the whole count.
+  function formatDetailsKeywordCount(count, capped) {
+    return count.toLocaleString(activeLanguage) + (capped ? '+' : '');
+  }
+
+  function paintDetailsKeywordHits() {
+    const registry = getHighlightRegistry();
+    const byColor = SEARCH_COLORS.map(() => []);
+    for (const paneId of DETAILS_KEYWORD_PANE_IDS) {
+      for (const hit of detailsKeywordState.hits.get(paneId) || []) byColor[hit.colorIdx].push(hit.range);
+    }
+    byColor.forEach((ranges, colorIdx) => setHighlightRanges(registry, DETAILS_KEYWORD_HIGHLIGHT + colorIdx, ranges));
+    const currentHit = getDetailsKeywordCurrentHit();
+    setHighlightRanges(registry, DETAILS_KEYWORD_CURRENT_HIGHLIGHT, currentHit ? [currentHit.range] : null, 1);
+    syncDetailsKeywordTabMarkers();
+    syncDetailsKeywordNavigator();
+  }
+
+  // A dot on each tab whose pane holds a match, in the colour of its first
+  // keyword; the count is the tooltip and the accessible description, so the
+  // tab's name and its Query / Cookies count badge stay as they are.
+  function syncDetailsKeywordTabMarkers() {
+    for (const paneId of DETAILS_KEYWORD_PANE_IDS) {
+      const button = getDetailsKeywordTab(paneId);
+      if (!button) continue;
+      const hits = detailsKeywordState.hits.get(paneId) || [];
+      if (hits.length === 0) {
+        if (!Object.prototype.hasOwnProperty.call(button.dataset, 'searchHits')) continue;
+        delete button.dataset.searchHits;
+        button.removeAttribute('title');
+        button.removeAttribute('aria-description');
+        button.style.removeProperty('--tab-search-hit-color');
+        continue;
+      }
+      const label = uiTextFormat(hits.length === 1 ? 'detailsSearchTabHitsOne' : 'detailsSearchTabHits', {
+        count: formatDetailsKeywordCount(hits.length, hits.capped),
+      });
+      button.dataset.searchHits = String(hits.length);
+      button.title = label;
+      button.setAttribute('aria-description', label);
+      button.style.setProperty('--tab-search-hit-color', SEARCH_COLORS[hits[0].colorIdx].cssColor);
+    }
+  }
+
+  // The header's count, "k / N" once a step has picked a match.
+  function getDetailsKeywordPositionText() {
+    const counts = getDetailsKeywordCounts();
+    const total = counts.reduce((sum, count) => sum + count, 0);
+    if (total === 0) return uiText('detailsSearchNone');
+    const capped = DETAILS_KEYWORD_PANE_IDS.some((paneId) => detailsKeywordState.hits.get(paneId)?.capped);
+    const totalText = formatDetailsKeywordCount(total, capped);
+    const current = detailsKeywordState.current;
+    if (current) {
+      const position = counts.slice(0, current.pane).reduce((sum, count) => sum + count, 0) + current.hit + 1;
+      return uiTextFormat('detailsSearchPosition', { position: position.toLocaleString(activeLanguage), count: totalText });
+    }
+    return uiTextFormat(total === 1 && !capped ? 'detailsSearchCountOne' : 'detailsSearchCount', { count: totalText });
+  }
+
+  function syncDetailsKeywordNavigator() {
+    const nav = $('#detailsSearchNav');
+    if (!nav) return;
+    const row = detailsKeywordState.row;
+    const total = getDetailsKeywordCounts().reduce((sum, count) => sum + count, 0);
+    // A request that matched only in text the panes do not show (past a
+    // truncated preview) still says so, rather than the header going quiet
+    // on a row the list marked as a hit.
+    const show = !!detailsKeywordState.plan && !!row && (total > 0 || state.search.rowColors.has(row));
+    if (!show) {
+      if (nav.contains(document.activeElement)) $('#detailsCloseBtn')?.focus({ preventScroll: true });
+      nav.hidden = true;
+      return;
+    }
+    nav.hidden = false;
+    const text = getDetailsKeywordPositionText();
+    const countEl = $('#detailsSearchCount');
+    if (countEl && countEl.textContent !== text) countEl.textContent = text;
+    if (countEl) {
+      if (total === 0) countEl.title = uiText('detailsSearchNoneTitle');
+      else countEl.removeAttribute('title');
+    }
+    for (const button of [$('#detailsSearchPrev'), $('#detailsSearchNext')]) {
+      if (!button) continue;
+      if (total === 0 && button === document.activeElement) $('#detailsCloseBtn')?.focus({ preventScroll: true });
+      button.disabled = total === 0;
+    }
+  }
+
+  // Recompute the ranges: all panes when the request or the keywords changed
+  // (or options.all), otherwise only options.panes, the panes whose content
+  // was just re-rendered. Without options and with nothing changed it only
+  // refreshes the header, so the request list's frequent search refresh can
+  // call it: a live update can change whether the list counts the row as a
+  // hit, which decides whether "Not in view" shows.
+  function syncDetailsKeywordHits(options) {
+    const st = detailsKeywordState;
+    const plan = isDetailsKeywordLayerActive()
+      ? planDetailsKeywordSearch(state.search.keywords, state.search.options)
+      : null;
+    if (!plan) {
+      st.pending.clear();
+      if (!st.plan && st.hits.size === 0 && !st.current) return;
+      st.plan = null;
+      st.row = null;
+      st.current = null;
+      st.hits.clear();
+      paintDetailsKeywordHits();
+      return;
+    }
+    const row = state.selectedRow;
+    const changed = !st.plan || st.plan.key !== plan.key || st.row !== row;
+    if (changed) st.current = null;
+    let paneIds;
+    if (changed || (options && options.all)) paneIds = DETAILS_KEYWORD_PANE_IDS;
+    else if (options && options.panes) paneIds = DETAILS_KEYWORD_PANE_IDS.filter((paneId) => options.panes.has(paneId));
+    else {
+      if (st.plan) syncDetailsKeywordNavigator();
+      return;
+    }
+    st.plan = plan;
+    st.row = row;
+    if (paneIds === DETAILS_KEYWORD_PANE_IDS) {
+      // Mutations already queued are covered by a full pass; replaying them
+      // would only walk the same panes again.
+      st.observer?.takeRecords();
+      st.pending.clear();
+    } else {
+      for (const paneId of paneIds) st.pending.delete(paneId);
+    }
+    // The current match is kept by where it is in the pane's text, not by
+    // its index: the pane search's marks split text nodes without moving any
+    // text, so the same occurrence stays current. A re-render that changes
+    // the text in front of it (a JSON node or "Show all" expands) drops the
+    // current match instead of handing the underline to another hit.
+    const currentPaneId = st.current ? DETAILS_KEYWORD_PANE_IDS[st.current.pane] : null;
+    const currentOffset = getDetailsKeywordCurrentHit()?.offset;
+    for (const paneId of paneIds) st.hits.set(paneId, collectDetailsKeywordHits(document.getElementById(paneId), plan));
+    if (st.current && paneIds.includes(currentPaneId)) {
+      const index = (st.hits.get(currentPaneId) || []).findIndex((hit) => hit.offset === currentOffset);
+      st.current = index >= 0 ? { pane: st.current.pane, hit: index } : null;
+    }
+    if (st.current && !getDetailsKeywordCurrentHit()) st.current = null;
+    paintDetailsKeywordHits();
+  }
+
+  // Re-rendered panes are walked once per frame, however many mutation
+  // batches a render or a typed pane search produced in between.
+  function scheduleDetailsKeywordPanes(panes) {
+    const st = detailsKeywordState;
+    for (const paneId of panes) st.pending.add(paneId);
+    if (st.frame) return;
+    const run = () => {
+      st.frame = 0;
+      flushDetailsKeywordPanes();
+    };
+    st.frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+  }
+
+  function flushDetailsKeywordPanes() {
+    const st = detailsKeywordState;
+    const queued = st.observer ? st.observer.takeRecords() : [];
+    for (const paneId of getDetailsKeywordMutatedPanes(queued)) st.pending.add(paneId);
+    if (st.pending.size === 0) return;
+    syncDetailsKeywordHits({ panes: new Set(st.pending) });
+  }
+
+  // The panes a batch of mutation records touched, leaving out the pane
+  // toolbar's own count and error text.
+  function getDetailsKeywordMutatedPanes(records) {
+    const panes = new Set();
+    for (const record of records) {
+      const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      if (!target || target.closest('.pane-search-bar')) continue;
+      const pane = target.closest('.tab-pane');
+      if (pane) panes.add(pane.id);
+    }
+    return panes;
+  }
+
+  // Step to the previous or next match in tab order: the tab is opened (and
+  // its half, when collapsed), the fold around the match is unfolded, and the
+  // match is scrolled into view and marked as the current one.
+  function stepDetailsKeywordHit(direction) {
+    if (!isDetailsKeywordLayerActive()) return;
+    flushDetailsKeywordPanes();
+    syncDetailsKeywordHits();
+    if (!detailsKeywordState.plan) return;
+    const target = planDetailsKeywordStep(getDetailsKeywordCounts(), detailsKeywordState.current, direction);
+    if (!target) return;
+    detailsKeywordState.current = { pane: target.pane, hit: target.hit };
+    const paneId = DETAILS_KEYWORD_PANE_IDS[target.pane];
+    const pane = document.getElementById(paneId);
+    const tab = getDetailsKeywordTab(paneId);
+    const half = tab ? tab.closest('.inspector-half') : null;
+    // A click, so the collapsed half reopens through its own handler and the
+    // tab becomes the reader's pick, as if they had chosen it.
+    if (tab && (tab.getAttribute('aria-selected') !== 'true' || (half && half.classList.contains('is-collapsed')))) {
+      tab.click();
+    }
+    const hit = getDetailsKeywordCurrentHit();
+    if (!hit) return;
+    const element = hit.range.startContainer.parentElement;
+    unfoldPaneSearchTarget(element, pane);
+    // The address in Request > Headers is clipped to four lines and has no
+    // toggle of its own ("Show full URL" reveals a separate copy, which this
+    // layer skips), so the clip itself is lifted. The pane search has no bar
+    // in Headers and never lands here.
+    const address = element ? element.closest('.url-breakdown-address') : null;
+    if (address) address.classList.add('url-breakdown-address--expanded');
+    paintDetailsKeywordHits();
+    scrollRangeIntoView(hit.range);
+    // Only a step is announced: the count beside the buttons also changes
+    // while panes re-render, which the reader did not ask to hear.
+    // A trailing no-break space alternates, so a step that lands on the same
+    // text ("1 / 1" again) is still a change a screen reader announces.
+    const status = $('#detailsSearchStatus');
+    if (status) {
+      const text = getDetailsKeywordPositionText();
+      status.textContent = status.textContent === text ? text + '\u00a0' : text;
+    }
+  }
+
+  function initializeDetailsKeywordNavigator() {
+    $('#detailsSearchPrev')?.addEventListener('click', () => stepDetailsKeywordHit('prev'));
+    $('#detailsSearchNext')?.addEventListener('click', () => stepDetailsKeywordHit('next'));
+    if (detailsKeywordState.observer || typeof MutationObserver !== 'function') return;
+    // Renderers rebuild a pane on selection, when a body arrives, when a JSON
+    // node or "Show all" expands and when the pane search marks its hits; a
+    // range into replaced text would paint nothing, or the wrong text.
+    const observer = new MutationObserver((records) => {
+      const panes = getDetailsKeywordMutatedPanes(records);
+      if (panes.size > 0) scheduleDetailsKeywordPanes(panes);
+    });
+    for (const paneId of DETAILS_KEYWORD_PANE_IDS) {
+      const pane = document.getElementById(paneId);
+      if (pane) observer.observe(pane, { childList: true, characterData: true, subtree: true });
+    }
+    detailsKeywordState.observer = observer;
+  }
+
+  // ---- WebSocket message search hits ----
+  // The message search keeps the messages that match; these ranges show where
+  // in each one the text is — in its one-line preview and, once it is opened,
+  // in its payload. Same literal, case-insensitive reading as the filter.
+  const WS_SEARCH_HIGHLIGHT = 'np-ws-search';
+  const WS_SEARCH_CURRENT_HIGHLIGHT = 'np-ws-search-current';
+  const WS_SEARCH_HIT_CONTAINERS = '.ws-message-snippet, .ws-message-payload';
+  let wsSearchObserver = null;
+  let wsSearchPaintFrame = 0;
+
+  function collectWsMessageHitRanges(container, regex, limit) {
+    const ranges = [];
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    while (ranges.length < limit && walker.nextNode()) {
+      const node = walker.currentNode;
+      const found = [];
+      scanPaneSearchMatches(node.nodeValue, regex, limit - ranges.length, found);
+      for (const { start, end } of found) {
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, end);
+        ranges.push(range);
+      }
+    }
+    return ranges;
+  }
+
+  // Paints the hits of the visible messages and returns the current message's
+  // first one: in its payload once that is open, otherwise in its preview.
+  function paintWsMessageHits(view) {
+    // This pass covers whatever the list's observer has queued, and a paint
+    // still waiting for its frame.
+    wsSearchObserver?.takeRecords();
+    if (wsSearchPaintFrame) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(wsSearchPaintFrame);
+      else clearTimeout(wsSearchPaintFrame);
+      wsSearchPaintFrame = 0;
+    }
+    const registry = getHighlightRegistry();
+    const input = $('#ws-message-query');
+    const query = input ? input.value.trim() : '';
+    const compiled = query ? compileSearchQuery(query) : null;
+    const all = [];
+    let current = null;
+    if (compiled && compiled.regex && view && Array.isArray(view.matches)) {
+      for (const item of view.matches) {
+        if (all.length >= PANE_SEARCH_MAX_HITS) break;
+        let preview = null;
+        let payload = null;
+        for (const container of item.querySelectorAll(WS_SEARCH_HIT_CONTAINERS)) {
+          const ranges = collectWsMessageHitRanges(container, compiled.regex, PANE_SEARCH_MAX_HITS - all.length);
+          all.push(...ranges);
+          if (container.classList.contains('ws-message-payload')) payload = payload || ranges[0] || null;
+          else preview = preview || ranges[0] || null;
+        }
+        if (item === view.currentMatch) current = payload || preview;
+      }
+    }
+    setHighlightRanges(registry, WS_SEARCH_HIGHLIGHT, all);
+    setHighlightRanges(registry, WS_SEARCH_CURRENT_HIGHLIGHT, current ? [current] : null, 1);
+    return current;
+  }
+
+  // A live connection re-renders the list on every message; its hits are
+  // painted once per frame, not once per message.
+  function scheduleWsMessageHitsPaint() {
+    if (wsSearchPaintFrame) return;
+    const run = () => {
+      wsSearchPaintFrame = 0;
+      paintWsMessageHits(wsMessagesView);
+    };
+    wsSearchPaintFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+  }
+
+  function observeWsMessageHits() {
+    if (wsSearchObserver || typeof MutationObserver !== 'function') return;
+    const list = $('#ws-timeline-scroll .ws-message-list');
+    if (!list) return;
+    // A payload is built the first time its message opens, and "Show full
+    // JSON" replaces it; both arrive after the list was painted.
+    wsSearchObserver = new MutationObserver(() => {
+      if (wsMessagesView) scheduleWsMessageHitsPaint();
+    });
+    wsSearchObserver.observe(list, { childList: true, characterData: true, subtree: true });
   }
 
   // The label sits in its own span so the narrowest pane can hide it and keep
@@ -20579,7 +22294,7 @@ const _NetworkPlus = (function () {
     const mirrorLimit = typeof row._mirrorFetchBody === 'function' &&
       (display.label === 'omitted' || /per-body cache limit/.test(display.reason));
     const canSearch = typeof row._reqObj?.getContent === 'function' || canSaveImported || row._responseSearchSource?.id;
-    const canSearchViaMirror = !row._pendingRequest && row._mirrorSearchResponse;
+    const canSearchViaMirror = !row._pendingRequest && !row._unfinishedResponse && row._mirrorSearchResponse;
     if (canSearch || mirrorLimit || canSearchViaMirror) {
       for (const pane of [$('#res-body'), $('#res-raw')]) {
         const message = canSaveImported ? 'largePayloadImported' : canSaveLive ? 'largePayloadLive' : 'largePayloadMirror';
@@ -20895,7 +22610,7 @@ const _NetworkPlus = (function () {
 
   function refreshSelectedStreamDetails() {
     const row = state.selectedRow;
-    if (!row || state.comparedRows || $('#details').hidden ||
+    if (!row || state.comparedRows || !detailsPaneShowsSelectedRow() ||
         (!isLiveStreamRow(row) && row._mirrorStreamRevision == null)) return;
     const focused = document.activeElement;
     if (focused?.closest('#details .pane-search-bar')) {
@@ -20928,7 +22643,10 @@ const _NetworkPlus = (function () {
     renderDetailsTitle(row, titleParts);
     const summaryPlan = renderDetailsSummary(row);
     renderResponseBodyIssue(row);
-    if (updateWsDetailTabs(row)) return;
+    if (updateWsDetailTabs(row)) {
+      syncDetailsKeywordHits();
+      return;
+    }
     renderInspectorTimingOverview(row);
 
     // === REQUEST TABS ===
@@ -21114,8 +22832,16 @@ const _NetworkPlus = (function () {
     // The summary strip under the title already states status, protocol,
     // size, and duration; only a value the strip could not show keeps a row.
     const resInfoItems = [];
-    if (row._pendingRequest) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: uiText('statusPendingResponse') });
-    else if (!summaryPlan.status) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: row.status + ' ' + (row.statusText || '') });
+    if (row._pendingRequest && row._receivingResponse) {
+      resInfoItems.push({
+        key: uiText('detailsInfoStatus'),
+        value: [row.status, row.statusText, '· ' + uiText('statusReceivingShort')].filter(Boolean).join(' '),
+      });
+    } else if (row._pendingRequest) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: uiText('statusPendingResponse') });
+    else if (isFailedRequestRow(row)) {
+      // The summary names the failure; keep a status code a CORS block left.
+      if (summaryPlan.status) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: summaryPlan.status.text });
+    } else if (!summaryPlan.status) resInfoItems.push({ key: uiText('detailsInfoStatus'), value: row.status + ' ' + (row.statusText || '') });
     if (!summaryPlan.protocol) resInfoItems.push({ key: uiText('detailsInfoProtocol'), value: row.protocol || '' });
     if (!summaryPlan.size) resInfoItems.push({ key: uiText('detailsInfoSize'), value: fmtBytes(row.size) });
     if (!summaryPlan.duration) resInfoItems.push({ key: uiText('detailsInfoDuration'), value: fmtTime(row.duration) });
@@ -21184,6 +22910,9 @@ const _NetworkPlus = (function () {
 
     // Response > Timing
     renderTimingTable($('#res-timing'), row);
+    // Every pane was rebuilt; the response body may still arrive and is
+    // picked up by the panes' mutation observer when it does.
+    syncDetailsKeywordHits({ all: true });
   }
 
   // ============================================================
@@ -21383,17 +23112,17 @@ const _NetworkPlus = (function () {
     const overviewEntries = [
       { name: 'Method',   valueA: rowA.method || '', valueB: rowB.method || '',
         state: rowA.method === rowB.method ? 'match' : 'changed' },
-      { name: 'Status',   valueA: rowA.status ? String(rowA.status) + (rowA.statusText ? ' ' + rowA.statusText : '') : '',
-        valueB: rowB.status ? String(rowB.status) + (rowB.statusText ? ' ' + rowB.statusText : '') : '',
-        state: rowA.status === rowB.status ? 'match' : 'changed' },
+      { name: 'Status',   valueA: formatRequestStatusText(rowA), valueB: formatRequestStatusText(rowB),
+        state: formatRequestStatusText(rowA) === formatRequestStatusText(rowB) ? 'match' : 'changed' },
       { name: 'Protocol', valueA: rowA.protocol || '', valueB: rowB.protocol || '',
         state: rowA.protocol === rowB.protocol ? 'match' : 'changed' },
       { name: 'Type',     valueA: rowA.type || '', valueB: rowB.type || '',
         state: rowA.type === rowB.type ? 'match' : 'changed' },
       { name: 'Duration', valueA: fmtTime(rowA.duration), valueB: fmtTime(rowB.duration),
         state: rowA.duration === rowB.duration ? 'match' : 'changed' },
-      { name: 'Size',     valueA: fmtBytes(rowA.size), valueB: fmtBytes(rowB.size),
-        state: rowA.size === rowB.size ? 'match' : 'changed' },
+      { name: 'Size',     valueA: formatRowSizeText(rowA), valueB: formatRowSizeText(rowB),
+        state: rowA.size === rowB.size && normalizeServedFrom(rowA.servedFrom) === normalizeServedFrom(rowB.servedFrom)
+          ? 'match' : 'changed' },
     ];
     overviewSection.appendChild(createDiffTable(overviewEntries, labelA, labelB));
     panel.appendChild(overviewSection);
@@ -21476,6 +23205,9 @@ const _NetworkPlus = (function () {
     bodyWrap.appendChild(createBodyComparisonBlock(describeBodyForComparison(rowB), 'B — ' + labelB));
     bodySection.appendChild(bodyWrap);
     panel.appendChild(bodySection);
+    // The comparison covers the inspector panes; their highlights and the
+    // header's match control belong to the single request it replaced.
+    syncDetailsKeywordHits();
   }
 
   function openRequestComparison(rows, invokingRowId) {
@@ -21494,6 +23226,7 @@ const _NetworkPlus = (function () {
   }
 
   function showComparisonPanel() {
+    setDetailsEmpty(false);
     showDetailsPanel();
     // The comparison keeps its own header; no single request's tooltip, copy
     // button, or summary strip may stay behind next to it.
@@ -21578,6 +23311,7 @@ const _NetworkPlus = (function () {
         pageref,
         startedDateTime: started,
         time: typeof r.duration === 'number' ? r.duration : 0,
+        ...toHarFromCache(r.servedFrom),
         request: {
           method: r.method || '',
           url,
@@ -21593,6 +23327,8 @@ const _NetworkPlus = (function () {
         response: {
           status: r.status || 0,
           statusText: r.statusText || '',
+          ...(r.failureReason ? { _error: r.failureReason } : {}),
+          ...toHarServiceWorkerFlag(r.servedFrom),
           httpVersion,
           cookies: [],
           headers: resHeaders,
@@ -21895,22 +23631,30 @@ const _NetworkPlus = (function () {
 
     const pendingLiveRows = state.pendingLiveRows;
     let pendingLiveFrame = false;
-    let pendingScrollToBottom = false;
     let pendingCaptureCutoff = 0;
+    // Clear alone, not navigation: a page's own requests can start a moment
+    // before its navigation reaches the panel.
+    let clearCaptureCutoff = 0;
     let pollPendingRequests = () => {};
+    // Adds the requests that ended since the last DevTools sample at once.
+    let flushFinishedRequests = () => {};
     let readNativeWebSocketSnapshot = () => {};
     let finishNativeWebSocket = () => false;
+    // Set when stream capture reads event streams from DevTools' own record.
+    // The pending sample hands a fetch it started as a pending row over in
+    // place once its response turns out to be an event stream.
+    let claimEventStream = null;
+    let finishEventStream = () => false;
     let pendingResponseSearchFrame = false;
     const resetPendingLiveRows = () => {
       pendingLiveRows.length = 0;
       state.liveRowsAwaitingRender.length = 0;
-      pendingScrollToBottom = false;
     };
 
     // Theme and language init; both selects live in the Settings dialog
     // and apply immediately on change (retention keeps its explicit Save).
     loadThemePref((pref, warn) => {
-      applyTheme(pref);
+      applyTheme(pref, false);
       if (warn) setStatus(warn);
     });
     const themeSelect = $('#themeSelect');
@@ -21921,8 +23665,25 @@ const _NetworkPlus = (function () {
         applyTheme(chosen);
       });
     }
+    // Density applies Auto at once, so a short panel is compact before the
+    // stored choice arrives; that choice then fixes or keeps it.
+    watchShortPanel();
+    applyDensity('auto');
+    loadDensityPref((pref, warn) => {
+      applyDensity(pref);
+      if (warn) setStatus(warn);
+    });
+    const densitySelect = $('#densitySelect');
+    if (densitySelect) {
+      densitySelect.addEventListener('change', () => {
+        const chosen = normalizeDensityPref(densitySelect.value);
+        saveDensityPref(chosen);
+        applyDensity(chosen);
+        setStatus(uiTextFormat('statusDensityApplied', { density: uiText(DENSITY_LABEL_KEYS[chosen]) }));
+      });
+    }
     loadLangPref((pref, warn) => {
-      applyLanguage(pref);
+      applyLanguage(pref, false);
       if (warn) setStatus(warn);
     });
     const langSelect = $('#langSelect');
@@ -21942,6 +23703,9 @@ const _NetworkPlus = (function () {
           if (areaName !== 'local' || !changes) return;
           if (changes[THEME_KEY] && typeof changes[THEME_KEY].newValue === 'string') {
             applyTheme(changes[THEME_KEY].newValue);
+          }
+          if (changes[DENSITY_KEY] && typeof changes[DENSITY_KEY].newValue === 'string') {
+            applyDensity(changes[DENSITY_KEY].newValue);
           }
           if (changes[LANG_KEY] && typeof changes[LANG_KEY].newValue === 'string') {
             applyLanguage(changes[LANG_KEY].newValue);
@@ -21964,13 +23728,11 @@ const _NetworkPlus = (function () {
     const settingsDialog = $('#settingsDialog');
     const retentionLimitInput = $('#retentionLimit');
     const retentionUnlimitedInput = $('#retentionUnlimited');
-    const retentionWarning = $('#retentionWarning');
     const retentionError = $('#retentionError');
     const syncRetentionForm = () => {
       retentionLimitInput.value = String(state.retention.requestLimit);
       retentionUnlimitedInput.checked = state.retention.unlimited;
       retentionLimitInput.disabled = state.retention.unlimited;
-      retentionWarning.hidden = !state.retention.unlimited;
       retentionLimitInput.removeAttribute('aria-invalid');
       retentionError.textContent = '';
       retentionError.hidden = true;
@@ -21984,7 +23746,6 @@ const _NetworkPlus = (function () {
     });
     retentionUnlimitedInput.addEventListener('change', () => {
       retentionLimitInput.disabled = retentionUnlimitedInput.checked;
-      retentionWarning.hidden = !retentionUnlimitedInput.checked;
     });
     settingsDialog.addEventListener('close', () => {
       settingsButton.setAttribute('aria-expanded', 'false');
@@ -22170,7 +23931,10 @@ const _NetworkPlus = (function () {
 
     // [U4] Clear — reset visible working state and retain one bounded Undo snapshot.
     clearButton.addEventListener('click', () => {
+      // Requests that ended before Clear are cleared, and Undo brings them back.
+      flushFinishedRequests();
       pendingCaptureCutoff = Date.now();
+      clearCaptureCutoff = pendingCaptureCutoff;
       state.clearWsFullFrames?.();
       commitPendingLiveRows();
       disposeClearUndoSnapshot('clear');
@@ -22660,6 +24424,9 @@ const _NetworkPlus = (function () {
         if (!event.currentTarget.hidden) reloadWsCapture();
       });
     }
+    $('#sseReloadBtn').addEventListener('click', () => {
+      if (!$('#sseReloadActions').hidden) reloadWsCapture({ sseOnly: true });
+    });
     $('#webSocketOnlyBtn').addEventListener('click', () => {
       state.webSocketOnly = !state.webSocketOnly;
       renderBody();
@@ -22825,6 +24592,8 @@ const _NetworkPlus = (function () {
     initializeInspectorTabBar('res-tab-bar');
     initializeWsDetailTabs();
     initializeWsMessageFilters();
+    initializeDetailsKeywordNavigator();
+    observeWsMessageHits();
     // Nothing is selected at start: guidance line instead of empty tab strips.
     setInspectorEmptyState(!state.selectedRow);
 
@@ -23528,11 +25297,13 @@ const _NetworkPlus = (function () {
       resizer.setAttribute('aria-valuetext', mainSplitPercentValue(split.primaryPercent));
     };
 
-    // A dragged or keyed side-by-side width outlives the session; the
-    // stacked height split does not. The pane holds the px basis and the
-    // grid absorbs the remainder (flex-shrink:0 on .details, 1 on .tableWrap).
+    // A dragged or keyed split outlives the session: side by side as the
+    // pane's px width (the grid absorbs the remainder: flex-shrink:0 on
+    // .details, 1 on .tableWrap), stacked as the list's share of the column.
     const rememberMainSplit = (split) => {
-      if (split && split.axis === 'width') saveDetailsWidthPref(split.detailsSize);
+      if (!split) return;
+      if (split.axis === 'width') saveDetailsWidthPref(split.detailsSize);
+      else saveStackedSplitPref(split.primaryPercent);
     };
 
     // Restore the remembered width as the pane's inline basis; the sync below
@@ -23542,6 +25313,16 @@ const _NetworkPlus = (function () {
       if (savedWidth != null) details.style.flexBasis = savedWidth + 'px';
     };
 
+    // The stacked share goes back as percent bases, so it scales with the
+    // panel's height until the next drag; the sync below re-clamps it to the
+    // minimum heights like a remembered width.
+    const restoreStackedSplit = () => {
+      const listPercent = loadStackedSplitPref();
+      if (listPercent == null) return;
+      tableWrap.style.flexBasis = listPercent + '%';
+      details.style.flexBasis = (100 - listPercent) + '%';
+    };
+
     const syncMainDividerOrientation = () => {
       const isNarrow = window.innerWidth <= NARROW_PANEL_MAX_WIDTH;
       if (mainSplitIsNarrow != null && mainSplitIsNarrow !== isNarrow) {
@@ -23549,13 +25330,15 @@ const _NetworkPlus = (function () {
         tableWrap.style.flexBasis = '';
         resizer.setAttribute('aria-valuenow', '50');
         resizer.setAttribute('aria-valuetext', mainSplitPercentValue(50));
-        if (!isNarrow) restoreDetailsWidth();
+        if (isNarrow) restoreStackedSplit();
+        else restoreDetailsWidth();
       }
       mainSplitIsNarrow = isNarrow;
       resizer.setAttribute('aria-orientation', isNarrow ? 'horizontal' : 'vertical');
-      // A collapsed pane has no split to measure; re-clamping against the
-      // full-width grid would overwrite the remembered basis with the minimum.
-      if (details.hidden) return;
+      // A collapsed pane (closed, or hidden while nothing is selected) has no
+      // split to measure; re-clamping against the full grid would overwrite
+      // the remembered basis with the minimum.
+      if (details.hidden || !details.getClientRects().length) return;
       const contentRect = content.getBoundingClientRect();
       const tableRect = tableWrap.getBoundingClientRect();
       const totalSize = isNarrow ? contentRect.height : contentRect.width;
@@ -23588,6 +25371,7 @@ const _NetworkPlus = (function () {
     };
 
     if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) restoreDetailsWidth();
+    else restoreStackedSplit();
     syncMainDividerOrientation();
     resyncMainSplit = syncMainDividerOrientation;
     window.addEventListener('resize', () => {
@@ -24004,7 +25788,9 @@ const _NetworkPlus = (function () {
     function toggleSearchPanel(forceOpen, focusInput) {
       const shouldShow = forceOpen != null ? forceOpen : !searchPanelVisible;
       searchPanelVisible = shouldShow;
-      searchPanel.style.display = shouldShow ? 'block' : 'none';
+      // Shown, the panel takes its display from panel.css: a block, or in
+      // compact density a flex row that can put its controls on one line.
+      searchPanel.style.display = shouldShow ? '' : 'none';
       searchToggleBtn.classList.toggle('active', shouldShow);
       searchToggleBtn.setAttribute('aria-expanded', String(shouldShow));
       if (shouldShow) {
@@ -24157,6 +25943,38 @@ const _NetworkPlus = (function () {
       state.search.keywords.push({ query: '', colorIdx: colorIdx });
     }
 
+    function paintKeywordMatchCount(i, countSpan, prevBtn, nextBtn) {
+      const kwData = state.search.perKeyword.get(i);
+      const kwMatchCount = kwData ? kwData.matches.length : 0;
+      const kwCurIdx = kwData ? kwData.currentIndex : -1;
+      let text = '';
+      let color = '';
+      if (isApplicableSearchKeyword(state.search.keywords[i], state.search.options) && kwMatchCount === 0) {
+        text = '0';
+        color = 'var(--status-5xx-text)';
+      } else if (kwMatchCount > 0) {
+        text = (kwCurIdx + 1) + '/' + kwMatchCount;
+      }
+      if (countSpan.textContent !== text) countSpan.textContent = text;
+      if (countSpan.style.color !== color) countSpan.style.color = color;
+      prevBtn.disabled = kwMatchCount === 0;
+      nextBtn.disabled = kwMatchCount === 0;
+    }
+
+    // Streaming and late bodies change only the counts. Painting them into
+    // the existing keyword rows keeps the inputs and avoids the layout a
+    // rebuild of the panel costs on every frame.
+    function syncKeywordMatchCounts() {
+      const keywordRows = searchRows.children;
+      if (keywordRows.length !== state.search.keywords.length) return;
+      for (let i = 0; i < keywordRows.length; i++) {
+        const countSpan = keywordRows[i].querySelector('.search-kw-count');
+        const navButtons = keywordRows[i].querySelectorAll('.search-kw-nav');
+        if (countSpan && navButtons.length === 2) paintKeywordMatchCount(i, countSpan, navButtons[0], navButtons[1]);
+      }
+    }
+    state.syncSearchKeywordCounts = syncKeywordMatchCounts;
+
     function renderSearchRows() {
       // Save focus state before destroying inputs
       const activeEl = document.activeElement;
@@ -24257,20 +26075,8 @@ const _NetworkPlus = (function () {
         row.appendChild(input);
 
         // Per-keyword match count
-        const kwData = state.search.perKeyword.get(i);
-        const kwMatchCount = kwData ? kwData.matches.length : 0;
-        const kwCurIdx = kwData ? kwData.currentIndex : -1;
         const countSpan = document.createElement('span');
         countSpan.className = 'search-kw-count';
-        if (isApplicableSearchKeyword(kw, state.search.options) && kwMatchCount === 0) {
-          countSpan.textContent = '0';
-          countSpan.style.color = 'var(--status-5xx-text)';
-        } else if (kwMatchCount > 0) {
-          countSpan.textContent = (kwCurIdx + 1) + '/' + kwMatchCount;
-          countSpan.style.color = '';
-        } else {
-          countSpan.textContent = '';
-        }
         row.appendChild(countSpan);
 
         // Per-keyword nav buttons
@@ -24281,7 +26087,6 @@ const _NetworkPlus = (function () {
         prevBtn.dataset.keywordIndex = String(i);
         prevBtn.dataset.searchDirection = '-1';
         prevBtn.setAttribute('aria-label', 'Previous match for search keyword ' + (i + 1));
-        prevBtn.disabled = kwMatchCount === 0;
         prevBtn.addEventListener('click', () => navigateKeywordSearch(i, -1));
         row.appendChild(prevBtn);
 
@@ -24292,9 +26097,9 @@ const _NetworkPlus = (function () {
         nextBtn.dataset.keywordIndex = String(i);
         nextBtn.dataset.searchDirection = '1';
         nextBtn.setAttribute('aria-label', 'Next match for search keyword ' + (i + 1));
-        nextBtn.disabled = kwMatchCount === 0;
         nextBtn.addEventListener('click', () => navigateKeywordSearch(i, 1));
         row.appendChild(nextBtn);
+        paintKeywordMatchCount(i, countSpan, prevBtn, nextBtn);
 
         // Remove button (only if more than one row)
         if (state.search.keywords.length > 1) {
@@ -24476,11 +26281,15 @@ const _NetworkPlus = (function () {
             }
           }
           const availability = classifyImportedResponseContent(entry);
-          if (availability.state === 'empty') {
+          const parserOmitted = entry.response.content._networkPlus?.reason === HAR_OVERSIZED_BODY_REASON;
+          // A failed request without a body keeps the failure as its reason.
+          if (row.failureReason && availability.state !== 'embedded' && !parserOmitted) {
+            row.responseContentState = 'unavailable';
+            row.responseContentReason = UI_TEXT.statusFailedResponse.en;
+          } else if (availability.state === 'empty') {
             row.responseContent = '';
             row.responseContentState = 'pending-admission';
           } else if (availability.state === 'unavailable') {
-            const parserOmitted = entry.response.content._networkPlus?.reason === HAR_OVERSIZED_BODY_REASON;
             row.responseContentState = parserOmitted ? 'omitted' : 'unavailable';
             row.responseContentReason = availability.reason;
             if (parserOmitted) omittedBodies += 1;
@@ -24663,6 +26472,9 @@ const _NetworkPlus = (function () {
 
     // Network subscription
     // Batch live rows into one frame. Eligibility is deliberately checked again at flush time.
+    // Late bodies coalesce into one frame that repaints only the rows whose
+    // matches changed; the keyword counts are painted in place.
+    const responseSearchRows = new Set();
     const scheduleResponseSearchRefresh = (row) => {
       if (
         !isActiveRetainedRow(row, state.retainedRows, state.activeRows) ||
@@ -24670,13 +26482,16 @@ const _NetworkPlus = (function () {
       ) {
         return;
       }
+      responseSearchRows.add(row);
       if (pendingResponseSearchFrame) return;
       pendingResponseSearchFrame = true;
       scheduleCaptureRender(() => {
         pendingResponseSearchFrame = false;
+        const changedRows = Array.from(responseSearchRows)
+          .filter((changed) => isActiveRetainedRow(changed, state.retainedRows, state.activeRows));
+        responseSearchRows.clear();
         if (!hasActiveSearchKeywords(state.search.keywords, state.search.options)) return;
-        renderGridAfterSearchChange();
-        updateSearchUI();
+        refreshSearchForChangedRows(changedRows);
       });
     };
 
@@ -24763,6 +26578,38 @@ const _NetworkPlus = (function () {
     // it for every finished request so a connected pop-out tab stays live.
     let notifyMirrorRowCaptured = () => {};
     let syncMirrorPendingRows = () => {};
+    // The rows that one DevTools sample adds take their IDs in the order their
+    // requests started, whichever part of the sample found them. Work that
+    // would show the new rows or send them to the pop-out waits until then.
+    let startOrderHold = null;
+    const afterStartOrder = (work) => {
+      if (startOrderHold) startOrderHold.add(work);
+      else work();
+    };
+    const addRowsInStartOrder = (sample) => {
+      if (startOrderHold) {
+        sample();
+        return 0;
+      }
+      const firstId = state.nextId;
+      const hold = new Set();
+      const places = [];
+      startOrderHold = hold;
+      try {
+        sample();
+      } finally {
+        startOrderHold = null;
+        pendingLiveRows.forEach((row, place) => {
+          if (row.id >= firstId) places.push(place);
+        });
+        const ordered = renumberRowsInStartOrder(places.map((place) => pendingLiveRows[place]));
+        places.forEach((place, index) => {
+          pendingLiveRows[place] = ordered[index];
+        });
+        for (const work of hold) work();
+      }
+      return places.length;
+    };
     // Late-bound bridges between the mirror wiring and the stream/resend
     // wiring that runs later in init: the host command executor reads them
     // at command time, and the viewer wiring fills its own resend channel.
@@ -24773,8 +26620,11 @@ const _NetworkPlus = (function () {
     let resendPageEpoch = 0;
     let mirrorHostResendDispatch = null;
 
-    const scheduleLiveRows = (scrollToBottom) => {
-      if (scrollToBottom) pendingScrollToBottom = true;
+    const scheduleLiveRows = () => {
+      if (startOrderHold) {
+        startOrderHold.add(scheduleLiveRows);
+        return;
+      }
       if (pendingLiveRows.length >= LIVE_PENDING_HIGH_WATER_MARK) {
         commitPendingLiveRows();
       }
@@ -24785,8 +26635,6 @@ const _NetworkPlus = (function () {
       pendingLiveFrame = true;
       scheduleCaptureRender(() => {
         pendingLiveFrame = false;
-        const shouldScrollToBottom = pendingScrollToBottom && state.autoScroll;
-        pendingScrollToBottom = false;
         commitPendingLiveRows();
         const liveRows = state.liveRowsAwaitingRender
           .splice(0, state.liveRowsAwaitingRender.length)
@@ -24795,12 +26643,15 @@ const _NetworkPlus = (function () {
         const fastPathEligible = isIncrementalAppendEligible(
           state.sort,
           countActiveColumnFilters(state.columnFilterRules),
-          state.search.keywords,
+          getSearchRenderKey(state.search),
           state.renderedActiveFilterCount,
-          state.search.options,
+          state.renderedSearchKey,
         );
         if (!fastPathEligible || !appendIncrementalRows(liveRows)) renderBody();
-        if (shouldScrollToBottom && state.autoScroll) {
+        // Auto-scroll follows every new row while it is on, and scrolling up
+        // turns it off. Following only a list already at the bottom stopped
+        // for good once in-flight or stream rows grew it without scrolling.
+        if (state.autoScroll) {
           tableWrap.scrollTop = tableWrap.scrollHeight;
           previousTableScrollTop = tableWrap.scrollTop;
         }
@@ -24814,10 +26665,20 @@ const _NetworkPlus = (function () {
       // stay provisional instead of attaching another request's response.
       const pendingByKey = new Map();
       const finishedKeys = new Set();
+      // DevTools loads this panel only when its tab is first shown, so every
+      // request that finished earlier never reaches onRequestFinished. The
+      // first HAR sample seeds them once. A seeded entry that was still
+      // receiving its body is finished in place when its event arrives; keys
+      // shared by several entries stay ambiguous (null) and are left alone.
+      let startupSeedPending = !state.paused && !state.sampleCaptureActive;
+      const seededByKey = new Map();
+      // Every key that already has a row or a finished event. An entry that
+      // leaves the HAR never returns, so the HAR alone prunes this set; with
+      // no cap, a request that finished long ago is never taken for one that
+      // is still receiving its body.
+      const accountedKeys = new Set();
       let finishedDuringPoll = null;
-      const requestKey = (entry) => JSON.stringify([
-        entry.startedDateTime, entry.request && entry.request.method, entry.request && entry.request.url,
-      ]);
+      const requestKey = getHarRequestKey;
       const isCurrentPending = (row) => state.retainedRows.has(row) || pendingLiveRows.includes(row);
       const completedRows = new Set();
       let completionFrame = false;
@@ -24835,13 +26696,14 @@ const _NetworkPlus = (function () {
             const restoreFocus = comparison.contains(document.activeElement);
             renderComparisonPanel(...state.comparedRows);
             if (restoreFocus) comparison.querySelector('.compare-close-btn')?.focus({ preventScroll: true });
-          } else if (changed.has(state.selectedRow) && !state.comparedRows && !$('#details').hidden) {
+          } else if (changed.has(state.selectedRow) && !state.comparedRows && detailsPaneShowsSelectedRow()) {
             renderRowDetails(state.selectedRow);
           }
         });
       };
       const rememberFinished = (key) => {
         if (finishedDuringPoll) finishedDuringPoll.add(key);
+        accountedKeys.add(key);
         finishedKeys.add(key);
         if (finishedKeys.size > 4096) finishedKeys.delete(finishedKeys.values().next().value);
       };
@@ -24851,6 +26713,10 @@ const _NetworkPlus = (function () {
         else removeRowsFromState([row], false);
       };
       const renderPendingChanges = () => {
+        if (startOrderHold) {
+          startOrderHold.add(renderPendingChanges);
+          return;
+        }
         commitPendingLiveRows();
         renderBody();
         syncMirrorPendingRows();
@@ -24858,15 +26724,46 @@ const _NetworkPlus = (function () {
       const samplePendingRequests = (log, recentCompletions) => {
         if (state.paused || state.sampleCaptureActive || !log || !Array.isArray(log.entries)) return;
         const observed = new Map();
+        // Responses DevTools has not finished: still downloading, or a fetch
+        // whose body the page never reads, which DevTools never finishes and
+        // never reports. Event streams belong to stream capture.
+        const receiving = new Map();
+        const present = new Set();
         for (const entry of log.entries) {
           if (!entry || !entry.request || !entry.response || !entry.startedDateTime) continue;
           // WebSocket handshakes and frames have their own row identity.
           if (isWebSocketRequest(entry.request.method, entry.request.url, entry.response.status, entry.response.headers)) continue;
           const key = requestKey(entry);
+          if (claimEventStream && isRecordableEventStream(entry)) {
+            // Stream capture owns event streams. A fetch shown as pending
+            // becomes its stream row in place, keeping its ID and position.
+            const row = pendingByKey.get(key);
+            if (row) {
+              pendingByKey.delete(key);
+              if (isCurrentPending(row)) claimEventStream(key, row);
+            }
+            continue;
+          }
+          present.add(key);
           if (finishedKeys.has(key) || recentCompletions.has(key)) continue;
           if (observed.has(key)) observed.set(key, null);
           else if (entry.response.status === 0 && entry.time === 0 && !entry._error && !entry.response._error) observed.set(key, entry);
           else observed.set(key, false);
+          if (entry.response.status > 0 && !isEventStreamHarEntry(entry)) receiving.set(key, entry);
+        }
+        for (const key of accountedKeys) {
+          if (!present.has(key) && !recentCompletions.has(key)) accountedKeys.delete(key);
+        }
+        if (state.recordingInterrupted) {
+          // Responses that arrived while recording was off stay unrecorded.
+          state.recordingInterrupted = false;
+          for (const key of receiving.keys()) {
+            if (!pendingByKey.has(key)) accountedKeys.add(key);
+          }
+        }
+        for (const [key, row] of seededByKey) {
+          // A shared key is forgotten once it leaves the HAR.
+          if (row ? !isCurrentPending(row) : !present.has(key)) seededByKey.delete(key);
         }
         let removed = false;
         for (const [key, row] of pendingByKey) {
@@ -24876,6 +26773,10 @@ const _NetworkPlus = (function () {
           }
           if (state.activeRows.has(row) && (!observed.has(key) || observed.get(key) === null)) {
             pendingByKey.delete(key);
+            if (row._receivingResponse) {
+              settleReceivingRow(key, row, observed.get(key) === null);
+              continue;
+            }
             removePendingRow(row);
             removed = true;
           }
@@ -24888,18 +26789,182 @@ const _NetworkPlus = (function () {
           row.responseContentState = 'unavailable';
           row.responseContentReason = UI_TEXT.statusPendingResponse.en;
           pendingByKey.set(key, row);
+          accountedKeys.add(key);
           pendingLiveRows.push(row);
           notifyMirrorRowCaptured(row);
           added = true;
         }
+        const refreshed = [];
+        for (const [key, entry] of receiving) {
+          if (observed.get(key) === null) {
+            accountedKeys.add(key);
+            continue;
+          }
+          const row = pendingByKey.get(key);
+          if (row) {
+            if (!isCurrentPending(row)) continue;
+            const headersArrived = !row._receivingResponse;
+            if (!refreshReceivingRow(row, entry)) continue;
+            const shown = state.activeRows.has(row);
+            if (headersArrived) completedRows.add(row);
+            else if (shown) refreshed.push(row);
+            // Rows held for Undo after Clear stay out of the pop-out.
+            if (shown || pendingLiveRows.includes(row)) notifyMirrorRowCaptured(row, headersArrived);
+            continue;
+          }
+          if (accountedKeys.has(key) || seededByKey.has(key)) continue;
+          accountedKeys.add(key);
+          if (Date.parse(entry.startedDateTime) <= clearCaptureCutoff) continue;
+          const created = buildRowFromRequest(entry);
+          refreshReceivingRow(created, entry);
+          pendingByKey.set(key, created);
+          pendingLiveRows.push(created);
+          notifyMirrorRowCaptured(created);
+          added = true;
+        }
         if (removed) renderPendingChanges();
-        if (added) scheduleLiveRows(false);
+        if (added) scheduleLiveRows();
+        if (completedRows.size > 0) repaintCompletedRows();
+        // A growing duration or size repaints only its own row. An active
+        // search then checks whether a new status or header changed its matches.
+        else if (refreshed.length > 0) {
+          replaceRenderedRowStates(refreshed);
+          for (const row of refreshed) scheduleResponseSearchRefresh(row);
+        }
       };
+      // A response that had arrived stays like a finished row when DevTools
+      // drops its entry or the page navigates. A late finish completes it.
+      const settleReceivingRow = (key, row, ambiguous = false) => {
+        Object.assign(row, {
+          _pendingRequest: false,
+          _receivingResponse: false,
+          _unfinishedResponse: true,
+          responseContentState: 'unavailable',
+          responseContentReason: UI_TEXT.statusUnfinishedResponse.en,
+        });
+        // A key shared by several entries never attaches another response.
+        seededByKey.set(key, ambiguous ? null : row);
+        completedRows.add(row);
+        notifyMirrorRowCaptured(row, true);
+      };
+      const refreshReceivingRow = (row, entry) => {
+        const before = row._receivingResponse ? [row.status, row.size, row.duration].join() : null;
+        Object.assign(row, buildRowFromRequest(entry, row.id), {
+          _pendingRequest: true,
+          _receivingResponse: true,
+          responseContentState: 'unavailable',
+          responseContentReason: UI_TEXT.statusReceivingResponse.en,
+        });
+        return before !== [row.status, row.size, row.duration].join();
+      };
+      const seedStartupRequests = (log) => {
+        startupSeedPending = false;
+        if (state.paused || state.sampleCaptureActive || !log || !Array.isArray(log.entries)) return;
+        const seededRows = new Set();
+        for (const entry of log.entries) {
+          if (!entry || !entry.request || !entry.response || !entry.startedDateTime) continue;
+          if (isWebSocketRequest(entry.request.method, entry.request.url, entry.response.status, entry.response.headers)) continue;
+          // Requests still waiting for a response belong to the pending sample.
+          // Event streams are left to stream capture: the HAR does not tell an
+          // open stream from a closed one.
+          if (entry.response.status === 0 && entry.time === 0 && !entry._error && !entry.response._error) continue;
+          if (isEventStreamHarEntry(entry)) continue;
+          const key = requestKey(entry);
+          if (finishedKeys.has(key) || pendingByKey.has(key)) continue;
+          accountedKeys.add(key);
+          const row = buildRowFromRequest(entry);
+          seededByKey.set(key, seededByKey.has(key) ? null : row);
+          pendingLiveRows.push(row);
+          notifyMirrorRowCaptured(row);
+          seededRows.add(row);
+        }
+        if (seededRows.size === 0) return;
+        afterStartOrder(() => {
+          // Retention may drop the oldest rows at once; count only those kept.
+          const kept = commitPendingLiveRows().filter((row) => seededRows.has(row)).length;
+          scheduleLiveRows();
+          if (kept === 0) return;
+          setStatus(uiTextFormat('statusSeededRequests', { count: kept, requests: formatRequestCount(kept) }));
+        });
+      };
+      // With DevTools' samples, a request that ends between two of them waits
+      // for the next one, where it takes its ID in start order among the
+      // requests found there.
+      const finishedRequests = [];
+      let sampleSoon = null;
+      const addFinishedRow = (request) => {
+        disposeClearUndoSnapshot(
+          'live',
+          'Undo for the cleared local sample was closed before live capture to keep sample and live traffic separate.',
+        );
+        const row = buildRowFromRequest(request);
+        notifyMirrorRowCaptured(row);
+        pendingLiveRows.push(row);
+        scheduleLiveRows();
+      };
+      // A sample lists every request that had started when it began. One that
+      // ended after that, and that the sample does not list, waits for the next.
+      const addFinishedRows = (entries, sampleStartedAt) => {
+        if (finishedRequests.length === 0) return;
+        const listed = new Set();
+        for (const entry of Array.isArray(entries) ? entries : []) {
+          if (entry && entry.request && entry.startedDateTime) listed.add(requestKey(entry));
+        }
+        const finished = finishedRequests.splice(0, finishedRequests.length);
+        for (const item of finished) {
+          if (Array.isArray(entries) && item.endedAt >= sampleStartedAt && !listed.has(item.key)) {
+            finishedRequests.push(item);
+          } else if (!state.sampleCaptureActive) {
+            // Live rows never join a loaded sample.
+            addFinishedRow(item.request);
+          }
+        }
+      };
+      flushFinishedRequests = () => addRowsInStartOrder(() => addFinishedRows(null, 0));
       if (typeof network.getHAR === 'function') {
+        // While requests start and end, samples follow each other closely so a
+        // new request shows soon after it starts. A long log, slower to read,
+        // spaces them out so they take at most a fifth of the time.
+        const ACTIVE_SAMPLE_GAP_MS = 250;
+        const HIDDEN_SAMPLE_GAP_MS = 1000;
+        // DevTools that stops answering holds back no finished request.
+        const SAMPLE_STALL_MS = 2000;
         let pollInFlight = false;
+        let pollStartedAt = 0;
+        let sampleCost = 0;
+        let soonTimer = null;
+        sampleSoon = (wait) => {
+          // A hidden panel samples only for a pop-out that shows the streams,
+          // as the regular samples do, and adds finished requests at once.
+          if (document.hidden && !mirrorStreamCaptureState().native) {
+            flushFinishedRequests();
+            return;
+          }
+          if (soonTimer !== null) return;
+          const gap = Math.max(document.hidden ? HIDDEN_SAMPLE_GAP_MS : ACTIVE_SAMPLE_GAP_MS, 4 * sampleCost);
+          soonTimer = setTimeout(() => {
+            soonTimer = null;
+            const underWay = pollInFlight;
+            pollPendingRequests();
+            // A sample already under way leaves the finished requests waiting.
+            if (underWay && pollInFlight && finishedRequests.length > 0) sampleSoon(gap);
+          }, wait ?? Math.max(0, pollStartedAt + gap - Date.now()));
+        };
         pollPendingRequests = () => {
-          if (pollInFlight || state.paused || state.sampleCaptureActive) return;
+          // Recording that was paused or replaced by the sample before the
+          // first sample never seeds earlier traffic.
+          if (state.paused || state.sampleCaptureActive) startupSeedPending = false;
+          if (pollInFlight) {
+            if (Date.now() - pollStartedAt > SAMPLE_STALL_MS) flushFinishedRequests();
+            return;
+          }
+          if (state.paused || state.sampleCaptureActive) {
+            flushFinishedRequests();
+            return;
+          }
           pollInFlight = true;
+          pollStartedAt = Date.now();
+          const startedAt = pollStartedAt;
           const cutoff = pendingCaptureCutoff;
           const recentCompletions = new Set();
           finishedDuringPoll = recentCompletions;
@@ -24907,15 +26972,27 @@ const _NetworkPlus = (function () {
             network.getHAR((log) => {
               pollInFlight = false;
               finishedDuringPoll = null;
-              if (chrome.runtime && chrome.runtime.lastError) return;
-              if (cutoff === pendingCaptureCutoff) {
-                samplePendingRequests(log, recentCompletions);
-                readNativeWebSocketSnapshot(log?.entries);
+              sampleCost = Date.now() - startedAt;
+              if (chrome.runtime && chrome.runtime.lastError) {
+                flushFinishedRequests();
+                return;
               }
+              // A Clear or navigation during the first sample ends seeding.
+              if (cutoff !== pendingCaptureCutoff) startupSeedPending = false;
+              const added = addRowsInStartOrder(() => {
+                if (cutoff === pendingCaptureCutoff) {
+                  if (startupSeedPending) seedStartupRequests(log);
+                  samplePendingRequests(log, recentCompletions);
+                  readNativeWebSocketSnapshot(log?.entries);
+                }
+                addFinishedRows(log?.entries, startedAt);
+              });
+              if (added > 0 || finishedRequests.length > 0) sampleSoon();
             });
           } catch (_error) {
             pollInFlight = false;
             finishedDuringPoll = null;
+            flushFinishedRequests();
           }
         };
         const pollVisibleHost = () => {
@@ -24929,14 +27006,26 @@ const _NetworkPlus = (function () {
       chrome.devtools.network.onRequestFinished.addListener((request) => {
         const key = requestKey(request);
         rememberFinished(key);
-        const provisional = pendingByKey.get(key);
+        let provisional = pendingByKey.get(key);
         pendingByKey.delete(key);
         if (finishNativeWebSocket(request)) return;
+        if (finishEventStream(request, key, provisional && isCurrentPending(provisional) ? provisional : null)) return;
+        if (!provisional && seededByKey.has(key)) {
+          const seeded = seededByKey.get(key);
+          if (seeded === null) return;
+          seededByKey.delete(key);
+          if (isCurrentPending(seeded)) {
+            // The seed may have read a partial body; read the finished one.
+            releaseResponseContent(seeded, 'not-loaded', false);
+            setResponseBodyIssue(seeded, null);
+            provisional = seeded;
+          }
+        }
         // Finish rows that were already captured before Pause or Clear.
         // Only newly encountered requests are suppressed while paused.
         if (provisional && isCurrentPending(provisional)) {
           const replacement = buildRowFromRequest(request, provisional.id);
-          Object.assign(provisional, replacement, { _pendingRequest: false });
+          Object.assign(provisional, replacement, { _pendingRequest: false, _receivingResponse: false, _unfinishedResponse: false });
           if (state.activeRows.has(provisional) || pendingLiveRows.includes(provisional)) {
             completedRows.add(provisional);
             repaintCompletedRows();
@@ -24948,23 +27037,91 @@ const _NetworkPlus = (function () {
           return;
         }
         if (state.paused || state.sampleCaptureActive) return;
-        disposeClearUndoSnapshot(
-          'live',
-          'Undo for the cleared local sample was closed before live capture to keep sample and live traffic separate.',
-        );
-        const row = buildRowFromRequest(request);
-        notifyMirrorRowCaptured(row);
-        const wasAtBottom =
-          state.autoScroll &&
-          tableWrap.scrollTop + tableWrap.clientHeight >= tableWrap.scrollHeight - SCROLL_THRESHOLD;
-        pendingLiveRows.push(row);
-
-        scheduleLiveRows(wasAtBottom);
+        if (!sampleSoon) {
+          addFinishedRow(request);
+          return;
+        }
+        finishedRequests.push({ request, key, endedAt: Date.now() });
+        sampleSoon();
       });
       if (
         chrome.devtools.network.onNavigated &&
         typeof chrome.devtools.network.onNavigated.addListener === 'function'
       ) {
+        const reportNavigation = (unreadBodies) => {
+          const retainedCount = state.rows.length + pendingLiveRows.length + finishedRequests.length;
+          if (retainedCount === 0) return;
+          setStatus(
+            'Page navigated; kept ' +
+              formatRequestCount(retainedCount) +
+              (unreadBodies > 0
+                ? '; ' + unreadBodies + ' response bodies were not retrieved in time.'
+                : '.'),
+          );
+        };
+        // Resolves with the callback's arguments, or null when DevTools
+        // reports an error or does not answer in time.
+        const readFromDevtools = (start) =>
+          new Promise((resolve) => {
+            let settled = false;
+            const finish = (value) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeoutId);
+              resolve(value);
+            };
+            const timeoutId = setTimeout(() => finish(null), RESPONSE_CONTENT_TIMEOUT_MS);
+            start((...args) => finish(chrome.runtime?.lastError ? null : args));
+          });
+        // A URL change that kept the document, such as history.pushState,
+        // leaves its bodies in DevTools' page resources. Read back the ones
+        // the capture names unambiguously, a batch at a time. The status line
+        // counts only bodies actually read back, and changes only while it
+        // still shows this navigation.
+        const readBackNavigatedBodies = async (rows, reportedGeneration) => {
+          const inspectedWindow = chrome.devtools.inspectedWindow;
+          if (typeof network.getHAR !== 'function' || typeof inspectedWindow?.getResources !== 'function') return;
+          if (!rows.some(canReadBackNavigatedBody)) return;
+          const listed = await readFromDevtools((done) => inspectedWindow.getResources(done));
+          const resourcesByUrl = new Map();
+          for (const resource of Array.isArray(listed?.[0]) ? listed[0] : []) {
+            if (typeof resource?.url !== 'string' || typeof resource.getContent !== 'function') continue;
+            resourcesByUrl.set(resource.url, resourcesByUrl.has(resource.url) ? null : resource);
+          }
+          const before = await readFromDevtools((done) => network.getHAR(done));
+          const planned = planNavigatedBodyReads(rows, before?.[0]?.entries).filter((row) => resourcesByUrl.get(row.url));
+          let generation = reportedGeneration;
+          let restoredCount = 0;
+          for (let first = 0; first < planned.length; first += NAVIGATED_BODY_READ_BATCH) {
+            const batch = planned.slice(first, first + NAVIGATED_BODY_READ_BATCH);
+            const bodies = await Promise.all(batch.map(async (row) => {
+              const read = await readFromDevtools((done) => resourcesByUrl.get(row.url).getContent(done));
+              return read ? { content: read[0], encoding: read[1] } : null;
+            }));
+            const after = await readFromDevtools((done) => network.getHAR(done));
+            if (!after) return;
+            const restored = restoreNavigatedBodies(batch, bodies, after[0]?.entries);
+            for (const row of restored) state.automaticResponsePrefetchScheduler?.enqueue(row);
+            restoredCount += restored.length;
+            if (restored.length > 0 && statusGeneration === generation) {
+              reportNavigation(rows.length - restoredCount);
+              generation = statusGeneration;
+            }
+          }
+        };
+        // A read already under way when the URL changed fails afterwards.
+        // Such rows are read back the same way, leaving the status alone.
+        const lateNavigatedRows = new Set();
+        state.onNavigatedBodyLost = (row) => {
+          if (lateNavigatedRows.size === 0) {
+            setTimeout(() => {
+              const rows = [...lateNavigatedRows];
+              lateNavigatedRows.clear();
+              readBackNavigatedBodies(rows, null);
+            }, 0);
+          }
+          lateNavigatedRows.add(row);
+        };
         chrome.devtools.network.onNavigated.addListener(() => {
           // Navigation never clears the table. It only ends the browser's
           // willingness to serve the previous document's response bodies, so
@@ -24974,28 +27131,27 @@ const _NetworkPlus = (function () {
           // otherwise restore them into the prefetch queue, where each grinds
           // through a 10-second timeout before landing on 'error' instead of
           // the honest navigation state.
+          flushFinishedRequests();
           pendingCaptureCutoff = Date.now();
           let removedPending = false;
           for (const [key, row] of pendingByKey) {
             if (!state.activeRows.has(row) && !pendingLiveRows.includes(row)) continue;
             pendingByKey.delete(key);
+            if (row._receivingResponse) {
+              settleReceivingRow(key, row);
+              continue;
+            }
             removePendingRow(row);
             removedPending = true;
           }
+          if (completedRows.size > 0) repaintCompletedRows();
           if (removedPending) renderPendingChanges();
           const heldSnapshotRows = state.clearUndoSnapshot ? state.clearUndoSnapshot.rows : [];
           const navigatedBodyRows = markUnfetchedRowsForNavigation(
             pendingLiveRows.concat(state.rows, heldSnapshotRows),
           );
-          const retainedCount = state.rows.length + pendingLiveRows.length;
-          if (retainedCount === 0) return;
-          setStatus(
-            'Page navigated; kept ' +
-              formatRequestCount(retainedCount) +
-              (navigatedBodyRows.length > 0
-                ? '; ' + navigatedBodyRows.length + ' response bodies were not retrieved in time.'
-                : '.'),
-          );
+          reportNavigation(navigatedBodyRows.length);
+          if (navigatedBodyRows.length > 0) readBackNavigatedBodies(navigatedBodyRows, statusGeneration);
         });
       }
       setStatus(uiText('statusCapturing'));
@@ -25106,10 +27262,17 @@ const _NetworkPlus = (function () {
           }
         }
         row._pendingRequest = wireRow.pending === true;
+        row._receivingResponse = row._pendingRequest && wireRow.receiving === true;
         if (Number.isSafeInteger(wireRow.streamRevision)) row._mirrorStreamRevision = wireRow.streamRevision;
         if (row._pendingRequest) {
           row.responseContentState = 'unavailable';
-          row.responseContentReason = UI_TEXT.statusPendingResponse.en;
+          row.responseContentReason = row._receivingResponse
+            ? UI_TEXT.statusReceivingResponse.en : UI_TEXT.statusPendingResponse.en;
+        }
+        row._unfinishedResponse = !row._pendingRequest && wireRow.unfinished === true;
+        if (row._unfinishedResponse) {
+          row.responseContentState = 'unavailable';
+          row.responseContentReason = UI_TEXT.statusUnfinishedResponse.en;
         }
         row._mirrorBodyConnected = () => activeMirrorPort !== null;
         row._mirrorFetchBody = () =>
@@ -25169,7 +27332,7 @@ const _NetworkPlus = (function () {
           const restoreFocus = comparison.contains(document.activeElement);
           renderComparisonPanel(...state.comparedRows);
           if (restoreFocus) comparison.querySelector('.compare-close-btn')?.focus({ preventScroll: true });
-        } else if (changed.has(state.selectedRow) && !state.comparedRows && !$('#details').hidden) {
+        } else if (changed.has(state.selectedRow) && !state.comparedRows && detailsPaneShowsSelectedRow()) {
           if (state.selectedRow._mirrorStreamRevision != null) refreshSelectedStreamDetails();
           else renderRowDetails(state.selectedRow);
         }
@@ -25177,9 +27340,19 @@ const _NetworkPlus = (function () {
       const mirrorChangedRows = new Set();
       let mirrorUpdateFrame = false;
       const updateExistingMirrorRow = (row, wireRow, session) => {
-        if (row._pendingRequest && wireRow.pending !== true) {
+        // A finished or settled push replaces a pending row, and a finished
+        // push replaces a settled one.
+        if (wireRow.pending !== true && (row._pendingRequest || (row._unfinishedResponse && wireRow.unfinished !== true))) {
           Object.assign(row, buildViewerRowFromWire(wireRow, session));
           return true;
+        }
+        // A response that is still arriving refreshes its status, size and
+        // duration. A delayed push never turns it back into a Pending row.
+        if (row._pendingRequest && wireRow.receiving === true) {
+          const next = buildViewerRowFromWire(wireRow, session);
+          const changed = !row._receivingResponse || ['status', 'size', 'duration'].some((key) => row[key] !== next[key]);
+          if (changed) Object.assign(row, next);
+          return changed;
         }
         if (row._mirrorStreamRevision == null || !Number.isSafeInteger(wireRow.streamRevision) ||
             wireRow.streamRevision <= row._mirrorStreamRevision) return false;
@@ -25224,11 +27397,8 @@ const _NetworkPlus = (function () {
         applyResponseBodyIssueFromWire(row, wireRow.responseBodyIssue);
         mirrorRowsById.set(row.id, row);
         bumpNextId(row.id);
-        const wasAtBottom =
-          state.autoScroll &&
-          tableWrap.scrollTop + tableWrap.clientHeight >= tableWrap.scrollHeight - SCROLL_THRESHOLD;
         pendingLiveRows.push(row);
-        scheduleLiveRows(wasAtBottom);
+        scheduleLiveRows();
       };
       const applyWireSnapshot = (wireRows, options) => {
         commitPendingLiveRows();
@@ -25377,6 +27547,7 @@ const _NetworkPlus = (function () {
           wsCaptureBtnViewer.setAttribute('aria-pressed', streamEnabled ? 'true' : 'false');
           wsReloadCaptureAvailable = control.streamCapture.reloadSupported === true;
           $('#sseCaptureSettings').hidden = control.streamCapture.sseSupported !== true;
+          showSseCaptureMode(control.streamCapture.sseNative === true);
           sseCaptureToggle.checked = control.streamCapture.sseEnabled === true;
           syncWsCapturePrompt();
         }
@@ -25394,9 +27565,11 @@ const _NetworkPlus = (function () {
         }
       };
       enableWsCapture = () => sendViewerCommand('stream-toggle', { enabled: true }, 'Stream capture');
-      reloadWsCapture = () => sendViewerCommand('stream-reload', {}, uiText('wsReloadCapture'));
+      reloadWsCapture = (options) => sendViewerCommand(
+        'stream-reload', { sseOnly: options?.sseOnly === true }, uiText('wsReloadCapture'));
       sseCaptureToggle.addEventListener('change', () => {
         sendViewerCommand('sse-toggle', { enabled: sseCaptureToggle.checked }, uiText('settingsSseCapture'));
+        syncWsCapturePrompt();
       });
       const viewerImportInput = document.createElement('input');
       viewerImportInput.type = 'file';
@@ -25713,7 +27886,7 @@ const _NetworkPlus = (function () {
               return;
             }
             if (name === 'stream-reload') {
-              done(reloadWsCapture() ? '' : uiText('statusStreamCaptureReloadFailed'));
+              done(reloadWsCapture({ sseOnly: args?.sseOnly === true }) ? '' : uiText('statusStreamCaptureReloadFailed'));
               return;
             }
             if (name === 'sse-toggle') {
@@ -25837,7 +28010,10 @@ const _NetworkPlus = (function () {
         tryMirrorConnect();
       };
       notifyMirrorRowCaptured = (row, completedPending) => {
-        if (mirrorPort) hostSession.pushRow(row, completedPending);
+        // A row from a DevTools sample goes out once its ID is final.
+        afterStartOrder(() => {
+          if (mirrorPort) hostSession.pushRow(row, completedPending);
+        });
       };
       state.publishResponseBodyIssue = (row) => {
         if (mirrorPortConfirmed) hostSession.pushResponseBodyIssue(row);
@@ -25924,9 +28100,14 @@ const _NetworkPlus = (function () {
       const wsReloadSupported = typeof inspectedPage.reload === 'function';
       const nativeSocketRows = new Map();
       const retiredNativeSockets = new Map();
+      // Event streams read from DevTools' own record, by request key.
+      const eventStreamRows = new Map();
+      const retiredEventStreams = new Map();
+      let eventStreamCutoff = pendingCaptureCutoff;
       const streamCapture = { enabled: false, sseEnabled: false, timer: null, socketRows: new Map(), sseRows: new Map() };
       const sseCaptureToggle = $('#sseCaptureToggle');
       $('#sseCaptureSettings').hidden = false;
+      showSseCaptureMode(nativeWebSockets);
       const fullFrameCaptureKey = crypto.randomUUID();
       let streamDocumentGeneration = 0;
       let sseGeneration = 0;
@@ -25935,11 +28116,54 @@ const _NetworkPlus = (function () {
       let nativeCapturePaused = state.paused || state.sampleCaptureActive;
       let initialNativeCaptureCutoff = nativeCapturePaused ? null : Date.now();
       let checkNativeNavigation = false;
+      // DevTools also reports history.pushState, replaceState and fragment
+      // changes as navigations. A single-page app keeps its document, its
+      // wrappers and its connections then, so only a new document, which has
+      // another performance.timeOrigin, ends the open rows. While a check
+      // runs, no drain is sent and answers already on their way wait for it.
+      let streamDocumentOrigin = null;
+      let documentCheck = null;
+      let documentCheckEpoch = 0;
+      const readDocumentOrigin = (source, callback) => {
+        // One answer per read, even if the callback itself throws.
+        let answered = false;
+        const answer = (origin) => {
+          if (answered) return;
+          answered = true;
+          callback(origin);
+        };
+        try {
+          inspectedEval(source, (value, errorInfo) => {
+            answer(!errorInfo && typeof value === 'number' && Number.isFinite(value) ? value : null);
+          });
+        } catch (_error) {
+          // An unreadable page is treated as a new document, as before.
+          answer(null);
+        }
+      };
+      // Learns the document when no check named it: at startup, before any
+      // wrapper goes in, and after a check that ended the rows without an
+      // answer, from the page the wrappers were put back into. A navigation
+      // reported before the answer makes the answer stale.
+      const learnDocumentOrigin = (source) => {
+        const epoch = documentCheckEpoch;
+        readDocumentOrigin(source, (origin) => {
+          if (epoch === documentCheckEpoch && streamDocumentOrigin === null) streamDocumentOrigin = origin;
+        });
+      };
+      learnDocumentOrigin('performance.timeOrigin');
+      const ingestWhenDocumentKnown = (events, variant, isCurrent) => {
+        if (documentCheck === null) ingestDrainedStream(events, variant);
+        else documentCheck.held.push(() => {
+          if (isCurrent()) ingestDrainedStream(events, variant);
+        });
+      };
       const allowWsFullCapture = () => !state.paused && !state.sampleCaptureActive;
       state.syncWsFullCapture = () => {
         const paused = !allowWsFullCapture();
         if (nativeCapturePaused !== paused) {
           nativeCaptureCutoff = Date.now();
+          eventStreamCutoff = nativeCaptureCutoff;
           initialNativeCaptureCutoff = null;
         }
         nativeCapturePaused = paused;
@@ -25955,6 +28179,7 @@ const _NetworkPlus = (function () {
         streamDocumentGeneration += 1;
         sseGeneration += 1;
         nativeCaptureCutoff = Date.now();
+        eventStreamCutoff = nativeCaptureCutoff;
         initialNativeCaptureCutoff = null;
         if (!streamCapture.enabled || nativeWebSockets) return;
         inspectedEval('window.__networkPlusWS__?.clearFullFrames?.(' + JSON.stringify(fullFrameCaptureKey) + ')', () => {});
@@ -25977,6 +28202,11 @@ const _NetworkPlus = (function () {
             nativeSocketRows.delete(row._nativeWsKey);
             retiredNativeSockets.set(row._nativeWsKey, nativeCaptureCutoff);
             if (retiredNativeSockets.size > 512) retiredNativeSockets.delete(retiredNativeSockets.keys().next().value);
+          }
+          if (row._nativeStreamKey && eventStreamRows.get(row._nativeStreamKey) === row) {
+            eventStreamRows.delete(row._nativeStreamKey);
+            retiredEventStreams.set(row._nativeStreamKey, eventStreamCutoff);
+            if (retiredEventStreams.size > 512) retiredEventStreams.delete(retiredEventStreams.keys().next().value);
           }
         }
         for (const rows of [streamCapture.socketRows, streamCapture.sseRows]) {
@@ -26037,7 +28267,9 @@ const _NetworkPlus = (function () {
         });
         // The wrapper sees no HTTP handshake, so no status is claimed.
         row.status = '';
-        row.initiator = isSse ? { text: 'EventSource', typeLabel: 'SSE' } : { text: 'WebSocket', typeLabel: 'WS' };
+        row.initiator = isSse
+          ? { text: event.transport === 'fetch' ? 'fetch' : 'EventSource', typeLabel: 'SSE' }
+          : { text: 'WebSocket', typeLabel: 'WS' };
         row._wsSocketId = event.socketId;
         row._overviewUnknownDuration = true;
         if (!isSse) row._readWsFullFrame = (frame, offset, timeout) => readFullFrame(row, frame, offset, timeout);
@@ -26167,16 +28399,161 @@ const _NetworkPlus = (function () {
           if (entry) updateNativeWebSocket(entry, key, finished, changed, queued, () => { limited = true; });
         }
         publishStreamRows(changed);
-        if (queued.size > previousQueueSize) scheduleLiveRows(false);
+        if (queued.size > previousQueueSize) scheduleLiveRows();
         if (limited) setStatus(uiText('statusStreamMemoryBudget'));
       };
       if (nativeWebSockets) {
+        // Event streams come from DevTools' own record too: EventSource and
+        // fetch streams alike, with no page change and no reload. They are
+        // recorded as any request is, whatever the WebSocket choice, and
+        // Pause holds them back as it holds requests.
+        const claimedEventStreams = new Map();
+        // DevTools may have listed a stream before this panel watched it, and
+        // the HAR cannot tell whether such a stream ended. Its row shows its
+        // HTTP status instead of Open until an event arrives while watched.
+        const eventStreamWatchStart = Date.now();
+        const shapeEventStreamRow = (row, entry, key) => {
+          Object.assign(row, {
+            _reqObj: null,
+            _pendingRequest: false,
+            _receivingResponse: false,
+            _unfinishedResponse: false,
+            _nativeStreamKey: key,
+            _wsSocketId: row.id,
+            _overviewUnknownDuration: true,
+            method: 'SSE',
+            initiator: { text: entry._resourceType === 'eventsource' ? 'EventSource' : 'fetch', typeLabel: 'SSE' },
+            size: 0,
+            responseBodySize: 0,
+            responseContentSize: 0,
+            responseContent: '',
+            failureReason: '',
+          });
+          publishStreamTranscript(row);
+        };
+        // A stream first listed before its response arrived gets its status
+        // code, headers and type once they do.
+        const refreshEventStreamResponse = (row, entry) => {
+          const code = entry.response.status || 0;
+          if (!code || row.status === code) return false;
+          const fresh = buildRowFromRequest(entry, row.id);
+          Object.assign(row, {
+            status: code,
+            responseHeaders: fresh.responseHeaders,
+            type: fresh.type,
+            protocol: fresh.protocol,
+            timings: fresh.timings,
+          });
+          return true;
+        };
+        const describeEventStream = (row, entry, finished) => {
+          const code = entry.response.status || 0;
+          const reason = getRequestFailureReason(entry);
+          // A page that closes its stream cancels the request; that is a close.
+          if (code >= 400 || (reason && reason !== 'net::ERR_ABORTED')) return 'Error';
+          if (finished || reason) return 'Closed';
+          if (!code) return 'Connecting';
+          return row._nativeStreamLive ? 'Open' : String(code);
+        };
+        const updateNativeEventStream = (entry, key, finished, changed, queued, onLimit) => {
+          const startedAt = Date.parse(entry.startedDateTime);
+          let row = eventStreamRows.get(key);
+          if (row && !state.activeRows.has(row) && !queued.has(row)) row = null;
+          if (row?._nativeStreamFinished) return;
+          const claimed = claimedEventStreams.get(key);
+          claimedEventStreams.delete(key);
+          const recording = allowWsFullCapture();
+          const plan = recording ? planNativeEventStreamMessages(entry, row?._nativeStreamCursor || 0,
+            row?.id || claimed?.id || state.nextId, eventStreamCutoff) : null;
+          if (!row) {
+            if (claimed && (state.activeRows.has(claimed) || queued.has(claimed))) {
+              // A fetch shown as pending turns into its stream row in place.
+              row = claimed;
+              Object.assign(row, buildRowFromRequest(entry, row.id));
+              shapeEventStreamRow(row, entry, key);
+              reserveStreamMemory(row, 1024 + 2 * entry.request.url.length);
+              notifyMirrorRowCaptured(row, true);
+            } else {
+              if (retiredEventStreams.get(key) === eventStreamCutoff ||
+                  !recording || (!plan.events.length && startedAt <= eventStreamCutoff)) return;
+              const bytes = 1024 + 2 * entry.request.url.length;
+              if (streamMemoryUsed + bytes > STREAM_CAPTURE_MEMORY_BUDGET) {
+                onLimit();
+                return;
+              }
+              disposeClearUndoSnapshot('live');
+              row = buildRowFromRequest(entry);
+              shapeEventStreamRow(row, entry, key);
+              reserveStreamMemory(row, bytes);
+              pendingLiveRows.push(row);
+              queued.add(row);
+            }
+            // Seen before its response, or started while watched, it is open
+            // until DevTools reports its end.
+            row._nativeStreamLive = Boolean(claimed) || startedAt >= eventStreamWatchStart || !entry.response.status;
+            eventStreamRows.set(key, row);
+            changed.add(row);
+          }
+          if (plan) {
+            row._nativeStreamCursor = plan.cursor;
+            if (plan.skipped) row._wsMessagesOmitted = (row._wsMessagesOmitted || 0) + plan.skipped;
+            if (plan.events.some((event) => event.at >= eventStreamWatchStart)) row._nativeStreamLive = true;
+            const affected = ingestWsEvents(plan.events, {
+              ...streamFrameBudget(onLimit),
+              variant: 'sse',
+              fullFrameGeneration: streamDocumentGeneration,
+              getRow: () => row,
+            });
+            if (affected.length || plan.skipped) changed.add(row);
+          }
+          if (refreshEventStreamResponse(row, entry)) changed.add(row);
+          // Until the stream ends, DevTools times it to its latest event.
+          if (Number.isFinite(entry.time) && entry.time >= 0 && row.duration !== entry.time) {
+            row.duration = entry.time;
+            changed.add(row);
+          }
+          if (finished) {
+            row._nativeStreamFinished = true;
+            changed.add(row);
+          }
+          const status = describeEventStream(row, entry, finished);
+          if (row.statusText !== status) {
+            row.statusText = status;
+            changed.add(row);
+          }
+        };
+        const processNativeEventStreams = (entries, finished, changed = new Set()) => {
+          const queued = new Set(pendingLiveRows);
+          const previousQueueSize = queued.size;
+          let limited = false;
+          for (const [key, entry] of entries) {
+            updateNativeEventStream(entry, key, finished, changed, queued, () => { limited = true; });
+          }
+          claimedEventStreams.clear();
+          publishStreamRows(changed);
+          if (queued.size > previousQueueSize) scheduleLiveRows();
+          if (limited) setStatus(uiText('statusStreamMemoryBudget'));
+        };
+        claimEventStream = (key, row) => claimedEventStreams.set(key, row);
+        finishEventStream = (entry, key, provisional) => {
+          if (!isRecordableEventStream(entry)) return false;
+          if (provisional) claimedEventStreams.set(key, provisional);
+          processNativeEventStreams([[key, entry]], true);
+          return true;
+        };
         readNativeWebSocketSnapshot = (entries) => {
-          if ((!streamCapture.enabled && !checkNativeNavigation) || !Array.isArray(entries)) return;
+          if (!Array.isArray(entries)) return;
           const sockets = new Map();
+          const streams = new Map();
           for (const entry of entries) {
             const key = getNativeWebSocketKey(entry);
             if (key) sockets.set(key, sockets.has(key) ? null : entry);
+            else if (isRecordableEventStream(entry)) {
+              // Two streams never share a start time, method and URL in
+              // practice; the first one listed keeps the key.
+              const streamKey = getHarRequestKey(entry);
+              if (!streams.has(streamKey)) streams.set(streamKey, entry);
+            }
           }
           const changed = new Set();
           if (checkNativeNavigation) {
@@ -26188,8 +28565,23 @@ const _NetworkPlus = (function () {
                 changed.add(row);
               }
             }
+            for (const [key, row] of eventStreamRows) {
+              if (!row._nativeStreamFinished && !streams.has(key) && state.activeRows.has(row)) {
+                row._nativeStreamFinished = true;
+                row.statusText = 'Navigated';
+                changed.add(row);
+              }
+            }
           }
-          processNativeWebSockets(streamCapture.enabled && allowWsFullCapture() ? sockets : [], false, changed);
+          // A stream DevTools no longer lists is done with once its row is.
+          let queued = null;
+          for (const [key, row] of eventStreamRows) {
+            if (streams.has(key) || state.activeRows.has(row) && !row._nativeStreamFinished) continue;
+            if (!queued) queued = new Set(pendingLiveRows);
+            if (row._nativeStreamFinished || !queued.has(row)) eventStreamRows.delete(key);
+          }
+          processNativeEventStreams(streams, false, changed);
+          if (streamCapture.enabled) processNativeWebSockets(allowWsFullCapture() ? sockets : [], false);
         };
         finishNativeWebSocket = (entry) => {
           if (!isNativeWebSocketEntry(entry)) return false;
@@ -26290,7 +28682,7 @@ const _NetworkPlus = (function () {
           },
         });
         publishStreamRows(new Set([...createdRows, ...changedRows]));
-        if (createdRows.size > 0) scheduleLiveRows(false);
+        if (createdRows.size > 0) scheduleLiveRows();
         if (memoryLimited) setStatus(uiText('statusStreamMemoryBudget'));
       };
       // Swallowing every eval failure left the toggle claiming capture was on
@@ -26299,6 +28691,7 @@ const _NetworkPlus = (function () {
       const wsDrain = buildStreamDrainSource('__networkPlusWS__');
       const sseDrain = buildStreamDrainSource('__networkPlusSSE__');
       const drainStreamQueues = () => {
+        if (documentCheck !== null) return;
         const generation = streamDocumentGeneration;
         const eventGeneration = sseGeneration;
         if (!nativeWebSockets && streamCapture.enabled) inspectedEval(wsDrain, (result, errorInfo) => {
@@ -26313,11 +28706,13 @@ const _NetworkPlus = (function () {
             return;
           }
           streamEvalFailureTicks = 0;
-          ingestDrainedStream(readDrainedStream(result), 'ws');
+          ingestWhenDocumentKnown(readDrainedStream(result), 'ws',
+            () => streamCapture.enabled && generation === streamDocumentGeneration);
         });
         if (streamCapture.sseEnabled) inspectedEval(sseDrain, (result, errorInfo) => {
           if (streamCapture.sseEnabled && eventGeneration === sseGeneration && !errorInfo) {
-            ingestDrainedStream(readDrainedStream(result), 'sse');
+            ingestWhenDocumentKnown(readDrainedStream(result), 'sse',
+              () => streamCapture.sseEnabled && eventGeneration === sseGeneration);
           }
         });
       };
@@ -26330,6 +28725,8 @@ const _NetworkPlus = (function () {
         }
       };
       setSseCapture = (enabled) => {
+        // DevTools' own record already holds every event stream.
+        if (nativeWebSockets) return !enabled;
         if (streamCapture.sseEnabled === enabled) return true;
         streamCapture.sseEnabled = enabled;
         sseGeneration += 1;
@@ -26337,6 +28734,7 @@ const _NetworkPlus = (function () {
         if (enabled) inspectedEval(buildSseWrapperSource(), () => {});
         else inspectedEval('window.__networkPlusSSE__?.setEnabled(false)', () => {});
         syncStreamTimer();
+        syncWsCapturePrompt();
         return true;
       };
       sseCaptureToggle.addEventListener('change', () => setSseCapture(sseCaptureToggle.checked));
@@ -26376,13 +28774,21 @@ const _NetworkPlus = (function () {
         }
       };
       wsCaptureBtn.addEventListener('click', () => setWsCapturePreference(!streamCapture.enabled));
-      reloadWsCapture = () => {
+      reloadWsCapture = (options) => {
         if (!wsReloadCaptureAvailable || state.sampleCaptureActive) return false;
         try {
-          if (!streamCapture.enabled) wsCaptureBtn.click();
+          // The SSE settings reload leaves the WebSocket choice as it is.
+          if (!streamCapture.enabled && options?.sseOnly !== true) wsCaptureBtn.click();
           if (state.paused) $('#pauseBtn').click();
-          if (nativeWebSockets) inspectedPage.reload();
-          else inspectedPage.reload({ injectedScript: buildWsWrapperSource(allowWsFullCapture(), fullFrameCaptureKey) });
+          // Injected scripts run in each frame before the page's own, so
+          // connections and streams opened while it loads are wrapped too.
+          const scripts = [];
+          if (streamCapture.enabled && !nativeWebSockets) {
+            scripts.push(buildWsWrapperSource(allowWsFullCapture(), fullFrameCaptureKey));
+          }
+          if (streamCapture.sseEnabled) scripts.push(buildSseWrapperSource());
+          if (scripts.length > 0) inspectedPage.reload({ injectedScript: scripts.join(';\n') });
+          else inspectedPage.reload();
           setStatus(uiText('statusStreamCaptureReload'));
           return true;
         } catch (_error) {
@@ -26393,7 +28799,7 @@ const _NetworkPlus = (function () {
       updateStreamCaptureButton();
       mirrorStreamCaptureState = () => ({
         supported: wsPreferenceReady, enabled: streamCapture.enabled, native: nativeWebSockets && streamCapture.enabled,
-        sseSupported: true, sseEnabled: streamCapture.sseEnabled,
+        sseSupported: true, sseEnabled: streamCapture.sseEnabled, sseNative: nativeWebSockets,
         reloadSupported: wsReloadCaptureAvailable,
       });
       const applyWsCapturePreference = (preference) => {
@@ -26426,7 +28832,7 @@ const _NetworkPlus = (function () {
         chrome.devtools.network.onNavigated &&
         typeof chrome.devtools.network.onNavigated.addListener === 'function'
       ) {
-        chrome.devtools.network.onNavigated.addListener(() => {
+        const endStreamDocument = () => {
           // The old document took the wrappers and their connections with it.
           if (nativeWebSockets) {
             checkNativeNavigation = true;
@@ -26448,6 +28854,29 @@ const _NetworkPlus = (function () {
           publishStreamRows(navigatedRows);
           if (streamCapture.enabled && !nativeWebSockets) injectWsWrapper();
           if (streamCapture.sseEnabled) inspectedEval(buildSseWrapperSource(), () => {});
+        };
+        chrome.devtools.network.onNavigated.addListener(() => {
+          // A later navigation takes over the answers an earlier check held.
+          const check = { held: documentCheck ? documentCheck.held : [] };
+          documentCheck = check;
+          documentCheckEpoch += 1;
+          let decided = false;
+          const decide = (origin) => {
+            if (decided) return;
+            decided = true;
+            clearTimeout(timer);
+            if (documentCheck !== check) return;
+            documentCheck = null;
+            if (origin !== null && origin === streamDocumentOrigin) {
+              for (const release of check.held) release();
+              return;
+            }
+            streamDocumentOrigin = origin;
+            endStreamDocument();
+            if (origin === null) learnDocumentOrigin(WRAPPED_DOCUMENT_ORIGIN_SOURCE);
+          };
+          const timer = setTimeout(() => decide(null), STREAM_DOCUMENT_CHECK_TIMEOUT_MS);
+          readDocumentOrigin('performance.timeOrigin', decide);
         });
       }
     }
@@ -26726,11 +29155,15 @@ const _NetworkPlus = (function () {
     preserveMatchingRowIndex,
     planKeywordSearchNavigation,
     planKeywordHighlights,
+    planDetailsKeywordSearch,
+    planDetailsKeywordStep,
     planPaneSearchRanges,
     countPaneSearchHits,
     shouldRenderSelectedRow,
+    getSearchRenderKey,
     isIncrementalAppendEligible,
     getIncrementalAppendBatch,
+    createSearchMatcher,
     planClearUndoRetention,
     planClearUndoAction,
     formatRequestCount,
@@ -26845,6 +29278,9 @@ const _NetworkPlus = (function () {
     DETAILS_WIDTH_KEY,
     loadDetailsWidthPref,
     saveDetailsWidthPref,
+    STACKED_SPLIT_KEY,
+    loadStackedSplitPref,
+    saveStackedSplitPref,
     INSPECTOR_SPLIT_KEY,
     normalizeInspectorSplitPref,
     loadInspectorSplitPref,
@@ -26887,6 +29323,7 @@ const _NetworkPlus = (function () {
     applyLanguage,
     uiText,
     uiTextFormat,
+    uiTextCount,
     menuColumnLabel,
     methodClassToken,
     DEFAULT_COLUMNS,
@@ -26908,6 +29345,13 @@ const _NetworkPlus = (function () {
     formatRetentionSummary,
     localizeTimingLimitation,
     markUnfetchedRowsForNavigation,
+    planNavigatedBodyReads,
+    restoreNavigatedBodies,
+    getRequestServedFrom,
+    formatRowSizeText,
+    getTransferredBytes,
+    normalizeDensityPref,
+    resolveCompactDensity,
     planSelectedExportRows,
     extractOperationLabel,
     matchGraphQlOperation,
@@ -26917,6 +29361,10 @@ const _NetworkPlus = (function () {
     WS_POLL_INTERVAL_MS,
     getNativeWebSocketKey,
     planNativeWebSocketFrames,
+    isEventStreamHarEntry,
+    isRecordableEventStream,
+    planNativeEventStreamMessages,
+    renumberRowsInStartOrder,
     buildWsWrapperSource,
     buildWsFullFrameReadSource,
     buildSseWrapperSource,

@@ -16,8 +16,8 @@ const BROWSER_REQUIRED_IN_CI_MESSAGE =
   'Real-browser regression tests require an executable Chrome or Edge in CI. ' +
   'Set EDGE_BIN or CHROME_BIN to an executable browser path.';
 const TRANSIENT_PROFILE_CLEANUP_ERRORS = new Set(['ENOTEMPTY', 'EBUSY']);
-const TOOLBAR_VIEWPORT_WIDTHS = [375, 500, 800, 1254, 1255, 1280, 1500];
-const TOOLBAR_FOCUS_VIEWPORT_WIDTHS = [375, 500, 800, 1280];
+const TOOLBAR_VIEWPORT_WIDTHS = [375, 500, 800, 801, 1254, 1255, 1280, 1500];
+const TOOLBAR_FOCUS_VIEWPORT_WIDTHS = [375, 500, 800, 801, 1280];
 const GRID_FOCUS_VIEWPORT_WIDTHS = [300, 375, 500, 800, 1280];
 const STATUS_WORKSPACE_VIEWPORT_WIDTHS = [320, 375, 414, 768, 1280];
 const SEPARATOR_FOCUS_VIEWPORT_WIDTHS = [320, 375, 414, 768, 800, 801, 1280];
@@ -1344,6 +1344,171 @@ browserTest(
 );
 
 browserTest(
+  'a search active while traffic streams appends rows and repaints only rows whose matches changed',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: `(() => {
+        const chromeApi = globalThis.chrome || {};
+        chromeApi.storage = {
+          local: { get(_keys, callback) { callback({}); }, set(_value, callback) { if (callback) callback(); } },
+        };
+        chromeApi.runtime = { lastError: null, getManifest() { return { version: '1.6.0' }; } };
+        chromeApi.devtools = {
+          network: {
+            onRequestFinished: { addListener(listener) { globalThis.__networkPlusLiveListener = listener; } },
+          },
+          panels: { openResource() {} },
+        };
+        globalThis.chrome = chromeApi;
+      })();`,
+    });
+    try {
+      const cdp = page.cdp;
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(
+        cdp,
+        `(async () => {
+          // Bodies are held until the test releases them, as a slow
+          // getContent() would while traffic keeps arriving.
+          const heldBodies = new Map();
+          const emit = (path) => {
+            heldBodies.set(path, []);
+            globalThis.__networkPlusLiveListener({
+              startedDateTime: '2026-01-15T12:00:00.000Z',
+              time: 20,
+              request: { method: 'GET', url: 'https://api.example.test' + path, headers: [] },
+              response: { status: 200, headers: [], content: { size: 24, mimeType: 'text/plain' } },
+              getContent(callback) { heldBodies.get(path).push(callback); },
+            });
+          };
+          // Only four reads run at once, so wait for this row's read to start.
+          const release = async (path, body) => {
+            for (let attempt = 0; attempt < 100 && heldBodies.get(path).length === 0; attempt++) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            if (heldBodies.get(path).length === 0) throw new Error('No body read started for ' + path);
+            for (const callback of heldBodies.get(path).splice(0)) callback(body, '');
+          };
+          const frames = async (count = 3) => {
+            for (let index = 0; index < count; index++) {
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
+            await new Promise((resolve) => setTimeout(resolve, 30));
+          };
+          const settle = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+          const rowElements = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+          const markRows = () => {
+            for (const element of rowElements()) element.__kept = true;
+            document.querySelector('.search-keyword-input').__kept = true;
+          };
+          const snapshot = () => ({
+            rows: rowElements().map((row) => row.dataset.rowId),
+            kept: rowElements().filter((row) => row.__kept).map((row) => row.dataset.rowId),
+            matched: rowElements().filter((row) => row.classList.contains('search-match-row')).map((row) => row.dataset.rowId),
+            badges: rowElements().filter((row) => row.querySelector('[data-col-id="match"]')?.textContent.includes('1'))
+              .map((row) => row.dataset.rowId),
+            searchCount: document.querySelector('#searchCount').textContent,
+            keywordCount: document.querySelector('.search-kw-count').textContent,
+            nextDisabled: document.querySelector('.search-kw-nav[data-search-direction="1"]').disabled,
+            counter: document.querySelector('#counter').textContent,
+            inputKept: document.querySelector('.search-keyword-input').__kept === true,
+            emptyStateShown: document.getElementById('empty-state-msg')?.style.display !== 'none' &&
+              !!document.getElementById('empty-state-msg'),
+          });
+
+          emit('/v1/items');
+          emit('/v1/needle-path');
+          emit('/site.css');
+          await frames();
+          document.querySelector('#searchToggleBtn').click();
+          const input = document.querySelector('.search-keyword-input');
+          input.focus();
+          input.value = 'needle';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          await settle(600);
+          const searched = snapshot();
+
+          markRows();
+          emit('/v1/needle-two');
+          emit('/v1/other');
+          await frames();
+          const streamed = snapshot();
+
+          markRows();
+          await release('/v1/items', 'a needle in the body');
+          await release('/site.css', 'nothing to see');
+          await release('/v1/needle-path', 'matched by its path already');
+          await release('/v1/needle-two', 'matched by its path already');
+          await frames(4);
+          const lateBodies = snapshot();
+          const focusKept = document.activeElement === document.querySelector('.search-keyword-input');
+
+          const toggle = document.querySelector('#searchMatchesOnlyToggle');
+          toggle.checked = true;
+          toggle.dispatchEvent(new Event('change', { bubbles: true }));
+          await frames();
+          markRows();
+          emit('/v1/needle-three');
+          emit('/x/other');
+          await frames();
+          const matchesOnlyStream = snapshot();
+
+          markRows();
+          await release('/v1/needle-three', 'matched by its path already');
+          await release('/x/other', 'needle arrives late');
+          await frames(4);
+          const shownLate = snapshot();
+
+          markRows();
+          await release('/v1/other', 'still nothing');
+          await frames(4);
+          const unchangedLate = snapshot();
+          return { searched, streamed, lateBodies, focusKept, matchesOnlyStream, shownLate, unchangedLate };
+        })()`,
+        true,
+      );
+
+      expect(result.searched).toMatchObject({
+        rows: ['1', '2', '3'], matched: ['2'], searchCount: '1 match', keywordCount: '0/1',
+        nextDisabled: false,
+      });
+      // Streamed rows are appended next to the rows already painted, and the
+      // keyword row keeps its input while its count follows.
+      expect(result.streamed).toMatchObject({
+        rows: ['1', '2', '3', '4', '5'], kept: ['1', '2', '3'], matched: ['2', '4'],
+        searchCount: '2 matches', keywordCount: '0/2', inputKept: true,
+      });
+      expect(result.streamed.badges).toEqual(['2', '4']);
+      // A late body that adds a match repaints its own row; a body that
+      // matches nothing leaves every row element in place.
+      expect(result.lateBodies).toMatchObject({
+        rows: ['1', '2', '3', '4', '5'], kept: ['2', '3', '4', '5'], matched: ['1', '2', '4'],
+        searchCount: '3 matches', keywordCount: '0/3', inputKept: true,
+      });
+      expect(result.focusKept).toBe(true);
+      // Matches only shows only the streamed rows that match.
+      expect(result.matchesOnlyStream).toMatchObject({
+        rows: ['1', '2', '4', '6'], kept: ['1', '2', '4'], matched: ['1', '2', '4', '6'],
+        searchCount: '4 matches', keywordCount: '0/4', counter: '4 / 7 requests · matches only',
+        emptyStateShown: false,
+      });
+      // A late body that makes a hidden row match brings it into view.
+      expect(result.shownLate).toMatchObject({
+        rows: ['1', '2', '4', '6', '7'], matched: ['1', '2', '4', '6', '7'],
+        searchCount: '5 matches', keywordCount: '0/5', counter: '5 / 7 requests · matches only',
+      });
+      expect(result.unchangedLate).toMatchObject({
+        rows: ['1', '2', '4', '6', '7'], kept: ['1', '2', '4', '6', '7'], searchCount: '5 matches',
+      });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'auto-scroll follows live requests after Clear and Undo until the reader scrolls upward',
   async () => {
     const page = await launchPanelPage({
@@ -1468,6 +1633,95 @@ browserTest(
         lastRowId: '160',
         scrollTop: result.afterManualScroll.scrollTop,
       });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'auto-scroll keeps following after the list grows below the reader without a scroll',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1280,
+      height: 480,
+      initScript: `(() => {
+        const chromeApi = globalThis.chrome || {};
+        chromeApi.storage = {
+          local: { get(_keys, callback) { callback({}); }, set(_value, callback) { if (callback) callback(); } },
+        };
+        chromeApi.runtime = { lastError: null, getManifest() { return { version: '1.6.0' }; } };
+        chromeApi.devtools = {
+          network: {
+            onRequestFinished: { addListener(listener) { globalThis.__networkPlusLiveListener = listener; } },
+            onNavigated: { addListener(listener) { globalThis.__networkPlusNavigatedListener = listener; } },
+          },
+          panels: { openResource() {} },
+        };
+        globalThis.chrome = chromeApi;
+      })();`,
+    });
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      const result = await evaluate(
+        page.cdp,
+        `(async () => {
+          const settle = async () => {
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+          };
+          const tableWrap = document.querySelector('#tableWrap');
+          const emitRange = (start, count) => {
+            for (let id = start; id < start + count; id += 1) {
+              globalThis.__networkPlusLiveListener({
+                startedDateTime: new Date(1704067200000 + id).toISOString(),
+                time: 10,
+                request: { method: 'GET', url: 'https://api.example.test/grow/' + id, headers: [] },
+                response: {
+                  status: 200, statusText: 'OK', httpVersion: 'HTTP/2', headers: [],
+                  bodySize: 0, content: { size: 0, mimeType: 'text/plain' },
+                },
+                timings: { wait: 10 },
+                getContent(callback) { callback('', ''); },
+              });
+            }
+          };
+          const snapshot = () => ({
+            pressed: document.querySelector('#autoScrollBtn').getAttribute('aria-pressed'),
+            atBottom: tableWrap.scrollTop + tableWrap.clientHeight >= tableWrap.scrollHeight - 2,
+            lastRowVisible: (() => {
+              const last = document.querySelector('#tbody tr[data-row-id]:last-child');
+              if (!last) return false;
+              const rowRect = last.getBoundingClientRect();
+              const wrapRect = tableWrap.getBoundingClientRect();
+              return rowRect.bottom <= wrapRect.bottom + 1 && rowRect.top >= wrapRect.top;
+            })(),
+          });
+
+          emitRange(1, 40);
+          await settle();
+          const following = snapshot();
+          // Rows that grow taller extend the list below the reader without a
+          // scroll event, as rows added in place or a layout change do.
+          const taller = document.createElement('style');
+          taller.textContent = '#tbody tr[data-row-id] td { height: 48px; }';
+          document.head.append(taller);
+          await settle();
+          const grown = snapshot();
+          emitRange(41, 3);
+          await settle();
+          const afterLive = snapshot();
+          return { following, grown, afterLive };
+        })()`,
+        true,
+      );
+
+      expect(result.following).toEqual({ pressed: 'true', atBottom: true, lastRowVisible: true });
+      // The reader did not scroll: Auto-scroll stays on with the list short of its end.
+      expect(result.grown).toMatchObject({ pressed: 'true', atBottom: false });
+      expect(result.afterLive).toEqual({ pressed: 'true', atBottom: true, lastRowVisible: true });
     } finally {
       await page.close();
     }
@@ -1686,6 +1940,11 @@ browserTest(
           const tbody = document.querySelector('#tbody');
           const tableWrap = document.querySelector('#tableWrap');
           tbody.querySelector('tr[data-row-id="2500"]').click();
+          // The first selection opens the details pane beside the list, which
+          // narrows the list and re-plans its columns a frame later. Let that
+          // render settle so the burst below is measured on its own.
+          await settleFrames();
+          await settleFrames();
           const focusRow = tbody.querySelector('tr[data-row-id="2500"]');
           focusRow.focus({ preventScroll: true });
           tableWrap.scrollTop = Math.floor(tableWrap.scrollHeight / 2);
@@ -3800,9 +4059,22 @@ browserTest(
                   hidden: button.hidden === true,
                   disabled: button.disabled === true,
                   width: rect.width,
-                  fullyVisible: rect.left >= toolbarRect.left && rect.right <= toolbarRect.right,
+                  top: rect.top,
+                  fullyVisible:
+                    rect.left >= toolbarRect.left &&
+                    rect.right <= toolbarRect.right &&
+                    rect.top >= toolbarRect.top &&
+                    rect.bottom <= toolbarRect.bottom,
                 };
               });
+              // Rows of shown actions: a new row starts more than 12px below the last.
+              const shownTops = actions
+                .filter((action) => action.width > 0)
+                .map((action) => action.top)
+                .sort((a, b) => a - b);
+              const actionRows = shownTops.filter(
+                (top, index) => index === 0 || top - shownTops[index - 1] > 12,
+              ).length;
               const brand = document.querySelector('.brand');
               const brandStyle = getComputedStyle(brand);
               return {
@@ -3811,6 +4083,7 @@ browserTest(
                   document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
                 toolbarOverflowX: getComputedStyle(toolbar).overflowX,
+                actionRows,
                 actions,
                 brandWidth: brand.getBoundingClientRect().width,
                 brandDisplay: brandStyle.display,
@@ -3853,8 +4126,18 @@ browserTest(
         expect(popoutAction.hidden).toBe(true);
         expect(popoutAction.width).toBe(0);
       }
-      expect(viewportMeasurements.slice(0, 3).every((measurement) => measurement.toolbarOverflow > 0)).toBe(true);
       const measurementsByWidth = new Map(viewportMeasurements.map((measurement) => [measurement.width, measurement]));
+      // At 800px and below (DevTools docked on the right) the toolbar wraps
+      // onto more rows so every action is in view without sideways scrolling.
+      // Just past the breakpoint it keeps one row and scrolls sideways, which
+      // the focus and pointer checks below exercise at 801 and 1000px.
+      for (const measurement of viewportMeasurements.filter((entry) => entry.width <= 800)) {
+        expect(measurement.toolbarOverflow).toBe(0);
+        expect(measurement.actions.every((action) => action.hidden || action.fullyVisible)).toBe(true);
+        expect(measurement.actionRows).toBeGreaterThan(1);
+      }
+      expect(measurementsByWidth.get(801).toolbarOverflow).toBeGreaterThan(0);
+      expect(measurementsByWidth.get(801).actionRows).toBe(1);
       // The "for DevTools" sub-label hides only below the width where every
       // toolbar control still fits beside it (the full toolbar fits from
       // 1249px; 1254px adds margin for font-metric jitter). Wherever the
@@ -4120,8 +4403,10 @@ browserTest(
       );
       assertSynchronousToolbarFocusScroll(focusScrollTimingTrace);
 
+      // A locked toolbar scroll needs a toolbar that scrolls: 801px is the
+      // narrowest width that keeps one row.
       await cdp.send('Emulation.setDeviceMetricsOverride', {
-        width: 375,
+        width: 801,
         height: 800,
         deviceScaleFactor: 1,
         mobile: false,
@@ -4168,7 +4453,7 @@ browserTest(
           expect(traceEntry.id).toBe(expectedId);
           mutatedReverseTabTrace.push({
             ...traceEntry,
-            width: 375,
+            width: 801,
             direction: 'reverse',
           });
         }
@@ -4194,12 +4479,14 @@ browserTest(
       const pointerCases = [
         // Natural partial-visibility cases derive their viewport width from the
         // button's own measured midpoint, so brand or font metric changes can
-        // never silently push the cut line off the button.
-        { caseId: 'exportHarBtn@mid', actionId: 'exportHarBtn' },
-        { caseId: 'columnsBtn@mid', actionId: 'columnsBtn', referenceWidth: 600 },
+        // never silently push the cut line off the button. At 800px and below
+        // the toolbar wraps, so only buttons whose midpoint is past 800px can
+        // be cut by the edge.
+        { caseId: 'columnsBtn@mid', actionId: 'columnsBtn', referenceWidth: 1000 },
+        { caseId: 'settingsBtn@mid', actionId: 'settingsBtn', referenceWidth: 1000 },
         {
-          caseId: 'exportHarBtn@500-sub-4px',
-          width: 500,
+          caseId: 'exportHarBtn@1000-sub-4px',
+          width: 1000,
           actionId: 'exportHarBtn',
           forcedVisibleWidth: 2,
         },
@@ -4335,8 +4622,11 @@ browserTest(
               };
               window.__toolbarPointerProbeController.abort();
               document.querySelector('#${pointerCase.actionId}').style.transform = '';
-              if (document.querySelector('#dataSafetyDialog').open) {
-                document.querySelector('#dataSafetyDialog').close();
+              // Export opens the data-safety dialog and Settings its own dialog;
+              // Columns opens its menu. Close each so the next case starts clean.
+              for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+              if (document.querySelector('#columnsBtn').getAttribute('aria-expanded') === 'true') {
+                document.querySelector('#columnsBtn').click();
               }
               return measurement;
             })()`,
@@ -4350,7 +4640,7 @@ browserTest(
         ),
       ).toBe(true);
       expect(
-        pointerMeasurements.find((measurement) => measurement.caseId === 'exportHarBtn@500-sub-4px').visibleWidth,
+        pointerMeasurements.find((measurement) => measurement.caseId === 'exportHarBtn@1000-sub-4px').visibleWidth,
       ).toBe(2);
       expect(
         pointerMeasurements.map((measurement) => ({
@@ -4362,13 +4652,6 @@ browserTest(
         })),
       ).toEqual([
         {
-          caseId: 'exportHarBtn@mid',
-          actionId: 'exportHarBtn',
-          clickTargets: ['exportHarBtn'],
-          actionDeliveries: 1,
-          toolbarScrollLeft: 0,
-        },
-        {
           caseId: 'columnsBtn@mid',
           actionId: 'columnsBtn',
           clickTargets: ['columnsBtn'],
@@ -4376,7 +4659,14 @@ browserTest(
           toolbarScrollLeft: 0,
         },
         {
-          caseId: 'exportHarBtn@500-sub-4px',
+          caseId: 'settingsBtn@mid',
+          actionId: 'settingsBtn',
+          clickTargets: ['settingsBtn'],
+          actionDeliveries: 1,
+          toolbarScrollLeft: 0,
+        },
+        {
+          caseId: 'exportHarBtn@1000-sub-4px',
           actionId: 'exportHarBtn',
           clickTargets: ['exportHarBtn'],
           actionDeliveries: 1,
@@ -5142,15 +5432,16 @@ browserTest(
         await cdp.send('Emulation.setEmulatedMedia', {
           features: [{ name: 'prefers-color-scheme', value: theme.mediaColorScheme }],
         });
-        // 1200, not 800: the narrow widths in this matrix stack the workbench,
+        // 1400, not 800: the narrow widths in this matrix stack the workbench,
         // and at 800px of viewport the stacked details pane is short enough to
         // enter the short-pane column, where the inspector divider has no box
         // to focus or drag. The widths are the contract here; the height only
-        // has to keep every separator present, which 1200 does with room to
-        // spare at every width in the list.
+        // has to keep every separator present. At 320px the wrapped toolbar
+        // takes four rows and the stacked details 55% of what is left, so
+        // 1200 is no longer enough there; 1400 leaves room at every width.
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width,
-          height: 1200,
+          height: 1400,
           deviceScaleFactor: 1,
           mobile: false,
         });
@@ -7373,6 +7664,228 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+const SPA_NAVIGATION_INIT_SCRIPT = LIVE_CAPTURE_INIT_SCRIPT + `
+  localStorage.setItem('networkPlus.lang', 'en');
+  window.spaNavigationListeners = [];
+  window.spaStaleReads = 0;
+  window.spaHar = [];
+  window.spaResources = [];
+  window.spaResourceAnswers = [];
+  chrome.devtools.network.onNavigated = {
+    addListener(listener) { window.spaNavigationListeners.push(listener); },
+  };
+  chrome.devtools.network.getHAR = (callback) => setTimeout(() => callback({ entries: window.spaHar }), 0);
+  chrome.devtools.inspectedWindow = {
+    getResources: (callback) => window.spaResourceAnswers.push(() => callback(window.spaResources)),
+  };
+  window.spaEntry = (path, offset) => ({
+    startedDateTime: new Date(1704067200000 + offset).toISOString(),
+    time: 10,
+    request: { method: 'GET', url: 'https://example.test/spa/' + path, headers: [] },
+    response: { status: 200, headers: [], bodySize: 9, content: { size: 9, mimeType: 'text/plain' } },
+    timings: { wait: 10 },
+  });
+  // DevTools no longer knows these request ids after the URL change.
+  window.spaStale = (callback) => {
+    window.spaStaleReads += 1;
+    callback(null, '');
+  };
+`;
+
+browserTest(
+  'a URL change that keeps the page reads unread bodies back from DevTools page resources',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: SPA_NAVIGATION_INIT_SCRIPT,
+    });
+    const { cdp } = page;
+    const waitForState = async (predicate) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        if (await evaluate(cdp, predicate)) return true;
+        await delay(30);
+      }
+      return false;
+    };
+    const statusIs = (text) => waitForState(`document.getElementById('statusText').textContent === ${JSON.stringify(text)}`);
+    const showBody = (id) => evaluate(cdp, `document.getElementById('request-row-${id}').click();
+      document.getElementById('res-tab-body').click();`);
+    const bodyShows = (text) => waitForState(`document.getElementById('res-body').textContent.includes(${JSON.stringify(text)})`);
+    const answerResources = () => evaluate(cdp, 'window.spaResourceAnswers.splice(0).forEach((answer) => answer())');
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(() => {
+        // A URL fetched twice cannot name which request DevTools' resource
+        // holds, and neither can one the page fetches again while its body
+        // is read back.
+        const requests = [spaEntry('named', 0), spaEntry('repeated', 1), spaEntry('repeated', 2), spaEntry('reused', 3)];
+        window.spaHar = requests.slice();
+        window.spaResources = [
+          { url: requests[0].request.url, type: 'fetch', getContent: (callback) => callback('read back', '') },
+          { url: requests[1].request.url, type: 'fetch', getContent: (callback) => callback('ambiguous', '') },
+          {
+            url: requests[3].request.url,
+            type: 'fetch',
+            getContent(callback) {
+              const again = spaEntry('reused', 4);
+              window.spaHar.push(again);
+              window.__networkPlusLiveListener({ ...again, getContent: (read) => read('new reuse', '') });
+              callback('old reuse', '');
+            },
+          },
+        ];
+        for (const request of requests) window.__networkPlusLiveListener({ ...request, getContent: spaStale });
+        window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/next'));
+      })()`);
+      expect(await statusIs('Page navigated; kept 4 requests; 4 response bodies were not retrieved in time.')).toBe(true);
+      expect(await waitForState("document.querySelectorAll('#tbody tr[data-row-id]').length === 4")).toBe(true);
+      await showBody(1);
+      expect(await bodyShows('navigated away')).toBe(true);
+      // The selected request shows its body once DevTools answers, without
+      // another click.
+      await answerResources();
+      expect(await bodyShows('read back')).toBe(true);
+      expect(await statusIs('Page navigated; kept 5 requests; 3 response bodies were not retrieved in time.')).toBe(true);
+      for (const id of [2, 3, 4]) {
+        await showBody(id);
+        expect(await bodyShows('navigated away')).toBe(true);
+      }
+      // A request that ends between two samples gets its row at the next one.
+      expect(await waitForState("document.getElementById('request-row-5') !== null")).toBe(true);
+      await showBody(5);
+      expect(await bodyShows('new reuse')).toBe(true);
+
+      // A status shown after the navigation stays; the body still comes back.
+      await evaluate(cdp, `(() => {
+        const later = spaEntry('later', 5);
+        window.spaHar.push(later);
+        window.spaResources.push({ url: later.request.url, type: 'fetch', getContent: (callback) => callback('later ok!', '') });
+        window.__networkPlusLiveListener({ ...later, getContent: spaStale });
+        window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/later'));
+      })()`);
+      expect(await statusIs('Page navigated; kept 6 requests; 1 response bodies were not retrieved in time.')).toBe(true);
+      expect(await waitForState("document.getElementById('request-row-6') !== null")).toBe(true);
+      await evaluate(cdp, "document.getElementById('pauseBtn').click()");
+      expect(await statusIs('Paused')).toBe(true);
+      await showBody(6);
+      expect(await bodyShows('navigated away')).toBe(true);
+      await answerResources();
+      expect(await bodyShows('later ok!')).toBe(true);
+      expect(await evaluate(cdp, "document.getElementById('statusText').textContent")).toBe('Paused');
+      expect(await evaluate(cdp, 'window.spaStaleReads')).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a body read already under way when the URL changes is read back too',
+  async () => {
+    const page = await launchPanelPage({ executable: browserExecutable, initScript: SPA_NAVIGATION_INIT_SCRIPT });
+    const { cdp } = page;
+    const waitForState = async (predicate) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        if (await evaluate(cdp, predicate)) return true;
+        await delay(30);
+      }
+      return false;
+    };
+    const status = () => evaluate(cdp, "document.getElementById('statusText').textContent");
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(() => {
+        window.spaReads = [];
+        const request = spaEntry('in-flight', 0);
+        window.spaHar = [request];
+        window.spaResources = [{ url: request.request.url, type: 'fetch', getContent: (callback) => callback('in flight', '') }];
+        window.__networkPlusLiveListener({ ...request, getContent: (callback) => window.spaReads.push(callback) });
+      })()`);
+      expect(await waitForState('window.spaReads.length === 1')).toBe(true);
+      await evaluate(cdp, "window.spaNavigationListeners.forEach((listener) => listener('https://example.test/spa/next'))");
+      const navigated = await status();
+      expect(navigated).toMatch(/^Page navigated; kept 1 request/);
+      // DevTools answers the read after it forgot the request.
+      await evaluate(cdp, "window.spaReads.splice(0).forEach((callback) => callback(null, ''))");
+      expect(await waitForState("document.querySelectorAll('.response-body-issue-badge').length === 1")).toBe(true);
+      expect(await waitForState('window.spaResourceAnswers.length === 1')).toBe(true);
+      await evaluate(cdp, 'window.spaResourceAnswers.splice(0).forEach((answer) => answer())');
+      expect(await waitForState("document.querySelectorAll('.response-body-issue-badge').length === 0")).toBe(true);
+      await evaluate(cdp, `document.getElementById('request-row-1').click();
+        document.getElementById('res-tab-body').click();`);
+      expect(await waitForState("document.getElementById('res-body').textContent.includes('in flight')")).toBe(true);
+      expect(await status()).toBe(navigated);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the sorted column header stays pinned with the others while the rows scroll',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const headers = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        for (let i = 0; i < 200; i++) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + i).toISOString(),
+            time: 10,
+            request: { method: 'GET', url: 'https://example.test/sticky/' + i, headers: [] },
+            response: { status: i % 2 ? 200 : 404, headers: [], bodySize: 0, content: { size: 0, mimeType: 'text/plain' } },
+            timings: { wait: 10 },
+            getContent: (callback) => callback('', ''),
+          });
+        }
+        const wrap = document.getElementById('tableWrap');
+        if (!await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 200, 4000)) {
+          throw new Error('The rows did not arrive.');
+        }
+        document.querySelector('.title-row th[data-col-id="status"]').click();
+        if (!await waitFor(() => document.querySelector('.title-row th[data-col-id="status"].is-sorted'), 2000)) {
+          throw new Error('The Status column did not sort.');
+        }
+        wrap.scrollTop = wrap.scrollHeight;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const wrapTop = Math.round(wrap.getBoundingClientRect().top);
+        const sorted = document.querySelector('.title-row th[data-col-id="status"]');
+        const label = sorted.querySelector('.column-header-label').getBoundingClientRect();
+        const arrow = sorted.querySelector('.sort-indicator').getBoundingClientRect();
+        return {
+          scrolled: wrap.scrollTop > 1000,
+          tops: Array.from(document.querySelectorAll('.title-row th')).map((th) => [
+            th.dataset.colId,
+            Math.round(th.getBoundingClientRect().top) - wrapTop,
+          ]),
+          sortedDisplay: getComputedStyle(sorted).display,
+          gapAfterLabel: Math.round(arrow.left - label.right),
+          arrowWidth: Math.round(arrow.width),
+          arrowInside: arrow.right <= sorted.getBoundingClientRect().right,
+        };
+      })()`, true);
+      expect(headers.scrolled).toBe(true);
+      expect(headers.sortedDisplay).toBe('table-cell');
+      // Every header, the sorted one included, sits at the top of the grid.
+      expect(headers.tops).toEqual(headers.tops.map(([id]) => [id, 0]));
+      expect(headers.arrowInside).toBe(true);
+      expect(headers.gapAfterLabel).toBeGreaterThanOrEqual(0);
+      expect(headers.gapAfterLabel).toBeLessThanOrEqual(headers.arrowWidth);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
 browserTest(
   'request search finds archived response text outside the list filters and opens it without clearing them',
   async () => {
@@ -7406,7 +7919,7 @@ browserTest(
         input.dispatchEvent(new Event('input', { bubbles: true }));
         const count = document.querySelector('#searchCount');
         const notice = document.querySelector('#searchPanelNotice');
-        if (!await waitFor(() => count.textContent === '2 matches' && notice.textContent.includes('1 binary bodies'), 5000)) {
+        if (!await waitFor(() => count.textContent === '2 matches' && notice.textContent.includes('1 binary body'), 5000)) {
           throw new Error('Unexpected global search result: ' + count.textContent + ' ' + notice.textContent);
         }
         const searched = {
@@ -7450,6 +7963,80 @@ browserTest(
         displayedExportCount: '1',
       });
       expect(observed.restored).toEqual({ ids: ['1', '2'], filter: 'true' });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the search count and note read one item in the singular and the note reads Japanese in Japanese',
+  async () => {
+    const page = await launchPanelPage({ executable: browserExecutable, query: '?view=offline' });
+    try {
+      const observed = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const query = 'singular note marker';
+        const entry = (path, content) => ({
+          startedDateTime: '2026-01-15T12:00:00Z', time: 1,
+          request: { method: 'GET', url: 'https://example.test/' + path, headers: [] },
+          response: { status: 200, headers: [], content: { size: content.text.length, mimeType: 'text/plain', ...content } },
+          timings: { send: 0, wait: 1, receive: 0 },
+        });
+        const load = async (entries, name) => {
+          const transfer = new DataTransfer();
+          transfer.items.add(new File([JSON.stringify({ log: { version: '1.2', entries } })], name));
+          const fileInput = document.querySelector('#importFile');
+          fileInput.files = transfer.files;
+          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+          const rows = () => document.querySelectorAll('#tbody tr[data-row-id]').length;
+          if (!await waitFor(() => rows() === entries.length, 4000)) throw new Error('The HAR did not load: ' + rows());
+        };
+        const count = document.querySelector('#searchCount');
+        const notice = document.querySelector('#searchPanelNotice');
+        const search = async (expectedCount) => {
+          const input = document.querySelector('.search-keyword-input');
+          input.value = query;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          if (!await waitFor(() => count.textContent === expectedCount && notice.textContent.length > 0, 5000)) {
+            throw new Error('Unexpected search result: ' + count.textContent + ' | ' + notice.textContent);
+          }
+          return { count: count.textContent, notice: notice.textContent };
+        };
+        document.querySelector('#searchToggleBtn').click();
+        await load([
+          entry('hit', { text: query }),
+          entry('binary', { text: 'AAECAwQF', encoding: 'base64' }),
+        ], 'one.har');
+        const one = await search('1 match');
+        document.querySelector('#searchMatchesOnlyToggle').click();
+        await waitFor(() => notice.textContent.startsWith('Showing matches only'), 2000);
+        const oneMatchesOnly = notice.textContent;
+        const lang = document.getElementById('langSelect');
+        lang.value = 'ja';
+        lang.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        // The language change alone repaints the note; no new keystroke.
+        await waitFor(() => notice.textContent.startsWith('一致のみ表示中'), 2000);
+        const japanese = { count: count.textContent, notice: notice.textContent };
+        lang.value = 'en';
+        lang.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'en', 3000);
+        document.querySelector('#searchMatchesOnlyToggle').click();
+        await load([
+          entry('hit-a', { text: query }),
+          entry('hit-b', { text: query + ' again' }),
+          entry('binary-a', { text: 'AAECAwQF', encoding: 'base64' }),
+          entry('binary-b', { text: 'BQQDAgEA', encoding: 'base64' }),
+        ], 'two.har');
+        const two = await search('2 matches');
+        return { one, oneMatchesOnly, japanese, two };
+      })()`, true);
+      expect(observed.one).toEqual({ count: '1 match', notice: '1 body not searched · 1 binary body' });
+      expect(observed.oneMatchesOnly).toBe('Showing matches only · 1 body not searched · 1 binary body');
+      // The count beside the keywords stays English, like the request counter.
+      expect(observed.japanese).toEqual({ count: '1 match', notice: '一致のみ表示中 · 本文未検索 1 件 · 1 件はバイナリ本文' });
+      expect(observed.two).toEqual({ count: '2 matches', notice: '2 bodies not searched · 2 binary bodies' });
     } finally {
       await page.close();
     }
@@ -7901,6 +8488,848 @@ browserTest(
 );
 
 browserTest(
+  'event streams are recorded from DevTools own record by default and a pending fetch becomes its stream row',
+  async () => {
+    // Chrome's HAR lists EventSource and fetch event streams with their
+    // events, open or finished. No page wrapper and no reload are needed.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__harEntries = [];
+        window.__wrappers = [];
+        chrome.devtools.network.getHAR = (callback) => callback({ entries: window.__harEntries });
+        chrome.devtools.network.onNavigated = { addListener: () => {} };
+        chrome.devtools.inspectedWindow = { eval(source, callback) {
+          if (source.includes('function pageEventSourceWrapper')) window.__wrappers.push('sse');
+          if (source.includes('performance.timeOrigin')) callback(1000.5);
+          else if (callback) callback('[]');
+        } };
+        // DevTools listed this stream before the panel opened; it may have ended.
+        window.__harEntries.push({
+          startedDateTime: new Date(Date.now() - 60000).toISOString(), time: 30,
+          request: { method: 'GET', url: 'https://example.test/earlier', headers: [] },
+          response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/event-stream' } },
+          _resourceType: 'eventsource',
+          _eventSourceMessages: [{ time: (Date.now() - 59000) / 1000, eventName: 'message', eventId: '', data: 'old news' }],
+        });
+      `,
+    });
+    const phase = (body) => evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+      const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const cell = (row, id) => row.querySelector('[data-col-id="' + id + '"]').textContent.trim();
+      const view = () => rows().map((row) => [cell(row, 'method'), cell(row, 'status'), cell(row, 'path')].join(' '));
+      const byPath = (path) => rows().find((row) => cell(row, 'path') === path);
+      const events = async (path) => {
+        byPath(path).click();
+        await waitFor(() => false, 60);
+        document.querySelector('#res-tab-body').click();
+        await waitFor(() => false, 120);
+        return document.querySelector('#res-body').innerText.split('\\n').map((line) => line.trim())
+          .filter((line) => line.startsWith('↓')).map((line) => line.split(' ').slice(2).join(' '));
+      };
+      const nextStamp = async () => {
+        const mark = Date.now();
+        await waitFor(() => Date.now() > mark, 1000);
+        return Date.now();
+      };
+      const message = (data, eventName = 'message') => ({ time: Date.now() / 1000, eventName, eventId: '', data });
+      const live = (path, resourceType, extra = {}) => ({
+        startedDateTime: new Date().toISOString(), time: 0,
+        request: { method: resourceType === 'fetch' ? 'POST' : 'GET', url: 'https://example.test' + path, headers: [] },
+        response: { status: 0, headers: [], content: {} },
+        _resourceType: resourceType, ...extra,
+      });
+      const answer = (entry, messages) => Object.assign(entry, { time: 120,
+        response: { status: 200, statusText: 'OK', httpVersion: 'HTTP/1.1', headers: [],
+          content: { size: 0, mimeType: 'text/event-stream' } },
+        _eventSourceMessages: messages });
+      ${body}
+    })()`, true);
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      // A stream listed before the panel watched shows its status code, not
+      // Open, until an event arrives while it is watched.
+      expect(await phase(`
+        if (!await waitFor(() => view().length === 1, 4000)) throw new Error('No earlier stream row');
+        const settings = { option: document.querySelector('#sseCaptureOption').hidden,
+          help: document.querySelector('#sseCaptureHelp').textContent };
+        return { view: view(), events: await events('/earlier'), settings };
+      `)).toEqual({
+        view: ['SSE 200 /earlier'],
+        events: ['old news'],
+        settings: {
+          option: true,
+          help: "Event streams from EventSource and fetch are recorded from DevTools' own record, with no change to the page. " +
+            'A stream that began before DevTools was open appears after a reload. Events that arrive while recording is paused are left out.',
+        },
+      });
+
+      // An EventSource is a stream from its start; a fetch is pending until
+      // its response says event-stream, and then keeps its row and ID.
+      expect(await phase(`
+        window.__fetch = live('/fetch', 'fetch');
+        await nextStamp();
+        window.__source = live('/source', 'eventsource');
+        window.__harEntries.push(window.__fetch, window.__source);
+        if (!await waitFor(() => view().length === 3, 4000)) throw new Error('No new rows: ' + view());
+        const before = view();
+        const pendingId = byPath('/fetch').dataset.rowId;
+        answer(window.__fetch, [message('{"seq":1}')]);
+        answer(window.__source, [message('tick', 'update')]);
+        window.__harEntries[0]._eventSourceMessages.push(message('fresh news'));
+        if (!await waitFor(() => view().every((line) => line.startsWith('SSE Open')), 4000)) throw new Error('Not open: ' + view());
+        return { before, after: view(), sameId: byPath('/fetch').dataset.rowId === pendingId,
+          fetch: await events('/fetch'), source: await events('/source'), earlier: await events('/earlier') };
+      `)).toEqual({
+        before: ['SSE 200 /earlier', 'POST Pending /fetch', 'SSE Connecting /source'],
+        after: ['SSE Open /earlier', 'SSE Open /fetch', 'SSE Open /source'],
+        sameId: true,
+        fetch: ['{"seq":1}'],
+        source: ['update: tick'],
+        earlier: ['old news', 'fresh news'],
+      });
+
+      // Pause leaves out the events that arrive meanwhile.
+      expect(await phase(`
+        const pause = document.querySelector('#pauseBtn');
+        pause.click();
+        await nextStamp();
+        window.__fetch._eventSourceMessages.push(message('{"seq":2}'));
+        await waitFor(() => false, 1300);
+        pause.click();
+        await nextStamp();
+        window.__fetch._eventSourceMessages.push(message('{"seq":3}'));
+        // Two events of nine bytes each: the one sent while paused is not there.
+        if (!await waitFor(() => cell(byPath('/fetch'), 'size') === '18 B', 4000)) throw new Error('Size ' + cell(byPath('/fetch'), 'size'));
+        return events('/fetch');
+      `)).toEqual(['{"seq":1}', '{"seq":3}']);
+
+      // DevTools' finish closes the row; a page that closes its stream
+      // cancels the request, which is a close too. A stream that finished
+      // between two samples still gets its row and events.
+      expect(await phase(`
+        window.__networkPlusLiveListener({ ...window.__fetch, time: 1234 });
+        window.__networkPlusLiveListener({ ...window.__source, time: 900,
+          response: { ...window.__source.response, _error: 'net::ERR_ABORTED' } });
+        const quick = answer(live('/quick', 'eventsource'), [message('only one')]);
+        window.__networkPlusLiveListener(quick);
+        const failed = live('/failed', 'eventsource');
+        window.__networkPlusLiveListener({ ...failed, time: 5,
+          response: { status: 500, headers: [], content: { size: 0, mimeType: 'text/plain' } } });
+        if (!await waitFor(() => view().length === 5 && !view().some((line) => line.includes('Open /fetch')), 4000)) {
+          throw new Error('Not finished: ' + view());
+        }
+        return { view: view(), duration: cell(byPath('/fetch'), 'duration'), quick: await events('/quick'),
+          wrappers: window.__wrappers };
+      `)).toEqual({
+        view: ['SSE Open /earlier', 'SSE Closed /fetch', 'SSE Closed /source', 'SSE Closed /quick', 'SSE Error /failed'],
+        duration: '1.23 s',
+        quick: ['only one'],
+        wrappers: [],
+      });
+
+      // A stream it cannot bound stays an ordinary request: pending until
+      // DevTools reports its end, then a finished row.
+      expect(await phase(`
+        const path = '/long?' + 'q'.repeat(16 * 1024);
+        window.__long = live(path, 'fetch');
+        window.__harEntries.push(window.__long);
+        // A response body issue may mark the path once the request ends.
+        const long = () => rows().find((row) => cell(row, 'path').endsWith(path));
+        if (!await waitFor(long, 4000)) throw new Error('No long row');
+        answer(window.__long, [message('left out')]);
+        await waitFor(() => false, 1300);
+        const shown = () => [cell(long(), 'method'), cell(long(), 'status')].join(' ');
+        const open = shown();
+        window.__networkPlusLiveListener({ ...window.__long, time: 50 });
+        if (!await waitFor(() => shown() === 'POST 200', 4000)) throw new Error('Still ' + shown());
+        return { open, rows: view().length };
+      `)).toEqual({ open: 'POST Pending', rows: 6 });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'requests take their IDs in the order they started, wherever a sample finds them',
+  async () => {
+    // DevTools reports a request's end but not its start. A request that
+    // starts and ends between two samples still takes its ID in start order.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__harEntries = [];
+        window.__samples = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__samples += 1;
+          callback({ entries: window.__harEntries });
+        };
+        chrome.devtools.network.onNavigated = { addListener: () => {} };
+      `,
+    });
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const cell = (row, id) => row.querySelector('[data-col-id="' + id + '"]').textContent.trim();
+        const view = () => rows().map((row) => [row.dataset.rowId, cell(row, 'status'), cell(row, 'path')].join(' '));
+        const nextStamp = async () => {
+          const mark = Date.now();
+          await waitFor(() => Date.now() > mark, 1000);
+          return Date.now();
+        };
+        const request = (path, start, done) => ({
+          startedDateTime: new Date(start).toISOString(), time: done ? 20 : 0,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: done
+            ? { status: 200, statusText: 'OK', httpVersion: 'HTTP/1.1', headers: [], content: { size: 2, mimeType: 'text/plain', text: 'ok' } }
+            : { status: 0, headers: [], content: {} },
+        });
+        // Right after a sample, a slow request starts, then a quick one that
+        // ends before the next regular sample.
+        const samples = window.__samples;
+        if (!await waitFor(() => window.__samples > samples, 2000)) throw new Error('No sample');
+        const slow = request('/slow', await nextStamp(), false);
+        const quick = request('/quick', await nextStamp(), true);
+        window.__harEntries.push(slow, quick);
+        window.__networkPlusLiveListener(quick);
+        const ended = Date.now();
+        if (!await waitFor(() => view().length === 2, 3000)) throw new Error('Rows: ' + view());
+        const shownAfter = Date.now() - ended;
+        const ordered = view();
+        // A request that ends just before Clear is cleared with the rest, and
+        // Undo brings it back.
+        const late = request('/late', await nextStamp(), true);
+        window.__harEntries.push(late);
+        window.__networkPlusLiveListener(late);
+        document.querySelector('#clearBtn').click();
+        const cleared = view();
+        document.querySelector('#undoClearBtn').click();
+        if (!await waitFor(() => view().length === 3, 3000)) throw new Error('Undo: ' + view());
+        return { ordered, soon: shownAfter < 900, cleared, restored: view().map((line) => line.split(' ').slice(1).join(' ')) };
+      })()`, true);
+      expect(result).toEqual({
+        ordered: ['1 Pending /slow', '2 200 /quick'],
+        soon: true,
+        cleared: [],
+        restored: ['Pending /slow', '200 /quick', '200 /late'],
+      });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+// The request search narrows the list to a request; inside it, every
+// occurrence is painted with the CSS Custom Highlight API (no <mark>, so the
+// panes' text nodes stay whole), the tabs that hold one carry a dot, and the
+// details header steps through them in tab order, switching tabs and
+// scrolling each one into view.
+browserTest(
+  'request search keywords are highlighted across the detail panes and stepped through in tab order',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const errors = [];
+    cdp.onEvent('Runtime.exceptionThrown', ({ exceptionDetails }) => {
+      errors.push(exceptionDetails.exception?.description || exceptionDetails.text);
+    });
+    const read = () => evaluate(cdp, `(() => {
+      const current = CSS.highlights.get('np-keyword-current');
+      const range = current ? [...current][0] : null;
+      let visible = null;
+      if (range) {
+        const rect = range.getBoundingClientRect();
+        const scroller = range.startContainer.parentElement.closest('.tab-content-area');
+        const box = scroller.getBoundingClientRect();
+        visible = rect.height > 0 && rect.top >= box.top && rect.bottom <= box.bottom;
+      }
+      return {
+        painted: [...CSS.highlights.keys()].filter((name) => name.startsWith('np-keyword-'))
+          .map((name) => [name, CSS.highlights.get(name).size]).sort(),
+        tabs: [...document.querySelectorAll('#details .tab-btn[data-search-hits]')]
+          .map((button) => [button.id, button.dataset.searchHits, button.getAttribute('aria-description')]),
+        navHidden: document.querySelector('#detailsSearchNav').hidden,
+        count: document.querySelector('#detailsSearchCount').textContent,
+        announced: document.querySelector('#detailsSearchStatus').textContent,
+        stepDisabled: document.querySelector('#detailsSearchNext').disabled,
+        marks: document.querySelectorAll('#details .tab-pane mark').length,
+        selected: [...document.querySelectorAll('#details .tab-btn[data-tab][aria-selected="true"]')].map((button) => button.id),
+        current: range && {
+          text: range.toString(),
+          pane: range.startContainer.parentElement.closest('.tab-pane').id,
+          clamped: !!range.startContainer.parentElement.closest('.val--clamped'),
+          visible,
+        },
+      };
+    })()`);
+    const search = (query) => evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+      const input = document.querySelector('.search-keyword-input');
+      input.value = ${JSON.stringify(query)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor(() => false, 400);
+      return true;
+    })()`, true);
+    const step = (direction, times = 1) => evaluate(cdp, `(() => {
+      for (let index = 0; index < ${times}; index++) document.querySelector('#detailsSearch${direction}').click();
+      return true;
+    })()`);
+    const selectRow = (index) => evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+      document.querySelectorAll('#tbody tr[data-row-id]')[${index}].click();
+      await waitFor(() => false, 100);
+      return true;
+    })()`, true);
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const responseBody = JSON.stringify({
+        filler: Array.from({ length: 120 }, (_, index) => 'line ' + index),
+        deep: { session: { token: 'abc-session-token' } },
+      }, null, 2);
+      const plainBody = 'token '.repeat(1600);
+      await evaluate(cdp, `(() => {
+        window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 25,
+          request: {
+            method: 'POST', url: 'https://api.example.test/v1/login?token_hint=1',
+            headers: [
+              { name: 'X-Auth-Token', value: 'secret' },
+              { name: 'Content-Type', value: 'application/json' },
+              // Past KV_CLAMP_CHARS: four lines show, the match is below them.
+              { name: 'X-Trace', value: 'x'.repeat(600) + '-token' },
+            ],
+            postData: { mimeType: 'application/json', text: '{"username":"ada","remember_token":true}' },
+          },
+          response: { status: 200, headers: [{ name: 'Content-Type', value: 'application/json' }],
+            content: { size: ${responseBody.length}, mimeType: 'application/json' } },
+          getContent(callback) { callback(${JSON.stringify(responseBody)}, ''); },
+        });
+        window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 25,
+          request: { method: 'GET', url: 'https://api.example.test/v1/many', headers: [] },
+          response: { status: 200, headers: [{ name: 'Content-Type', value: 'text/plain' }],
+            content: { size: ${plainBody.length}, mimeType: 'text/plain' } },
+          getContent(callback) { callback(${JSON.stringify(plainBody)}, ''); },
+        });
+        document.querySelector('#searchToggleBtn').click();
+        return true;
+      })()`);
+      await search('token');
+      await selectRow(0);
+      await settleLayout(cdp);
+      const initial = await read();
+      expect(initial).toMatchObject({
+        navHidden: false,
+        count: '13 matches',
+        announced: '',
+        stepDisabled: false,
+        marks: 0,
+        current: null,
+        painted: [['np-keyword-0', 13]],
+      });
+      expect(initial.tabs).toEqual([
+        ['req-tab-headers', '3', '3 search matches in this tab'],
+        ['req-tab-body', '1', '1 search match in this tab'],
+        ['req-tab-query', '1', '1 search match in this tab'],
+        ['req-tab-raw', '4', '4 search matches in this tab'],
+        ['res-tab-body', '2', '2 search matches in this tab'],
+        ['res-tab-raw', '2', '2 search matches in this tab'],
+      ]);
+
+      // Headers first, then the next tab with a match: the tab is opened by
+      // the step and the match is the current one, scrolled into its pane.
+      await step('Next');
+      expect(await read()).toMatchObject({
+        count: '1 / 13',
+        announced: '1 / 13',
+        current: { text: 'token', pane: 'req-headers', visible: true },
+        painted: [['np-keyword-0', 13], ['np-keyword-current', 1]],
+      });
+      // The X-Trace match sits past the value's four-line clamp; the step
+      // unclamps that value and nothing else.
+      await step('Next', 2);
+      expect(await read()).toMatchObject({
+        count: '3 / 13',
+        current: { text: 'token', pane: 'req-headers', clamped: false, visible: true },
+      });
+      await step('Next');
+      expect(await read()).toMatchObject({
+        count: '4 / 13',
+        selected: ['req-tab-body', 'res-tab-headers'],
+        current: { text: 'token', pane: 'req-body', visible: true },
+      });
+      // The response body's match sits past 120 lines of filler.
+      await step('Next', 6);
+      expect(await read()).toMatchObject({
+        count: '10 / 13',
+        selected: ['req-tab-raw', 'res-tab-body'],
+        current: { text: 'token', pane: 'res-body', visible: true },
+      });
+      await step('Next', 3);
+      expect((await read()).count).toBe('13 / 13');
+      await step('Next');
+      expect(await read()).toMatchObject({ count: '1 / 13', current: { pane: 'req-headers' } });
+      await step('Prev');
+      expect(await read()).toMatchObject({ count: '13 / 13', current: { pane: 'res-raw', visible: true } });
+
+      // The Body/Raw pane search splits text nodes with its <mark>s; the
+      // keyword ranges follow the re-rendered text, and the current match
+      // stays the same occurrence.
+      const paneSearch = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const input = document.querySelector('#res-raw .pane-search-input');
+        input.value = 'session';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await waitFor(() => document.querySelectorAll('#res-raw mark.pane-search-hit').length > 0, 600);
+        // Live ranges into split nodes shrink or shift until the next frame's
+        // pass replaces them.
+        await waitFor(() => [...CSS.highlights.get('np-keyword-0')]
+          .every((range) => range.startContainer.isConnected && range.toString().toLowerCase() === 'token'), 600);
+        const ranges = [...CSS.highlights.get('np-keyword-0')];
+        const current = [...CSS.highlights.get('np-keyword-current')][0];
+        return {
+          marks: document.querySelectorAll('#res-raw mark.pane-search-hit').length,
+          texts: [...new Set(ranges.map((range) => range.toString().toLowerCase()))],
+          connected: ranges.every((range) => range.startContainer.isConnected),
+          size: ranges.length,
+          count: document.querySelector('#detailsSearchCount').textContent,
+          // "abc-session-token": the pane search's mark now sits right in
+          // front of the current match's text node.
+          current: [current.startContainer.previousSibling?.textContent, current.toString()],
+        };
+      })()`, true);
+      expect(paneSearch).toEqual({
+        marks: 2, texts: ['token'], connected: true, size: 13, count: '13 / 13', current: ['session', 'token'],
+      });
+
+      // Match case drops the two "Token" spellings of X-Auth-Token.
+      await evaluate(cdp, "document.querySelector('#searchOptCaseBtn').click()");
+      await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE} await waitFor(() => false, 400); return true; })()`, true);
+      expect(await read()).toMatchObject({ count: '11 matches', current: null });
+      await evaluate(cdp, "document.querySelector('#searchOptCaseBtn').click()");
+      await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE} await waitFor(() => false, 400); return true; })()`, true);
+
+      // Another request starts from its own count. A pane past the hit cap
+      // says so instead of passing the cap off as the whole count.
+      await selectRow(1);
+      const many = await read();
+      expect(many).toMatchObject({ navHidden: false, current: null });
+      expect(many.count).toMatch(/^[\d,]+\+ matches$/);
+      expect(many.tabs).toContainEqual(['res-tab-raw', '1500', '1,500+ search matches in this tab']);
+      await selectRow(0);
+      expect(await read()).toMatchObject({ count: '13 matches', current: null });
+
+      // A keyword with no match leaves no dots, no ranges and no header control.
+      await search('nothing-matches-this');
+      expect(await read()).toMatchObject({ navHidden: true, tabs: [], painted: [] });
+      await search('example');
+      expect(await read()).toMatchObject({ navHidden: false, count: '1 match', tabs: [['req-tab-headers', '1', '1 search match in this tab']] });
+      await search('');
+      expect(await read()).toMatchObject({ navHidden: true, tabs: [], painted: [] });
+
+      // The comparison covers the panes, so their highlights go with it.
+      await search('token');
+      expect((await read()).painted).toEqual([['np-keyword-0', 13]]);
+      const compared = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        // A click can repaint the rows, so each gesture looks its row up again.
+        const row = (index) => document.querySelectorAll('#tbody tr[data-row-id]')[index];
+        row(0).click();
+        for (const index of [0, 1]) row(index).dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        row(0).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 100 }));
+        const compare = [...document.querySelectorAll('.context-menu-item')]
+          .find((item) => item.textContent === 'Compare 2 selected requests');
+        if (!compare) return [...document.querySelectorAll('.context-menu-item')].map((item) => item.textContent);
+        compare.click();
+        return waitFor(() => !document.querySelector('#comparePanel').hidden, 1000);
+      })()`, true);
+      expect(compared).toBe(true);
+      expect(await read()).toMatchObject({ navHidden: true, tabs: [], painted: [] });
+      await evaluate(cdp, "document.querySelector('.compare-close-btn').click()");
+      await selectRow(0);
+      expect(await read()).toMatchObject({ navHidden: false, count: '13 matches' });
+
+      // Closing the details drops the highlights with it.
+      await evaluate(cdp, "document.querySelector('#detailsCloseBtn').click()");
+      expect(await read()).toMatchObject({ navHidden: true, tabs: [], painted: [] });
+      expect(errors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+// The message search keeps the messages that match; the match itself is
+// painted in each preview and, once a step opens the message, in its payload.
+browserTest(
+  'WebSocket message search highlights the matched text and steps into the opened payload',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');" + `
+        window.__harEntries = [];
+        chrome.devtools.network.getHAR = (callback) => callback({ entries: window.__harEntries });
+        window.__wsNavigated = [];
+        chrome.devtools.network.onNavigated = { addListener: (listener) => window.__wsNavigated.push(listener) };
+        chrome.devtools.inspectedWindow = { eval(_expression, callback) { callback('[]'); } };
+      `,
+    });
+    const { cdp } = page;
+    const read = () => evaluate(cdp, `(() => {
+      const all = CSS.highlights.get('np-ws-search');
+      const current = CSS.highlights.get('np-ws-search-current');
+      const range = current ? [...current][0] : null;
+      return {
+        texts: all ? [...all].map((hit) => hit.toString()) : [],
+        current: range && {
+          text: range.toString(),
+          inPayload: !!range.startContainer.parentElement.closest('.ws-message-payload'),
+          open: range.startContainer.parentElement.closest('details').open,
+        },
+      };
+    })()`);
+    try {
+      const opened = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const capture = document.querySelector('#wsCaptureBtn');
+        if (!await waitFor(() => capture.getAttribute('aria-pressed') === 'true', 2000)) return 'capture off';
+        const start = Date.now();
+        await waitFor(() => Date.now() > start + 5, 100);
+        window.__wsNavigated.forEach((listener) => listener('https://example.test'));
+        const stamp = Date.now() + 5;
+        const frame = (type, data) => ({ type, opcode: 1, time: stamp / 1000, data });
+        window.__harEntries = [{
+          startedDateTime: new Date(stamp).toISOString(), time: 0,
+          request: { method: 'GET', url: 'wss://example.test/messages',
+            headers: [{ name: 'Sec-WebSocket-Key', value: 'A'.repeat(22) + '==' }] },
+          response: { status: 101, headers: [], content: {} },
+          _webSocketMessages: [
+            frame('send', 'hello Needle world'),
+            frame('receive', 'nothing to see'),
+            frame('receive', JSON.stringify({ id: 1, payload: { label: 'needle in json' } })),
+          ],
+        }];
+        const rows = () => document.querySelectorAll('#tbody tr[data-row-id]');
+        if (!await waitFor(() => rows().length === 1, 3000)) return 'no row';
+        rows()[0].click();
+        if (!await waitFor(() => document.querySelectorAll('.ws-message-list .ws-message').length === 3, 3000)) return 'no messages';
+        document.querySelector('#ws-message-search-toggle').click();
+        const input = document.querySelector('#ws-message-query');
+        input.value = 'needle';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await waitFor(() => document.querySelectorAll('.ws-message-list .ws-message:not([hidden])').length === 2, 2000);
+        // Hits are painted on the next frame after the list renders.
+        if (!await waitFor(() => CSS.highlights.get('np-ws-search')?.size === 2, 1000)) return 'not painted';
+        return 'ok';
+      })()`, true);
+      expect(opened).toBe('ok');
+      expect(await read()).toEqual({ texts: ['Needle', 'needle'], current: null });
+
+      await evaluate(cdp, "document.querySelector('#ws-message-next').click()");
+      await delay(200);
+      expect(await read()).toEqual({
+        texts: ['Needle', 'Needle', 'needle'],
+        current: { text: 'Needle', inPayload: true, open: true },
+      });
+      await evaluate(cdp, "document.querySelector('#ws-message-next').click()");
+      await delay(200);
+      expect((await read()).current).toEqual({ text: 'needle', inPayload: true, open: true });
+
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#ws-message-query');
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await delay(200);
+      expect(await read()).toEqual({ texts: [], current: null });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a same-document URL change keeps open WebSocket and SSE rows, and a new document still ends them',
+  async () => {
+    // DevTools reports pushState, replaceState and fragment changes through
+    // onNavigated too. The panel tells them apart by performance.timeOrigin.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__queues = { ws: [], sse: [] };
+        window.__navigation = [];
+        window.__origin = 1000.25;
+        window.__holdOrigin = false;
+        window.__heldOrigins = [];
+        window.__failReads = 0;
+        window.__wrapperless = false;
+        window.__holdDrains = false;
+        window.__heldDrains = [];
+        window.__drains = 0;
+        window.__wrappers = [];
+        chrome.devtools.network.onNavigated = { addListener: (listener) => window.__navigation.push(listener) };
+        chrome.devtools.inspectedWindow = { eval(source, callback) {
+          if (source.includes('function pageDrainStream')) {
+            window.__drains += 1;
+            const wire = JSON.stringify(window.__queues[source.includes('__networkPlusSSE__') ? 'sse' : 'ws'].splice(0));
+            if (window.__holdDrains) window.__heldDrains.push(() => callback(wire));
+            else callback(wire);
+          } else if (source.includes('performance.timeOrigin')) {
+            // The second read after an unanswered check names only a page
+            // that has the wrappers; __wrapperless stands for one without.
+            const wrappedOnly = source !== 'performance.timeOrigin';
+            const answer = (origin) => {
+              if (origin === 'error') callback(undefined, { isException: true, value: 'The inspected page is unavailable' });
+              else callback(wrappedOnly && window.__wrapperless ? null : origin);
+            };
+            if (window.__failReads > 0) {
+              window.__failReads -= 1;
+              answer('error');
+            } else if (window.__holdOrigin) window.__heldOrigins.push(answer);
+            else answer(window.__origin);
+          } else {
+            if (source.includes('function pageWebSocketWrapper')) window.__wrappers.push('ws');
+            if (source.includes('function pageEventSourceWrapper')) window.__wrappers.push('sse');
+            if (callback) callback(undefined);
+          }
+        } };
+      `,
+    });
+    // Each phase is its own evaluation so none nears the CDP command timeout.
+    const phase = (body) => evaluate(page.cdp, `(async () => {
+      const { sleep, waitFor, states, messages, push, open, navigate, holdOneDrainEach } = window.__phase;
+      ${body}
+    })()`, true);
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      await evaluate(page.cdp, `(() => {${WAIT_FOR_IN_PAGE}
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const states = () => rows().map((row) => row.querySelector('[data-col-id="status"]').textContent);
+        // The WebSocket row lists its frames under Messages; the SSE row
+        // keeps them as a transcript in the response Body.
+        const messages = async (index) => {
+          rows()[index].click();
+          await sleep(50);
+          if (index % 2 === 0) {
+            document.querySelector('#ws-tab-messages').click();
+            await sleep(50);
+            return Array.from(document.querySelectorAll('.ws-message-list .ws-message-snippet'), (item) => item.textContent);
+          }
+          document.querySelector('#res-tab-body').click();
+          await sleep(100);
+          return document.querySelector('#res-body').innerText.split('\\n').map((line) => line.trim())
+            .filter((line) => line.startsWith('↓')).map((line) => line.split(' ').slice(2).join(' '));
+        };
+        const push = (socketId, events) => {
+          for (const event of events) {
+            const at = Date.now();
+            window.__queues.ws.push({ socketId, at, ...event,
+              ...(event.url ? { url: 'wss://capture.example.test/socket/' + socketId } : {}) });
+            window.__queues.sse.push({ socketId, at, ...event,
+              ...(event.url ? { url: 'https://capture.example.test/events/' + socketId } : {}) });
+          }
+        };
+        const open = (socketId) => push(socketId, [{ kind: 'ws-open-attempt', url: true }, { kind: 'ws-open' },
+          { kind: 'ws-received', preview: 'before ' + socketId }]);
+        const navigate = () => window.__navigation.forEach((listener) => listener('https://capture.example.test/chat/next'));
+        const holdOneDrainEach = async () => {
+          window.__holdDrains = true;
+          if (!await waitFor(() => window.__heldDrains.length >= 2, 3000)) throw new Error('No drain was in flight');
+          window.__holdDrains = false;
+        };
+        window.__phase = { sleep, waitFor, states, messages, push, open, navigate, holdOneDrainEach };
+        return true;
+      })()`);
+      expect(await phase(`
+        const capture = document.querySelector('#wsCaptureBtn');
+        if (!await waitFor(() => !capture.hidden, 3000)) throw new Error('Stream capture is unavailable');
+        if (capture.getAttribute('aria-pressed') !== 'true') capture.click();
+        const sse = document.querySelector('#sseCaptureToggle');
+        sse.checked = true;
+        sse.dispatchEvent(new Event('change', { bubbles: true }));
+        open(1);
+        await waitFor(() => states().join() === 'Open,Open', 4000);
+        window.__wrappersBefore = window.__wrappers.length;
+        return states();
+      `)).toEqual(['Open', 'Open']);
+
+      // The same document: a drain answered during the check, and anything
+      // the page queued meanwhile, still reaches the open rows.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'in flight' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        push(1, [{ kind: 'ws-received', preview: 'during check' }]);
+        const drainsAtCheck = window.__drains;
+        await sleep(1300);
+        return { drains: window.__drains - drainsAtCheck, states: states() };
+      `)).toEqual({ drains: 0, states: ['Open', 'Open'] });
+      expect(await phase(`
+        window.__holdOrigin = false;
+        window.__heldOrigins.splice(0).forEach((answer) => answer(window.__origin));
+        let tries = 0;
+        while (tries < 30 && !(await messages(0)).includes('during check')) tries += 1;
+        while (tries < 60 && !(await messages(1)).includes('during check')) tries += 1;
+        return { states: states(), ws: await messages(0), sse: await messages(1),
+          wrappers: window.__wrappers.length - window.__wrappersBefore };
+      `)).toEqual({
+        states: ['Open', 'Open'],
+        ws: ['before 1', 'in flight', 'during check'],
+        sse: ['before 1', 'in flight', 'during check'],
+        wrappers: 0,
+      });
+
+      // Back-to-back navigations: only the latest check decides, and it takes
+      // over the drain answer the earlier one held.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'two checks' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        navigate();
+        const reads = window.__heldOrigins.splice(0);
+        window.__holdOrigin = false;
+        reads[0](9999.5);
+        await sleep(100);
+        const afterEarlier = states();
+        reads[1](window.__origin);
+        let tries = 0;
+        while (tries < 30 && !(await messages(0)).includes('two checks')) tries += 1;
+        while (tries < 60 && !(await messages(1)).includes('two checks')) tries += 1;
+        return { reads: reads.length, afterEarlier, states: states(), ws: await messages(0), sse: await messages(1) };
+      `)).toEqual({
+        reads: 2,
+        afterEarlier: ['Open', 'Open'],
+        states: ['Open', 'Open'],
+        ws: ['before 1', 'in flight', 'during check', 'two checks'],
+        sse: ['before 1', 'in flight', 'during check', 'two checks'],
+      });
+
+      // A new document: its open rows end, and an answer that was in flight
+      // for the old document is dropped.
+      expect(await phase(`
+        push(1, [{ kind: 'ws-received', preview: 'old document' }]);
+        await holdOneDrainEach();
+        window.__holdOrigin = true;
+        navigate();
+        window.__heldDrains.splice(0).forEach((release) => release());
+        window.__origin = 2000.5;
+        window.__holdOrigin = false;
+        window.__heldOrigins.splice(0).forEach((answer) => answer(window.__origin));
+        await waitFor(() => states().join() === 'Navigated,Navigated', 3000);
+        return { states: states(), ws: await messages(0), sse: await messages(1),
+          wrappers: window.__wrappers.slice(window.__wrappersBefore) };
+      `)).toEqual({
+        states: ['Navigated', 'Navigated'],
+        ws: ['before 1', 'in flight', 'during check', 'two checks'],
+        sse: ['before 1', 'in flight', 'during check', 'two checks'],
+        wrappers: ['ws', 'sse'],
+      });
+
+      // A failed read, a non-number and a check that never answers each count
+      // as a new document. After the failed read and the timeout, a second
+      // read names the new document, so its rows survive the next URL change.
+      expect(await phase(`
+        open(2);
+        await waitFor(() => states().slice(2).join() === 'Open,Open', 4000);
+        window.__origin = 2500.5;
+        window.__failReads = 1;
+        navigate();
+        await waitFor(() => states().slice(2).join() === 'Navigated,Navigated', 3000);
+        const failed = states().slice(2);
+        open(3);
+        await waitFor(() => states().slice(4).join() === 'Open,Open', 4000);
+        navigate();
+        await sleep(300);
+        return { failed, next: states().slice(4) };
+      `)).toEqual({ failed: ['Navigated', 'Navigated'], next: ['Open', 'Open'] });
+      expect(await phase(`
+        window.__origin = '2500.5';
+        navigate();
+        await waitFor(() => states().slice(4).join() === 'Navigated,Navigated', 3000);
+        return states().slice(4);
+      `)).toEqual(['Navigated', 'Navigated']);
+      expect(await phase(`
+        window.__origin = 3000.75;
+        navigate();
+        await sleep(200);
+        open(4);
+        await waitFor(() => states().slice(6).join() === 'Open,Open', 4000);
+        window.__holdOrigin = true;
+        navigate();
+        await sleep(500);
+        return states().slice(6);
+      `)).toEqual(['Open', 'Open']);
+      expect(await phase(`
+        await waitFor(() => states().slice(6).join() === 'Navigated,Navigated', 4000);
+        const timedOut = states().slice(6);
+        window.__holdOrigin = false;
+        const reads = window.__heldOrigins.splice(0);
+        reads.forEach((answer) => answer(window.__origin));
+        await sleep(200);
+        return { timedOut, reads: reads.length, all: states() };
+      `)).toEqual({ timedOut: ['Navigated', 'Navigated'], reads: 2, all: Array(8).fill('Navigated') });
+
+      // The late answer leaves nothing behind: drains resume for new rows,
+      // and the second read lets them survive the next URL change.
+      expect(await phase(`
+        open(5);
+        await waitFor(() => states().slice(8).join() === 'Open,Open', 4000);
+        navigate();
+        await sleep(300);
+        return { states: states().slice(8), ws: await messages(8), sse: await messages(9) };
+      `)).toEqual({ states: ['Open', 'Open'], ws: ['before 5'], sse: ['before 5'] });
+
+      // The second read counts only a page that has the wrappers, and only
+      // if no navigation was reported before it answered. Otherwise the
+      // document stays unknown and the next URL change ends the rows.
+      expect(await phase(`
+        window.__failReads = 1;
+        window.__wrapperless = true;
+        navigate();
+        await waitFor(() => states().slice(8).join() === 'Navigated,Navigated', 3000);
+        window.__wrapperless = false;
+        open(6);
+        await waitFor(() => states().slice(10).join() === 'Open,Open', 4000);
+        navigate();
+        await waitFor(() => states().slice(10).join() === 'Navigated,Navigated', 3000);
+        return states().slice(8);
+      `)).toEqual(Array(4).fill('Navigated'));
+      expect(await phase(`
+        open(7);
+        await waitFor(() => states().slice(12).join() === 'Open,Open', 4000);
+        window.__failReads = 1;
+        window.__holdOrigin = true;
+        navigate();
+        await waitFor(() => states().slice(12).join() === 'Navigated,Navigated', 3000);
+        open(8);
+        await waitFor(() => states().slice(14).join() === 'Open,Open', 4000);
+        navigate();
+        const reads = window.__heldOrigins.splice(0);
+        window.__holdOrigin = false;
+        reads.forEach((answer) => answer(window.__origin));
+        await waitFor(() => states().slice(14).join() === 'Navigated,Navigated', 3000);
+        return { reads: reads.length, states: states().slice(12) };
+      `)).toEqual({ reads: 2, states: Array(4).fill('Navigated') });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'pending requests update the same row and remain consistent across Clear and Undo',
   async () => {
     const page = await launchPanelPage({
@@ -7951,6 +9380,1783 @@ browserTest(
       expect(result.pendingAfterUndo).toEqual([['1', 'Pending']]);
       expect(result.clearedAfterCompletion).toEqual([]);
       expect(result.undone).toEqual([['1', '200']]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'requests DevTools finished before the panel opened are seeded once and finish in place',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        const startedAt = Date.now() - 5000;
+        const at = (offset) => new Date(startedAt + offset).toISOString();
+        const entry = (offset, url, status, extra) => ({
+          startedDateTime: at(offset), time: status ? 40 : 0,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: status ? 'OK' : '', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {}, ...extra,
+        });
+        window.__streaming = entry(300, 'https://example.test/download', 200);
+        window.__harEntries = [
+          entry(0, 'https://example.test/', 200),
+          entry(100, 'https://example.test/app.js', 200),
+          entry(200, 'https://example.test/waiting', 0),
+          window.__streaming,
+          entry(400, 'wss://example.test/socket', 101),
+          { ...entry(500, 'https://example.test/events', 200),
+            response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/event-stream' } } },
+          entry(600, 'https://example.test/twice', 200),
+          entry(600, 'https://example.test/twice', 200),
+          { ...entry(700, 'https://example.test/refused', 0), time: 1, response: { status: 0, headers: [], content: {}, _error: 'net::ERR_CONNECTION_REFUSED' } },
+        ];
+        window.__harPolls = 0;
+        // DevTools answers getHAR asynchronously, after init has finished.
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const values = () => rows().map((row) => [
+          row.dataset.rowId,
+          row.querySelector('[data-col-id="path"]').title,
+          row.querySelector('[data-col-id="status"]').textContent,
+        ]);
+        const duration = (id) => document.querySelector('#tbody tr[data-row-id="' + id + '"] [data-col-id="duration"]').textContent;
+        await waitFor(() => rows().length >= 7, 3000);
+        // IDs follow the start order, the request still waiting included.
+        const seededDuration = duration('4');
+        const seeded = values().filter(([, path]) => path !== '/waiting');
+        const waiting = values().filter(([, path]) => path === '/waiting');
+        const status = document.querySelector('#statusText').textContent;
+        const polls = window.__harPolls;
+        await waitFor(() => window.__harPolls >= polls + 2, 3000);
+        const afterPolls = values();
+        window.__networkPlusLiveListener({ ...window.__streaming, time: 900,
+          response: { ...window.__streaming.response, content: { size: 9, mimeType: 'text/plain' } } });
+        window.__networkPlusLiveListener({ ...window.__harEntries[6], time: 80 });
+        window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 12,
+          request: { method: 'GET', url: 'https://example.test/later', headers: [] },
+          response: { status: 204, headers: [], content: { size: 0 } }, timings: {},
+        });
+        await waitFor(() => rows().length === afterPolls.length + 1 && duration('4') !== seededDuration, 3000);
+        return { seeded, waiting, status, afterPolls, finished: values(), durations: [seededDuration, duration('4')] };
+      })()`, true);
+      expect(result.seeded).toEqual([
+        ['1', '/', '200'],
+        ['2', '/app.js', '200'],
+        ['4', '/download', '200'],
+        ['5', '/twice', '200'],
+        ['6', '/twice', '200'],
+        ['7', '/refused', 'Failed'],
+      ]);
+      expect(result.waiting).toEqual([['3', '/waiting', 'Pending']]);
+      expect(result.status).toContain('6 requests');
+      expect(result.afterPolls.filter(([, path]) => path !== '/waiting')).toEqual(result.seeded);
+      expect(result.finished.filter(([, path]) => path !== '/waiting')).toEqual([
+        ...result.seeded,
+        [expect.any(String), '/later', '204'],
+      ]);
+      expect(result.durations).toEqual(['40 ms', '900 ms']);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'failed requests show Failed or Canceled, count as Other, and explain the missing body',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        window.__failedReads = 0;
+        const emit = (path, status, statusText, error) => window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 3,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status, statusText, headers: [], content: { size: 0, mimeType: 'x-unknown' }, _error: error },
+          timings: {},
+          getContent: (callback) => {
+            if (error) window.__failedReads += 1;
+            callback(error ? null : 'down', '');
+          },
+        });
+        emit('/refused', 0, '', 'net::ERR_CONNECTION_REFUSED');
+        emit('/cors', 200, 'OK', 'net::ERR_FAILED');
+        emit('/aborted', 0, '', 'net::ERR_ABORTED');
+        emit('/unavailable', 503, 'Service Unavailable', null);
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const find = (path) => rows().find((row) => row.querySelector('[data-col-id="path"]').title === path);
+        await waitFor(() => rows().length === 4, 3000);
+        const cells = () => rows().map((row) => {
+          const cell = row.querySelector('[data-col-id="status"]');
+          return [row.querySelector('[data-col-id="path"]').title, cell.textContent, cell.title, row.classList.contains('request-failed')];
+        });
+        const color = (path) => getComputedStyle(find(path).querySelector('[data-col-id="status"]')).color;
+        const english = cells();
+        const colors = { refused: color('/refused'), aborted: color('/aborted'), unavailable: color('/unavailable') };
+        const counts = Object.fromEntries([...document.querySelectorAll('[data-status-facet]')].map((button) =>
+          [button.dataset.statusFacet, Number(button.querySelector('.analysis-count').textContent)]));
+        const details = async (path, text) => {
+          find(path).click();
+          document.getElementById('res-tab-body').click();
+          await waitFor(() => document.getElementById('res-body').textContent.includes(text), 3000);
+          const strip = document.getElementById('detailsSummary');
+          return {
+            status: [...strip.children].filter((item) => item.classList.contains('details-summary-status'))
+              .map((item) => [item.textContent, item.title, item.classList.contains('details-summary-status--5xx')]),
+            infoStatus: [...document.querySelectorAll('#res-headers .kv .key')]
+              .filter((key) => key.textContent === 'Status').map((key) => key.nextElementSibling.textContent),
+            body: document.getElementById('res-body').textContent.includes(text),
+          };
+        };
+        const cors = await details('/cors', 'The request failed, so there is no response body.');
+        const refused = await details('/refused', 'The request failed, so there is no response body.');
+        document.querySelector('[data-status-facet="other"]').click();
+        const other = rows().map((row) => row.querySelector('[data-col-id="path"]').title);
+        document.querySelector('[data-status-facet="all"]').click();
+        const language = document.getElementById('langSelect');
+        language.value = 'ja';
+        language.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        const japanese = cells().map(([path, text]) => [path, text]);
+        const aborted = await details('/aborted', 'リクエストが失敗したため、レスポンス本文はありません。');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return { english, colors, counts, cors, refused, other, japanese, aborted, failedReads: window.__failedReads };
+      })()`, true);
+      expect(result.english).toEqual([
+        ['/refused', 'Failed', 'net::ERR_CONNECTION_REFUSED', true],
+        ['/cors', 'Failed', 'net::ERR_FAILED · HTTP 200', true],
+        ['/aborted', 'Canceled', 'net::ERR_ABORTED', true],
+        ['/unavailable', '503', '503', false],
+      ]);
+      expect(result.colors.refused).toBe(result.colors.unavailable);
+      expect(result.colors.aborted).toBe(result.colors.unavailable);
+      expect(result.counts).toEqual({ all: 4, '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 1, other: 3, pending: 0 });
+      expect(result.cors).toEqual({
+        status: [['Failed · net::ERR_FAILED', 'net::ERR_FAILED · HTTP 200', true]],
+        infoStatus: ['200 OK'],
+        body: true,
+      });
+      expect(result.refused).toEqual({
+        status: [['Failed · net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_REFUSED', true]],
+        infoStatus: [],
+        body: true,
+      });
+      expect(result.other).toEqual(['/refused', '/cors', '/aborted']);
+      expect(result.japanese).toEqual([
+        ['/refused', '失敗'],
+        ['/cors', '失敗'],
+        ['/aborted', 'キャンセル'],
+        ['/unavailable', '503'],
+      ]);
+      expect(result.aborted.status).toEqual([['キャンセル · net::ERR_ABORTED', 'net::ERR_ABORTED', true]]);
+      expect(result.aborted.body).toBe(true);
+      // DevTools has no body for a failed request, so none is read.
+      expect(result.failedReads).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'responses from a cache or a service worker say so and stay out of the transferred total',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');" +
+        `localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');`,
+    });
+    const { cdp } = page;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      const result = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        // The fields Chrome 158 sets: _fromCache with bodySize 0 for a cache
+        // hit, response._fetchedViaServiceWorker with bodySize -1.
+        const emit = (path, bodySize, size, extra, response) => window.__networkPlusLiveListener({
+          startedDateTime: new Date().toISOString(), time: 1, ...extra,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status: 200, statusText: 'OK', headers: [], bodySize, content: { size, mimeType: 'application/json' }, ...response },
+          timings: {},
+          getContent: (callback) => callback('{}', ''),
+        });
+        emit('/disk', 0, 15, { _fromCache: 'disk' });
+        emit('/memory', 0, 2048, { _fromCache: 'memory' });
+        emit('/worker', -1, 53, {}, { _fetchedViaServiceWorker: true });
+        emit('/network', 25, 15, {});
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const pathOf = (row) => row.querySelector('[data-col-id="path"]').title;
+        await waitFor(() => rows().length === 4, 3000);
+        const cells = () => rows().map((row) => {
+          const cell = row.querySelector('[data-col-id="size"]');
+          const tag = cell.querySelector('.served-from-tag');
+          return [pathOf(row), cell.textContent, cell.title, Boolean(tag) && tag.scrollWidth <= cell.clientWidth];
+        });
+        const english = cells();
+        const total = [document.getElementById('totalSize').textContent, document.getElementById('totalSize').title];
+        const header = document.querySelector('.title-row th[data-col-id="size"]');
+        header.click();
+        await waitFor(() => header.classList.contains('is-sorted'), 3000);
+        const ascending = rows().map(pathOf);
+        header.click();
+        await waitFor(() => rows().map(pathOf)[0] !== ascending[0], 3000);
+        const descending = rows().map(pathOf);
+        const strip = async (path) => {
+          rows().find((row) => pathOf(row) === path).click();
+          await waitFor(() => document.getElementById('detailsSummary').textContent.includes('B'), 3000);
+          return [...document.getElementById('detailsSummary').children]
+            .filter((item) => /details-summary-(size|served-from)/.test(item.className))
+            .map((item) => [item.textContent, item.title]);
+        };
+        const disk = await strip('/disk');
+        const network = await strip('/network');
+        const language = document.getElementById('langSelect');
+        language.value = 'ja';
+        language.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        const japanese = cells().map(([path, text, title]) => [path, text, title]);
+        const worker = await strip('/worker');
+        // Back in ID order new rows are appended to the rendered table, and
+        // retention then evicts the four oldest rows: only the transferred
+        // bytes they added may come off the total.
+        const idHeader = document.querySelector('.title-row th[data-col-id="id"]');
+        idHeader.click();
+        await waitFor(() => idHeader.classList.contains('is-sorted') && pathOf(rows()[0]) === '/disk', 3000);
+        for (let index = 0; index < 96; index += 1) emit('/bulk-' + index, 100, 15, {});
+        await waitFor(() => rows().length === 100, 5000);
+        for (let index = 0; index < 4; index += 1) emit('/tail-' + index, 100, 15, {});
+        await waitFor(() => rows().length === 100 && !rows().some((row) => pathOf(row) === '/disk'), 5000);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const evicted = document.getElementById('totalSize').textContent;
+        return { english, total, ascending, descending, disk, network, japanese, worker, evicted };
+      })()`, true);
+      expect(result.english).toEqual([
+        ['/disk', 'disk', 'Served from the disk cache. Nothing came over the network.', true],
+        ['/memory', 'memory', 'Served from the memory cache. Nothing came over the network.', true],
+        ['/worker', 'SW', 'Answered by a service worker. A request the worker sent itself has its own row.', true],
+        ['/network', '25 B', '25 B', false],
+      ]);
+      expect(result.total).toEqual(['25 B', '25 B transferred across visible requests']);
+      // As in DevTools, responses that never came over the network sort first.
+      expect(result.ascending).toEqual(['/disk', '/worker', '/memory', '/network']);
+      expect(result.descending).toEqual(['/network', '/memory', '/worker', '/disk']);
+      expect(result.disk).toEqual([
+        ['15 B', ''],
+        ['disk cache', 'Served from the disk cache. Nothing came over the network.'],
+      ]);
+      expect(result.network).toEqual([['25 B', '']]);
+      // Still sorted by Size, descending.
+      expect(result.japanese).toEqual([
+        ['/network', '25 B', '25 B'],
+        ['/memory', 'メモリ', 'メモリ キャッシュから返されました。通信はしていません。'],
+        ['/worker', 'SW', 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。'],
+        ['/disk', 'ディスク', 'ディスク キャッシュから返されました。通信はしていません。'],
+      ]);
+      // 100 rows of 100 B. Subtracting the evicted rows' body sizes left 7.7 KB.
+      expect(result.evicted).toBe('9.8 KB');
+      expect(result.worker).toEqual([
+        ['53 B', ''],
+        ['Service Worker', 'Service Worker が返しました。Service Worker 自身が送ったリクエストは別の行にあります。'],
+      ]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a short panel shortens the open search panel and puts it on one line when it is wide enough',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1069,
+      height: 272,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const resize = async (width, height = 272) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const MEASURE = `(() => {
+      const box = (element) => element.getBoundingClientRect();
+      const round = (value) => Math.round(value * 10) / 10;
+      const panel = document.getElementById('searchPanel');
+      const rows = document.getElementById('searchRows');
+      const footer = panel.querySelector('.search-panel-footer');
+      const targets = Array.from(panel.querySelectorAll('button, input.search-keyword-input'))
+        .filter((element) => element.getClientRects().length > 0)
+        .map((element) => [element.id || element.className, round(box(element).height)]);
+      const notice = document.getElementById('searchPanelNotice');
+      // Every control stays inside the panel and clear of the others.
+      const controls = Array.from(panel.querySelectorAll('button, input.search-keyword-input, .search-matches-only, .search-kw-count, #searchPanelNotice'))
+        .filter((element) => element.getClientRects().length > 0)
+        .map((element) => [element.id || element.className, box(element)]);
+      const outer = box(panel);
+      const outside = controls.filter(([, r]) => r.left < outer.left - 0.5 || r.right > outer.right + 0.5 || r.top < outer.top - 0.5 || r.bottom > outer.bottom + 0.5)
+        .map(([name]) => name);
+      const overlaps = [];
+      controls.forEach(([a, r], i) => controls.slice(i + 1).forEach(([b, q]) => {
+        if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1) overlaps.push(a + ' / ' + b);
+      }));
+      return {
+        density: document.documentElement.getAttribute('data-density'),
+        height: round(box(panel).height),
+        outside,
+        overlaps,
+        // One line: the footer starts level with the first keyword row.
+        oneLine: Math.abs(box(footer).top - box(rows).top) < 1,
+        footerBelowRows: box(footer).top >= box(rows).bottom - 0.5,
+        input: round(box(panel.querySelector('.search-keyword-input')).width),
+        notice: round(box(notice).width),
+        smallTargets: targets.filter(([, value]) => value < 24),
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(() => { document.getElementById('searchToggleBtn').click(); })()`);
+      await settleLayout(cdp);
+      const wide = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => { document.getElementById('searchAddBtn').click(); })()`);
+      await settleLayout(cdp);
+      const wideTwo = await evaluate(cdp, MEASURE);
+      // An invalid regular expression adds its error line under the keyword.
+      const typeFirst = (value) => evaluate(cdp, `(() => {
+        const input = document.querySelector('.search-keyword-input');
+        input.value = ${JSON.stringify(value)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await evaluate(cdp, `(() => { document.getElementById('searchOptRegexBtn').click(); })()`);
+      await typeFirst('[');
+      await settleLayout(cdp);
+      const wideError = await evaluate(cdp, `(() => {
+        const error = document.querySelector('.search-keyword-error:not(:empty)');
+        const panel = document.getElementById('searchPanel').getBoundingClientRect();
+        const box = error?.getBoundingClientRect();
+        return { shown: !!error, inside: !!box && box.top >= panel.top && box.bottom <= panel.bottom + 0.5, measure: ${MEASURE} };
+      })()`);
+      await typeFirst('');
+      await evaluate(cdp, `(() => { document.getElementById('searchOptRegexBtn').click(); })()`);
+      await settleLayout(cdp);
+      await resize(900);
+      const narrower = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('densitySelect');
+        select.value = 'standard';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+      await resize(1069);
+      const standard = await evaluate(cdp, MEASURE);
+      // Closing and reopening the panel keeps the layout the stylesheet gives it.
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('densitySelect');
+        select.value = 'auto';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        document.getElementById('searchToggleBtn').click();
+      })()`);
+      await settleLayout(cdp);
+      const closed = await evaluate(cdp, `getComputedStyle(document.getElementById('searchPanel')).display`);
+      await evaluate(cdp, `(() => { document.getElementById('searchToggleBtn').click(); })()`);
+      await settleLayout(cdp);
+      const reopened = await evaluate(cdp, MEASURE);
+
+      const clear = { smallTargets: [], outside: [], overlaps: [] };
+      expect(wide).toMatchObject({ density: 'compact', oneLine: true, ...clear });
+      expect(wide.height).toBeLessThanOrEqual(36);
+      // Room to type, and room for the note (it keeps its full text as a tooltip).
+      expect(wide.input).toBeGreaterThanOrEqual(180);
+      expect(wide.notice).toBeGreaterThanOrEqual(120);
+      // A second keyword (with its remove button) adds one row; the controls
+      // stay beside the first.
+      expect(wideTwo).toMatchObject({ oneLine: true, ...clear });
+      expect(wideTwo.height).toBeLessThanOrEqual(wide.height + 28);
+      expect(wideError).toMatchObject({ shown: true, inside: true, measure: { oneLine: true, ...clear } });
+      // Below the width the one-line layout needs, two tighter lines.
+      expect(narrower).toMatchObject({ density: 'compact', oneLine: false, footerBelowRows: true, ...clear });
+      expect(narrower.height).toBeLessThan(standard.height);
+      // Standard keeps today's layout.
+      expect(standard).toMatchObject({ density: null, oneLine: false, footerBelowRows: true, ...clear });
+      expect(closed).toBe('none');
+      expect(reopened).toMatchObject({ density: 'compact', oneLine: true });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a short panel keeps Close in view in Settings and fits it in columns when it is wide enough',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1069,
+      height: 272,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const resize = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const MEASURE = `(() => {
+      const box = (element) => element.getBoundingClientRect();
+      const dialog = document.getElementById('settingsDialog');
+      const body = dialog.querySelector('.settings-body');
+      const outer = box(dialog);
+      const inside = (r, area) => r.left >= area.left - 0.5 && r.right <= area.right + 0.5 && r.top >= area.top - 0.5 && r.bottom <= area.bottom + 0.5;
+      const sections = Array.from(dialog.querySelectorAll('.settings-section')).filter((section) => section.getClientRects().length > 0);
+      const controls = Array.from(dialog.querySelectorAll('select, input, button')).filter((element) => element.getClientRects().length > 0);
+      const close = box(document.getElementById('settingsCloseBtn'));
+      const bodyScrolls = !!body && body.scrollHeight > body.clientHeight + 1;
+      return {
+        open: dialog.open,
+        width: Math.round(outer.width),
+        sections: sections.length,
+        columns: new Set(sections.map((section) => Math.round(box(section).left))).size,
+        dialogScrolls: dialog.scrollHeight > dialog.clientHeight + 1,
+        bodyScrolls,
+        bodyOverflow: body ? body.scrollHeight - body.clientHeight : 0,
+        closeInView: inside(close, outer) && close.bottom <= innerHeight,
+        closeBelowSections: close.top >= Math.max(...sections.map((section) => box(section).bottom)),
+        // Every control outside a scrolling section list lies inside the dialog.
+        outside: controls.filter((element) => !(bodyScrolls && body.contains(element)))
+          .filter((element) => !inside(box(element), outer)).map((element) => element.id),
+        smallTargets: controls.filter((element) => box(element).height < 24).map((element) => element.id),
+        // No control, label or line of text sits on another (a nowrap Save
+        // once overflowed its column onto the checkbox label).
+        overlaps: (() => {
+          const items = Array.from(dialog.querySelectorAll('select, input, button, label, p, h2, h3')).filter((element) => element.getClientRects().length > 0);
+          const found = [];
+          items.forEach((a, index) => items.slice(index + 1).forEach((b) => {
+            if (a.contains(b) || b.contains(a)) return;
+            const r = box(a);
+            const q = box(b);
+            if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1) {
+              found.push((a.id || a.className || a.tagName) + ' / ' + (b.id || b.className || b.tagName));
+            }
+          }));
+          return found;
+        })(),
+        focus: document.activeElement && document.activeElement.id,
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      // Live DevTools sessions show the SSE section; this stub has no stream
+      // capture, so show it the same way to measure the full dialog.
+      await evaluate(cdp, `(() => {
+        document.getElementById('sseCaptureSettings').hidden = false;
+        document.getElementById('settingsBtn').click();
+      })()`);
+      await settleLayout(cdp);
+      const wide = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('langSelect');
+        select.value = 'ja';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+      const wideJa = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('langSelect');
+        select.value = 'en';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      // A session without the SSE section (an imported HAR, say).
+      await evaluate(cdp, `(() => { document.getElementById('sseCaptureSettings').hidden = true; })()`);
+      await settleLayout(cdp);
+      const wideNoSse = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => { document.getElementById('sseCaptureSettings').hidden = false; })()`);
+      await resize(1000, 272);
+      const wideEdge = await evaluate(cdp, MEASURE);
+      await resize(760, 272);
+      const middle = await evaluate(cdp, MEASURE);
+      await resize(554, 272);
+      const narrow = await evaluate(cdp, MEASURE);
+      // Scrolled to the end, Save is reachable and Close is still in view.
+      const narrowEnd = await evaluate(cdp, `(() => {
+        const body = document.querySelector('#settingsDialog .settings-body');
+        if (body) body.scrollTop = body.scrollHeight;
+        const save = document.getElementById('retentionSaveBtn').getBoundingClientRect();
+        const area = (body || document.getElementById('settingsDialog')).getBoundingClientRect();
+        return { saveInView: save.top >= area.top - 0.5 && save.bottom <= area.bottom + 0.5, measure: ${MEASURE} };
+      })()`);
+      await resize(1069, 900);
+      const tall = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => { document.getElementById('settingsCloseBtn').click(); })()`);
+      const closed = await evaluate(cdp, `document.getElementById('settingsDialog').open`);
+
+      const clear = { outside: [], smallTargets: [], overlaps: [] };
+      // Five sections: the fullest dialog a live session opens. From 1000px
+      // wide Density and SSE take a column each, so the SSE help text fits too.
+      expect(wide).toMatchObject({
+        open: true,
+        sections: 5,
+        columns: 4,
+        dialogScrolls: false,
+        bodyScrolls: false,
+        closeInView: true,
+        focus: 'langSelect',
+        ...clear,
+      });
+      // Japanese fits here too; the slack allows for other system fonts.
+      expect(wideJa).toMatchObject({ columns: 4, dialogScrolls: false, closeInView: true, smallTargets: [], overlaps: [] });
+      expect(wideJa.bodyOverflow).toBeLessThanOrEqual(16);
+      // Without the SSE section the groups keep three columns.
+      expect(wideNoSse).toMatchObject({ sections: 4, columns: 3, dialogScrolls: false, bodyScrolls: false, closeInView: true, ...clear });
+      expect(wideEdge).toMatchObject({ sections: 5, columns: 4, dialogScrolls: false, bodyScrolls: false, closeInView: true, ...clear });
+      // Narrower columns wrap more text; the sections may scroll, Close stays in view.
+      expect(middle).toMatchObject({ columns: 3, dialogScrolls: false, closeInView: true, ...clear });
+      // Too narrow for columns: the sections scroll under the title and Close.
+      expect(narrow).toMatchObject({ columns: 1, dialogScrolls: false, bodyScrolls: true, closeInView: true, ...clear });
+      expect(narrowEnd).toMatchObject({ saveInView: true, measure: { closeInView: true } });
+      // Tall enough for one column: today's dialog, Close under the sections.
+      expect(tall).toMatchObject({
+        width: 420,
+        columns: 1,
+        dialogScrolls: false,
+        bodyScrolls: false,
+        closeInView: true,
+        closeBelowSections: true,
+        ...clear,
+      });
+      expect(closed).toBe(false);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the stacked layout gives the request list the whole height until a request is selected',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 554,
+      height: 543,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT +
+        "localStorage.setItem('networkPlus.lang', 'en');" +
+        `localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');`,
+    });
+    const { cdp } = page;
+    const resize = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const emit = async (from, to) => {
+      await evaluate(cdp, `(() => {
+        for (let id = ${from}; id <= ${to}; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/stacked/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+      })()`);
+    };
+    const waitForRows = (predicate, description) => evaluate(cdp, `(async () => {
+      ${WAIT_FOR_IN_PAGE}
+      const ids = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]')).map((row) => Number(row.dataset.rowId));
+      if (!(await waitFor(() => (${predicate})(ids()), 5000))) throw new Error(${JSON.stringify(description)} + ': ' + ids().length + ' rows');
+    })()`, true);
+    const MEASURE = `(() => {
+      const shown = (element) => !!element && element.getClientRects().length > 0;
+      const height = (id) => document.getElementById(id).getBoundingClientRect().height;
+      const wrapElement = document.getElementById('tableWrap');
+      const wrap = wrapElement.getBoundingClientRect();
+      const top = document.querySelector('.title-row th').getBoundingClientRect().bottom;
+      const rows = Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const inView = (row) => {
+        const box = row.getBoundingClientRect();
+        // clientHeight is whole pixels, the row edges are not: allow 1 px.
+        return box.top >= top - 1 && box.bottom <= wrap.top + wrapElement.clientHeight + 1;
+      };
+      const selected = document.querySelector('#tbody tr[aria-selected="true"]');
+      const active = document.activeElement;
+      return {
+        details: shown(document.getElementById('details')),
+        resizer: shown(document.getElementById('resizer')),
+        guidance: shown(document.getElementById('inspectorEmptyState')),
+        // The list's share of the stacked column (list + divider + details).
+        listShare: Math.round((wrap.height / (wrap.height + height('resizer') + height('details'))) * 100),
+        visibleRows: rows.filter(inView).length,
+        lastVisible: (rows.filter(inView).pop() || {}).dataset?.rowId || null,
+        selected: selected ? selected.dataset.rowId : null,
+        selectedInView: selected ? inView(selected) : null,
+        focus: !active || active === document.body ? 'body' : active.dataset.rowId ? 'row' : active.id || active.className,
+        basis: wrapElement.style.flexBasis,
+        contentPadding: getComputedStyle(document.getElementById('content')).padding,
+      };
+    })()`;
+    const clickRow = async (id) => {
+      const point = await evaluate(cdp, `(() => {
+        const box = document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="path"], #tbody tr[data-row-id="${id}"] td').getBoundingClientRect();
+        return { x: Math.round(box.left + Math.min(40, box.width / 2)), y: Math.round(box.top + box.height / 2) };
+      })()`);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await settleLayout(cdp);
+    };
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await emit(1, 60);
+      await waitForRows('(ids) => ids.length === 60', 'all 60 rows');
+      await evaluate(cdp, `document.getElementById('tableWrap').scrollTop = 0`);
+      await settleLayout(cdp);
+      // Nothing selected: no details pane or divider, the list takes the height.
+      const empty = await evaluate(cdp, MEASURE);
+      // The last row in view opens the pane below and stays in view as the list shortens.
+      await clickRow(empty.lastVisible);
+      const opened = await evaluate(cdp, MEASURE);
+      // The divider resizes the split as before.
+      await evaluate(cdp, `document.getElementById('resizer').focus()`);
+      await pressKey(cdp, 'ArrowDown', 'ArrowDown', 40);
+      await pressKey(cdp, 'ArrowDown', 'ArrowDown', 40);
+      await settleLayout(cdp);
+      const resized = await evaluate(cdp, MEASURE);
+      // The retention limit evicts the selected row while focus is in the pane:
+      // the pane goes and focus moves to the grid, not to the page.
+      await evaluate(cdp, `document.getElementById('tableWrap').scrollTop = 0`);
+      await settleLayout(cdp);
+      await clickRow(1);
+      await evaluate(cdp, `document.getElementById('detailsCloseBtn').focus()`);
+      await emit(61, 101);
+      await waitForRows('(ids) => ids.length === 100 && !ids.includes(1)', 'row 1 evicted');
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.activeElement && document.activeElement !== document.body &&
+          !document.getElementById('details').contains(document.activeElement), 2000);
+      })()`, true);
+      await settleLayout(cdp);
+      const evicted = await evaluate(cdp, MEASURE);
+      // A window resize while nothing is selected keeps the split for the next selection.
+      await resize(554, 500);
+      await resize(554, 543);
+      await evaluate(cdp, `document.querySelector('#tbody tr[data-row-id="50"]').scrollIntoView({ block: 'center' })`);
+      await settleLayout(cdp);
+      await clickRow(50);
+      const reopened = await evaluate(cdp, MEASURE);
+      // Closing a comparison empties the pane but keeps the selection; a later
+      // repaint (here a language change) leaves the hidden pane closed.
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (const id of [50, 51]) {
+          document.querySelector('#tbody tr[data-row-id="' + id + '"]')
+            .dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        }
+        document.getElementById('analysisCompareBtn').click();
+        if (!(await waitFor(() => document.activeElement?.classList.contains('compare-close-btn'), 2000))) {
+          throw new Error('The comparison did not open.');
+        }
+      })()`, true);
+      await settleLayout(cdp);
+      const comparing = await evaluate(cdp, MEASURE);
+      await evaluate(cdp, `(() => {
+        document.querySelector('.compare-close-btn')
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const select = document.getElementById('langSelect');
+        select.value = 'ja';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        select.value = 'en';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+      const afterComparison = await evaluate(cdp, MEASURE);
+      // Clear ends the selection; focus stays on Clear. Side by side, the pane
+      // stays hidden too while nothing is selected.
+      await evaluate(cdp, `document.getElementById('clearBtn').click()`);
+      await emit(103, 110);
+      await waitForRows('(ids) => ids.length === 8', 'new rows after Clear');
+      const cleared = await evaluate(cdp, MEASURE);
+      await resize(1069, 543);
+      const wide = await evaluate(cdp, MEASURE);
+
+      expect(empty).toMatchObject({ details: false, resizer: false, selected: null, focus: 'body' });
+      expect(empty.listShare).toBe(100);
+      expect(empty.visibleRows).toBeGreaterThanOrEqual(12);
+      expect(opened).toMatchObject({ details: true, resizer: true, selected: empty.lastVisible, selectedInView: true });
+      expect(opened.listShare).toBeLessThan(60);
+      expect(resized.basis).toMatch(/^\d+px$/);
+      expect(parseInt(resized.basis, 10)).toBeGreaterThan(0);
+      expect(evicted).toMatchObject({ details: false, resizer: false, selected: null, focus: 'row' });
+      expect(evicted.listShare).toBe(100);
+      expect(reopened).toMatchObject({ details: true, resizer: true, selected: '50', selectedInView: true, basis: resized.basis });
+      expect(comparing).toMatchObject({ details: true, resizer: true });
+      expect(afterComparison).toMatchObject({ details: false, resizer: false });
+      expect(cleared).toMatchObject({ details: false, resizer: false, selected: null, focus: 'clearBtn' });
+      expect(wide).toMatchObject({ details: false, resizer: false, guidance: false, selected: null });
+      // The marker class styles nothing but the stacked split: the workbench keeps its own padding.
+      for (const measured of [empty, opened, evicted, cleared, wide]) expect(measured.contentPadding).toBe(opened.contentPadding);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'side by side the request list takes the whole width until a request is selected',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1280,
+      height: 700,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT +
+        "localStorage.setItem('networkPlus.lang', 'en');" +
+        `localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');`,
+    });
+    const { cdp } = page;
+    const resize = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const emit = async (from, to) => {
+      await evaluate(cdp, `(() => {
+        for (let id = ${from}; id <= ${to}; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/side/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+      })()`);
+    };
+    const waitForRows = (predicate, description) => evaluate(cdp, `(async () => {
+      ${WAIT_FOR_IN_PAGE}
+      const ids = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]')).map((row) => Number(row.dataset.rowId));
+      if (!(await waitFor(() => (${predicate})(ids()), 5000))) throw new Error(${JSON.stringify(description)} + ': ' + ids().length + ' rows');
+    })()`, true);
+    const MEASURE = `(() => {
+      const shown = (element) => !!element && element.getClientRects().length > 0;
+      const width = (id) => Math.round(document.getElementById(id).getBoundingClientRect().width);
+      const selected = document.querySelector('#tbody tr[aria-selected="true"]');
+      const active = document.activeElement;
+      return {
+        details: shown(document.getElementById('details')),
+        resizer: shown(document.getElementById('resizer')),
+        listWidth: width('tableWrap'),
+        detailsWidth: shown(document.getElementById('details')) ? width('details') : 0,
+        contentWidth: width('content'),
+        columns: Array.from(document.querySelectorAll('#thead .title-row th[data-col-id]')).map((th) => th.dataset.colId),
+        selected: selected ? selected.dataset.rowId : null,
+        selectedTop: selected ? Math.round(selected.getBoundingClientRect().top) : null,
+        focus: !active || active === document.body ? 'body' : active.dataset.rowId ? 'row' : active.id || active.className,
+      };
+    })()`;
+    const rowTop = (id) => evaluate(cdp, `Math.round(document.querySelector('#tbody tr[data-row-id="${id}"]').getBoundingClientRect().top)`);
+    const clickRow = async (id) => {
+      const point = await evaluate(cdp, `(() => {
+        const box = document.querySelector('#tbody tr[data-row-id="${id}"] [data-col-id="path"], #tbody tr[data-row-id="${id}"] td').getBoundingClientRect();
+        return { x: Math.round(box.left + Math.min(40, box.width / 2)), y: Math.round(box.top + box.height / 2) };
+      })()`);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await settleLayout(cdp);
+    };
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await emit(1, 40);
+      await waitForRows('(ids) => ids.length === 40', 'all 40 rows');
+      await evaluate(cdp, `document.getElementById('tableWrap').scrollTop = 0`);
+      await settleLayout(cdp);
+      // Nothing selected: no details pane or divider, the list takes the width.
+      const empty = await evaluate(cdp, MEASURE);
+      // Selecting a row opens the pane beside the list; the row stays where it was.
+      const topBefore = await rowTop(10);
+      await clickRow(10);
+      const opened = await evaluate(cdp, MEASURE);
+      // The divider resizes the split as before and remembers the width.
+      await evaluate(cdp, `document.getElementById('resizer').focus()`);
+      await pressKey(cdp, 'ArrowLeft', 'ArrowLeft', 37);
+      await pressKey(cdp, 'ArrowLeft', 'ArrowLeft', 37);
+      await settleLayout(cdp);
+      const resized = await evaluate(cdp, MEASURE);
+      const storedWidth = Number(await evaluate(cdp, "localStorage.getItem('networkPlus.detailsWidth.v1')"));
+      // The retention limit evicts the selected row while focus is in the pane:
+      // the pane goes and focus moves to the grid, not to the page.
+      await evaluate(cdp, `document.getElementById('tableWrap').scrollTop = 0`);
+      await settleLayout(cdp);
+      await clickRow(1);
+      await evaluate(cdp, `document.getElementById('detailsCloseBtn').focus()`);
+      await emit(41, 101);
+      await waitForRows('(ids) => ids.length === 100 && !ids.includes(1)', 'row 1 evicted');
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.activeElement && document.activeElement !== document.body &&
+          !document.getElementById('details').contains(document.activeElement), 2000);
+      })()`, true);
+      await settleLayout(cdp);
+      const evicted = await evaluate(cdp, MEASURE);
+      // A window that narrows while the pane is hidden re-clamps the remembered
+      // width when a selection opens it again.
+      await resize(900, 700);
+      await evaluate(cdp, `document.querySelector('#tbody tr[data-row-id="50"]').scrollIntoView({ block: 'center' })`);
+      await settleLayout(cdp);
+      await clickRow(50);
+      const reopened = await evaluate(cdp, MEASURE);
+      // Clear ends the selection and hides the pane again; focus stays on Clear.
+      await evaluate(cdp, `document.getElementById('clearBtn').click()`);
+      await emit(103, 110);
+      await waitForRows('(ids) => ids.length === 8', 'new rows after Clear');
+      const cleared = await evaluate(cdp, MEASURE);
+
+      expect(empty).toMatchObject({ details: false, resizer: false, selected: null, focus: 'body' });
+      expect(empty.listWidth).toBe(empty.contentWidth);
+      expect(opened).toMatchObject({ details: true, resizer: true, selected: '10', selectedTop: topBefore });
+      expect(opened.listWidth + 4 + opened.detailsWidth).toBeGreaterThanOrEqual(opened.contentWidth - 1);
+      expect(opened.listWidth + 4 + opened.detailsWidth).toBeLessThanOrEqual(opened.contentWidth + 1);
+      // The full-width list shows columns the narrower one hides again.
+      expect(opened.columns.length).toBeLessThan(empty.columns.length);
+      expect(opened.columns.every((id) => empty.columns.includes(id))).toBe(true);
+      expect(resized.detailsWidth).toBeGreaterThan(opened.detailsWidth);
+      expect(Math.abs(storedWidth - resized.detailsWidth)).toBeLessThanOrEqual(1);
+      expect(evicted).toMatchObject({ details: false, resizer: false, selected: null, focus: 'row' });
+      expect(evicted.listWidth).toBe(evicted.contentWidth);
+      expect(reopened).toMatchObject({ details: true, resizer: true, selected: '50', contentWidth: 900 });
+      expect(reopened.listWidth).toBeGreaterThanOrEqual(240);
+      expect(reopened.detailsWidth).toBeGreaterThanOrEqual(400);
+      expect(reopened.listWidth + 4 + reopened.detailsWidth).toBeLessThanOrEqual(901);
+      expect(cleared).toMatchObject({ details: false, resizer: false, selected: null, focus: 'clearBtn' });
+      expect(cleared.listWidth).toBe(cleared.contentWidth);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the stacked layout opens the details at 45 percent and remembers a dragged split',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 554,
+      height: 543,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const KEY = 'networkPlus.stackedSplit.v1';
+    const resize = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    // A fresh panel document with 30 live rows and the third one selected.
+    const openWithSelection = async () => {
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (let id = 1; id <= 30; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/split/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+        if (!(await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 30, 5000))) {
+          throw new Error('rows did not arrive');
+        }
+        document.getElementById('tableWrap').scrollTop = 0;
+        document.querySelector('#tbody tr[data-row-id="3"]').click();
+      })()`, true);
+      await settleLayout(cdp);
+    };
+    const reload = async () => {
+      await evaluate(cdp, 'window.__beforeReload = true');
+      await cdp.send('Page.reload', {});
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        try {
+          if (await evaluate(cdp, "!window.__beforeReload && typeof window.__networkPlusLiveListener === 'function'")) break;
+        } catch (error) {
+          if (!error.message.includes('Execution context was destroyed')) throw error;
+        }
+        await delay(50);
+      }
+      await openWithSelection();
+    };
+    const MEASURE = `(() => {
+      const height = (id) => document.getElementById(id).getBoundingClientRect().height;
+      const list = height('tableWrap');
+      const details = height('details');
+      return {
+        share: Math.round((list / (list + height('resizer') + details)) * 100),
+        list: Math.round(list),
+        details: Math.round(details),
+        ariaValueNow: Number(document.getElementById('resizer').getAttribute('aria-valuenow')),
+        stored: localStorage.getItem(${JSON.stringify(KEY)}),
+        storedWidth: localStorage.getItem('networkPlus.detailsWidth.v1'),
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await openWithSelection();
+      const first = await evaluate(cdp, MEASURE);
+      // Three steps down with the keyboard give the list 30 px more, and that share is stored.
+      await evaluate(cdp, `document.getElementById('resizer').focus()`);
+      for (let step = 0; step < 3; step += 1) await pressKey(cdp, 'ArrowDown', 'ArrowDown', 40);
+      await settleLayout(cdp);
+      const keyed = await evaluate(cdp, MEASURE);
+      // The next panel document restores it.
+      await reload();
+      const reopened = await evaluate(cdp, MEASURE);
+      // Side by side the width preference is untouched; stacked again, the share returns.
+      await resize(1069, 543);
+      const wide = await evaluate(cdp, MEASURE);
+      await resize(554, 543);
+      const narrowAgain = await evaluate(cdp, MEASURE);
+      // A stored share the panel cannot fit still leaves the details their 160 px.
+      await evaluate(cdp, `localStorage.setItem(${JSON.stringify(KEY)}, '95')`);
+      await reload();
+      const tooTall = await evaluate(cdp, MEASURE);
+      // Anything unreadable falls back to the default.
+      await evaluate(cdp, `localStorage.setItem(${JSON.stringify(KEY)}, 'tall')`);
+      await reload();
+      const unreadable = await evaluate(cdp, MEASURE);
+
+      expect(first).toMatchObject({ stored: null, storedWidth: null });
+      expect(Math.abs(first.share - 45)).toBeLessThanOrEqual(1);
+      expect(Math.abs(first.ariaValueNow - 45)).toBeLessThanOrEqual(1);
+      expect(keyed.list).toBe(first.list + 30);
+      expect(keyed.stored).toBe(String(keyed.ariaValueNow));
+      expect(keyed.storedWidth).toBe(null);
+      expect(Math.abs(reopened.share - keyed.ariaValueNow)).toBeLessThanOrEqual(1);
+      expect(Math.abs(reopened.list - keyed.list)).toBeLessThanOrEqual(2);
+      expect(wide).toMatchObject({ stored: keyed.stored, storedWidth: null });
+      expect(Math.abs(narrowAgain.list - keyed.list)).toBeLessThanOrEqual(2);
+      expect(tooTall.details).toBeGreaterThanOrEqual(160);
+      expect(tooTall.list).toBeGreaterThanOrEqual(120);
+      expect(Math.abs(unreadable.share - 45)).toBeLessThanOrEqual(1);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a narrow panel wraps the toolbar only when it is tall enough to keep the stacked panes in view',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 554,
+      height: 450,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');",
+    });
+    const { cdp } = page;
+    const MEASURE = `(() => {
+      const toolbar = document.querySelector('.topbar');
+      const tops = Array.from(toolbar.querySelectorAll('button'))
+        .filter((button) => button.getClientRects().length)
+        .map((button) => button.getBoundingClientRect().top)
+        .sort((a, b) => a - b);
+      return {
+        toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
+        actionRows: tops.filter((top, index) => index === 0 || top - tops[index - 1] > 12).length,
+        documentOverflowY: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+        detailsBottom: Math.round(document.getElementById('details').getBoundingClientRect().bottom),
+        statusTop: Math.round(document.querySelector('.statusbar').getBoundingClientRect().top),
+      };
+    })()`;
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(async () => {
+        ${WAIT_FOR_IN_PAGE}
+        for (let id = 1; id <= 30; id += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date(1704067200000 + id * 1000).toISOString(),
+            time: 12,
+            request: { method: 'GET', url: 'https://example.test/toolbar/' + id, headers: [] },
+            response: { status: 200, statusText: 'OK', headers: [], bodySize: 2, content: { size: 2, mimeType: 'text/plain' } },
+            timings: { wait: 12 },
+            getContent(callback) { callback('ok', ''); },
+          });
+        }
+        if (!(await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 30, 5000))) {
+          throw new Error('rows did not arrive');
+        }
+        document.querySelector('#tbody tr[data-row-id="3"]').click();
+      })()`, true);
+      await settleLayout(cdp);
+      // From 510px wide the toolbar wraps from 540px tall (two rows), narrower
+      // from 610px (up to four rows). A shorter panel keeps one row that
+      // scrolls sideways: more rows would squeeze the stacked list and details
+      // below their minimum heights and push the details under the status bar.
+      // 554x543 is DevTools docked on the right of a maximized 1069x657 window;
+      // at 510px the analysis bar below the toolbar wraps too.
+      const cases = [
+        { width: 554, height: 450, rows: 1 },
+        { width: 554, height: 539, rows: 1 },
+        { width: 554, height: 543, rows: 2 },
+        { width: 510, height: 540, rows: 2 },
+        { width: 375, height: 609, rows: 1 },
+        { width: 375, height: 610, rows: 3 },
+      ];
+      const measured = [];
+      for (const { width, height, rows } of cases) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        await settleLayout(cdp);
+        measured.push({ width, height, rows, ...(await evaluate(cdp, MEASURE)) });
+      }
+
+      // Compared all at once, so a failure shows every size. Only a wrapped
+      // toolbar is this layout's own: with one row the panel is the parent's,
+      // whose stacked details already sit at their minimum height at 450px
+      // and end a pixel under the status bar with the CI runner's fonts.
+      const summarize = (result) => ({
+        width: result.width,
+        height: result.height,
+        actionRows: result.actionRows,
+        documentOverflowY: result.documentOverflowY,
+        toolbarScrolls: result.toolbarOverflow > 0,
+        ...(result.actionRows > 1 ? { detailsAboveStatus: result.detailsBottom <= result.statusTop } : {}),
+      });
+      expect(measured.map(summarize)).toEqual(cases.map(({ width, height, rows }) => ({
+        width,
+        height,
+        actionRows: rows,
+        documentOverflowY: 0,
+        toolbarScrolls: rows === 1,
+        ...(rows > 1 ? { detailsAboveStatus: true } : {}),
+      })));
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a short panel compacts itself and Settings fixes Standard or Compact whatever the height',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      height: 272,
+      // The stub keeps what the panel saves, so the change listener can be
+      // read back; loads still fall back to localStorage.
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + "localStorage.setItem('networkPlus.lang', 'en');" +
+        'globalThis.__savedPrefs = []; chrome.storage.local.set = (value, callback) => {' +
+        ' globalThis.__savedPrefs.push(value); if (callback) callback(); };',
+    });
+    const { cdp } = page;
+    const resize = async (height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height, deviceScaleFactor: 1, mobile: false });
+      await settleLayout(cdp);
+    };
+    const MEASURE = `(() => {
+      const height = (element) => Math.round(element.getBoundingClientRect().height * 10) / 10;
+      const wrap = document.getElementById('tableWrap').getBoundingClientRect();
+      const header = document.querySelector('.title-row th');
+      const rows = Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const top = wrap.top + header.getBoundingClientRect().height;
+      const targets = Array.from(document.querySelectorAll('.topbar button, .analysis-bar button, .statusbar button'))
+        .filter((button) => button.getClientRects().length > 0)
+        .map((button) => [button.id || button.dataset.statusFacet || button.className, height(button)]);
+      return {
+        density: document.documentElement.getAttribute('data-density'),
+        select: document.getElementById('densitySelect').value,
+        status: document.getElementById('statusText').textContent,
+        topbar: height(document.querySelector('.topbar')),
+        analysis: height(document.getElementById('analysisBar')),
+        statusbar: height(document.querySelector('.statusbar')),
+        header: height(header),
+        row: height(rows[0]),
+        rowHeights: Array.from(new Set(rows.map(height))),
+        visibleRows: rows.filter((row) => {
+          const box = row.getBoundingClientRect();
+          return box.top >= top - 0.5 && box.bottom <= wrap.bottom + 0.5;
+        }).length,
+        smallTargets: targets.filter(([, value]) => value < 24),
+        targetCount: targets.length,
+      };
+    })()`;
+    const choose = async (value) => {
+      await evaluate(cdp, `(() => {
+        const select = document.getElementById('densitySelect');
+        select.value = ${JSON.stringify(value)};
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await settleLayout(cdp);
+    };
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        for (let index = 0; index < 20; index += 1) {
+          window.__networkPlusLiveListener({
+            startedDateTime: new Date().toISOString(), time: 1,
+            request: { method: index % 2 ? 'POST' : 'GET', url: 'https://example.test/r' + index, headers: [] },
+            response: { status: index === 3 ? 500 : 200, statusText: 'OK', headers: [], bodySize: 25, content: { size: 15, mimeType: 'application/json' } },
+            timings: {},
+            getContent: (callback) => callback('{}', ''),
+          });
+        }
+        await waitFor(() => document.querySelectorAll('#tbody tr[data-row-id]').length === 20, 3000);
+      })()`, true);
+      await settleLayout(cdp);
+
+      // Auto, the default, compacts a panel 272px tall.
+      const shortAuto = await evaluate(cdp, MEASURE);
+      await resize(800);
+      const tallAuto = await evaluate(cdp, MEASURE);
+      expect(shortAuto).toMatchObject({ density: 'compact', select: 'auto', smallTargets: [] });
+      expect(tallAuto).toMatchObject({ density: null, select: 'auto', smallTargets: [] });
+      expect(shortAuto.targetCount).toBe(tallAuto.targetCount);
+      // Every bar and the rows get shorter, all rows alike, and more of them fit.
+      for (const part of ['topbar', 'analysis', 'statusbar', 'header', 'row']) {
+        expect([part, shortAuto[part] < tallAuto[part]]).toEqual([part, true]);
+      }
+      expect(shortAuto.rowHeights).toEqual([shortAuto.row]);
+      expect(shortAuto.row).toBeLessThanOrEqual(22);
+      expect(shortAuto.analysis).toBeGreaterThanOrEqual(24);
+      await resize(272);
+
+      // A fixed choice holds whatever the height; Auto follows it again.
+      await choose('standard');
+      const shortStandard = await evaluate(cdp, MEASURE);
+      await resize(800);
+      await choose('compact');
+      const tallCompact = await evaluate(cdp, MEASURE);
+      await resize(272);
+      const shortCompact = await evaluate(cdp, MEASURE);
+      await choose('auto');
+      await resize(800);
+      const tallAgain = await evaluate(cdp, MEASURE);
+      expect(shortStandard).toMatchObject({ density: null, select: 'standard', status: 'Density set to Standard.' });
+      expect(shortStandard.row).toBe(tallAuto.row);
+      // At the same 272px, Standard fits fewer rows than Auto's compact layout.
+      expect(shortStandard.visibleRows).toBeLessThan(shortAuto.visibleRows);
+      expect(tallCompact).toMatchObject({ density: 'compact', select: 'compact', status: 'Density set to Compact.', smallTargets: [] });
+      expect(tallCompact.row).toBe(shortAuto.row);
+      expect(shortCompact).toMatchObject({ density: 'compact', select: 'compact' });
+      expect(tallAgain).toMatchObject({ density: null, select: 'auto', status: 'Density set to Auto.' });
+      expect(await evaluate(cdp, 'globalThis.__savedPrefs')).toEqual([
+        { 'networkPlus.density': 'standard' },
+        { 'networkPlus.density': 'compact' },
+        { 'networkPlus.density': 'auto' },
+      ]);
+
+      // A stored choice applies on load, without an announcement.
+      await evaluate(cdp, "localStorage.setItem('networkPlus.density', 'compact'); true");
+      await page.navigate();
+      await waitForLiveNetworkListener(cdp);
+      await settleLayout(cdp);
+      const reloaded = await evaluate(cdp, `({
+        density: document.documentElement.getAttribute('data-density'),
+        select: document.getElementById('densitySelect').value,
+        status: document.getElementById('statusText').textContent,
+      })`);
+      expect(reloaded).toMatchObject({ density: 'compact', select: 'compact' });
+      expect(reloaded.status).not.toContain('Density');
+      // In Japanese the setting, its choices and its help read in Japanese.
+      const japanese = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const language = document.getElementById('langSelect');
+        language.value = 'ja';
+        language.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        const select = document.getElementById('densitySelect');
+        select.value = 'standard';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return {
+          heading: document.getElementById('densitySectionTitle').textContent,
+          options: Array.from(select.options).map((option) => option.textContent),
+          help: document.getElementById('densityHelp').textContent,
+          status: document.getElementById('statusText').textContent,
+        };
+      })()`, true);
+      expect(japanese).toMatchObject({
+        heading: '📏 表示密度',
+        options: ['自動', '標準', 'コンパクト'],
+        status: '表示密度を「標準」に設定しました。',
+      });
+      expect(japanese.help).toContain('360px');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'Pause or Clear before the first sample answers keeps earlier requests out',
+  async () => {
+    const outcomes = {};
+    for (const action of ['pauseBtn', 'clearBtn']) {
+      const page = await launchPanelPage({
+        executable: browserExecutable,
+        initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+          window.__harEntries = ['/', '/app.js'].map((path, index) => ({
+            startedDateTime: new Date(Date.now() - 5000 + index * 100).toISOString(), time: 40,
+            request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+            response: { status: 200, headers: [], content: { size: 2, mimeType: 'text/plain' } },
+            timings: {},
+          }));
+          // Hold every answer until the test releases it.
+          window.__harCallbacks = [];
+          chrome.devtools.network.getHAR = (callback) => { window.__harCallbacks.push(callback); };
+          window.__releaseHar = () => {
+            const callbacks = window.__harCallbacks.splice(0);
+            for (const callback of callbacks) callback({ entries: window.__harEntries });
+            return callbacks.length;
+          };
+        `,
+      });
+      try {
+        outcomes[action] = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+          const rows = () => document.querySelectorAll('#tbody tr[data-row-id]').length;
+          await waitFor(() => window.__harCallbacks.length === 1, 3000);
+          document.getElementById(${JSON.stringify(action)}).click();
+          const released = window.__releaseHar();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const afterFirst = rows();
+          if (${JSON.stringify(action)} === 'pauseBtn') document.getElementById('pauseBtn').click();
+          await waitFor(() => window.__harCallbacks.length > 0, 3000);
+          const later = window.__releaseHar();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          return { released, afterFirst, later, afterLater: rows() };
+        })()`, true);
+      } finally {
+        await page.close();
+      }
+    }
+    expect(outcomes).toEqual({
+      pauseBtn: { released: 1, afterFirst: 0, later: 1, afterLater: 0 },
+      clearBtn: { released: 1, afterFirst: 0, later: 1, afterLater: 0 },
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'responses DevTools has not finished show as receiving rows and finish in place',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const now = Date.now();
+        const entry = (offset, url, status, time, extra = {}) => ({
+          startedDateTime: new Date(now + offset).toISOString(), time,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: status ? 'OK' : '', headers: [], content: { size: status ? 10 : 0, mimeType: 'text/plain' } },
+          timings: {}, ...extra,
+        });
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const cell = (row, id) => row.querySelector('[data-col-id="' + id + '"]');
+        const view = () => rows().map((row) => [cell(row, 'path').title, cell(row, 'status').textContent, row.dataset.rowId]);
+        const poll = async (count = 1) => {
+          const target = window.__harPolls + count;
+          await waitFor(() => window.__harPolls >= target, 4000);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        };
+        const slow = entry(10, 'https://example.test/slow', 0, 0);
+        window.__harEntries = [slow];
+        await waitFor(() => view().length === 1, 4000);
+        const waiting = view();
+        const unread = entry(20, 'https://example.test/unread', 200, 1);
+        const stream = entry(30, 'https://example.test/events', 200, 5,
+          { response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/event-stream' } } });
+        const socket = entry(40, 'wss://example.test/socket', 101, 5);
+        window.__harEntries = [{ ...slow, time: 300, response: { ...unread.response } }, unread, stream, socket];
+        await waitFor(() => view().length === 2 && view()[0][1] === '200', 4000);
+        await poll(2);
+        const receiving = view();
+        const slowRow = rows()[0];
+        const title = cell(slowRow, 'status').title;
+        const keep = rows()[1];
+        window.__harEntries = [{ ...slow, time: 900, response: { ...unread.response } }, unread, stream, socket];
+        // The Duration cell names the state; the time so far is its tooltip.
+        await waitFor(() => cell(rows()[0], 'duration').title === 'Still receiving: 900 ms so far.', 4000);
+        const receivingDuration = [cell(rows()[0], 'duration').textContent, cell(rows()[0], 'duration').title];
+        const unrelatedKept = rows()[1] === keep;
+        rows()[0].click();
+        await waitFor(() => document.querySelector('.details-summary-status'), 4000);
+        const summary = document.querySelector('.details-summary-status').textContent;
+        const finished = { ...slow, time: 1200, response: { status: 200, statusText: 'OK', headers: [], content: { size: 12, mimeType: 'text/plain', text: 'done' } } };
+        window.__harEntries = [finished, unread, stream, socket];
+        window.__networkPlusLiveListener(finished);
+        await waitFor(() => cell(rows()[0], 'duration').textContent === '1.20 s' || cell(rows()[0], 'duration').textContent === '1.2 s', 4000);
+        await poll(2);
+        return {
+          waiting, receiving, title, receivingDuration, unrelatedKept, summary,
+          done: view(), doneTitle: cell(rows()[0], 'status').title,
+          doneDurationTitle: cell(rows()[0], 'duration').title,
+        };
+      })()`, true);
+      expect(result.waiting).toEqual([['/slow', 'Pending', '1']]);
+      expect(result.receiving).toEqual([['/slow', '200', '1'], ['/unread', '200', '2']]);
+      expect(result.title).toContain('DevTools never finishes a response whose body the page does not read');
+      expect(result.receivingDuration).toEqual(['receiving', 'Still receiving: 900 ms so far.']);
+      expect(result.unrelatedKept).toBe(true);
+      expect(result.summary).toBe('200 · receiving');
+      expect(result.done).toEqual([['/slow', '200', '1'], ['/unread', '200', '2']]);
+      expect(result.doneTitle).not.toContain('still arriving');
+      expect(result.doneDurationTitle).not.toContain('Still receiving');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a receiving row is marked in the Status and Duration columns and the search note tells it from a pending one',
+  async () => {
+    // Wide enough that the search's Match column does not push Duration out.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      width: 1800,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__harEntries = [];
+        chrome.devtools.network.getHAR = (callback) => {
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const now = Date.now();
+        const entry = (offset, path, status, time) => ({
+          startedDateTime: new Date(now + offset).toISOString(), time,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status, statusText: status ? 'OK' : '', headers: [], content: { size: status ? 10 : 0, mimeType: 'text/plain' } },
+          timings: {},
+        });
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const find = (path) => rows().find((row) => row.querySelector('[data-col-id="path"]').title === path);
+        const duration = (path) => {
+          const cell = find(path).querySelector('[data-col-id="duration"]');
+          return [cell.textContent, cell.title];
+        };
+        // The dot after the status code, which stays when a narrow grid
+        // hides the Duration column.
+        const dot = (path) => {
+          const cell = find(path).querySelector('[data-col-id="status"]');
+          const after = getComputedStyle(cell, '::after');
+          return { code: cell.textContent, receiving: cell.classList.contains('status-receiving'), dot: after.display + ' ' + after.width };
+        };
+        const notice = document.querySelector('#searchPanelNotice');
+        const lang = document.getElementById('langSelect');
+        const setLanguage = async (value) => {
+          lang.value = value;
+          lang.dispatchEvent(new Event('change', { bubbles: true }));
+          await waitFor(() => document.documentElement.lang === value, 3000);
+        };
+        // One request without a response yet, and one whose response has
+        // its status but is still arriving.
+        window.__harEntries = [entry(10, '/waiting', 0, 0), entry(20, '/download', 200, 40)];
+        await waitFor(() => find('/download')?.querySelector('[data-col-id="status"]').textContent === '200' && !!find('/waiting'), 4000);
+        const receiving = duration('/download');
+        const receivingDot = { download: dot('/download'), waiting: dot('/waiting') };
+        await setLanguage('ja');
+        const japaneseDuration = duration('/download')[0];
+        await setLanguage('en');
+        const searchToggle = document.querySelector('#searchToggleBtn');
+        searchToggle.click();
+        const input = document.querySelector('.search-keyword-input');
+        input.value = 'receiving note marker';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await waitFor(() => notice.textContent.includes('not searched'), 5000);
+        const english = notice.textContent;
+        await setLanguage('ja');
+        await waitFor(() => notice.textContent.startsWith('本文未検索'), 2000);
+        const japanese = { note: notice.textContent, duration: japaneseDuration };
+        await setLanguage('en');
+        searchToggle.click();
+        // The finished request shows its final duration.
+        window.__networkPlusLiveListener(entry(20, '/download', 200, 120));
+        await waitFor(() => find('/download')?.querySelector('[data-col-id="duration"]')?.textContent === '120 ms', 4000);
+        return { receiving, receivingDot, english, japanese, finished: duration('/download'), finishedDot: dot('/download') };
+      })()`, true);
+      expect(result.receiving).toEqual(['receiving', 'Still receiving: 40 ms so far.']);
+      expect(result.receivingDot.download).toEqual({ code: '200', receiving: true, dot: 'inline-block 6px' });
+      expect(result.receivingDot.waiting.receiving).toBe(false);
+      expect(result.english).toBe('2 bodies not searched · 1 response pending · 1 response still arriving');
+      expect(result.japanese).toEqual({ note: '本文未検索 2 件 · 1 件はレスポンス待ち · 1 件は受信中', duration: '受信中' });
+      expect(result.finished[0]).toBe('120 ms');
+      expect(result.finished[1]).not.toContain('Still receiving');
+      expect(result.finishedDot).toEqual({ code: '200', receiving: false, dot: 'inline auto' });
+      // Forced colors would paint the dot's background as Canvas; it stays CanvasText.
+      await page.cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+      const forced = await evaluate(page.cdp, `(() => {
+        const cell = document.querySelector('#tbody tr[data-row-id] [data-col-id="status"]');
+        cell.classList.add('status-receiving');
+        const color = (value) => {
+          const probe = document.createElement('span');
+          probe.style.color = value;
+          document.body.appendChild(probe);
+          const computed = getComputedStyle(probe).color;
+          probe.remove();
+          return computed;
+        };
+        return { forced: matchMedia('(forced-colors: active)').matches, dot: getComputedStyle(cell, '::after').backgroundColor,
+          canvasText: color('CanvasText'), canvas: color('Canvas') };
+      })()`);
+      expect(forced.forced).toBe(true);
+      expect(forced.dot).toBe(forced.canvasText);
+      expect(forced.dot).not.toBe(forced.canvas);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a receiving row whose status changes in place is repainted for an active search',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        chrome.devtools.network.getHAR = (callback) => {
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const now = Date.now();
+        const receiving = (status, time) => ({
+          startedDateTime: new Date(now + 10).toISOString(), time,
+          request: { method: 'GET', url: 'https://example.test/download', headers: [] },
+          response: { status, statusText: 'OK', headers: [], content: { size: 10, mimeType: 'text/plain' } },
+          timings: {},
+        });
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const row = () => rows()[0];
+        const read = () => ({
+          status: row()?.querySelector('[data-col-id="status"]').textContent,
+          matched: !!row()?.classList.contains('search-match-row'),
+          searchCount: document.querySelector('#searchCount').textContent,
+          keywordCount: document.querySelector('.search-kw-count').textContent,
+        });
+        window.__harEntries = [receiving(200, 100)];
+        await waitFor(() => row()?.querySelector('[data-col-id="status"]').textContent === '200', 4000);
+        document.querySelector('#searchToggleBtn').click();
+        const input = document.querySelector('.search-keyword-input');
+        input.value = '206';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const before = read();
+        // DevTools now reports a partial response for the same request, still receiving.
+        window.__harEntries = [receiving(206, 400)];
+        await waitFor(() => read().status === '206' && read().matched, 4000);
+        return { before, after: read() };
+      })()`, true);
+      expect(result.before).toEqual({ status: '200', matched: false, searchCount: 'No matches', keywordCount: '0' });
+      expect(result.after).toEqual({ status: '206', matched: true, searchCount: '1 match', keywordCount: '0/1' });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'receiving rows never duplicate reported requests and respect Pause, Clear and navigation',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.retention.v1', '{"requestLimit":100,"unlimited":false}');
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+        chrome.devtools.network.onNavigated = { addListener(listener) { window.__navigated = listener; } };
+        window.__base = Date.now();
+        window.__entry = (offset, url, status = 200) => ({
+          startedDateTime: new Date(window.__base + offset).toISOString(), time: 3,
+          request: { method: 'GET', url, headers: [] },
+          response: { status, statusText: 'OK', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {},
+        });
+      `,
+    });
+    const helpers = `${WAIT_FOR_IN_PAGE}
+      const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const paths = () => rows().map((row) => row.querySelector('[data-col-id="path"]').title);
+      const poll = async (count = 2) => {
+        const target = window.__harPolls + count;
+        await waitFor(() => window.__harPolls >= target, 6000);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      };`;
+    try {
+      // More finished requests than finishedKeys keeps, and more than
+      // retention keeps; none may come back as a receiving row.
+      const reported = await evaluate(page.cdp, `(async () => {${helpers}
+        await poll(1);
+        const requests = Array.from({ length: 4200 }, (_, index) => window.__entry(index, 'https://example.test/r/' + index));
+        for (const request of requests) window.__networkPlusLiveListener(request);
+        window.__harEntries = requests.slice();
+        await waitFor(() => paths().includes('/r/4199'), 8000);
+        await poll();
+        return { count: rows().length, first: paths()[0], last: paths().at(-1) };
+      })()`, true);
+      const recording = await evaluate(page.cdp, `(async () => {${helpers}
+        document.getElementById('pauseBtn').click();
+        window.__harEntries.push(window.__entry(5000, 'https://example.test/during-pause'));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        document.getElementById('pauseBtn').click();
+        await poll();
+        const afterResume = paths().includes('/during-pause');
+        window.__harEntries.push({ ...window.__entry(0, 'https://example.test/before-clear'),
+          startedDateTime: new Date(Date.now() - 1000).toISOString() });
+        document.getElementById('clearBtn').click();
+        await poll();
+        const afterClear = paths();
+        const live = { ...window.__entry(0, 'https://example.test/live'), startedDateTime: new Date(Date.now() + 5).toISOString() };
+        window.__harEntries.push(live);
+        await waitFor(() => paths().includes('/live'), 4000);
+        window.__navigated('https://example.test/next');
+        await poll();
+        const afterNavigation = rows().map((row) => [row.querySelector('[data-col-id="path"]').title, row.querySelector('[data-col-id="status"]').textContent]);
+        window.__networkPlusLiveListener({ ...live, time: 50 });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return { afterResume, afterClear, afterNavigation, finalRows: rows().length };
+      })()`, true);
+      expect(reported).toEqual({ count: 100, first: '/r/4100', last: '/r/4199' });
+      expect(recording).toEqual({ afterResume: false, afterClear: [], afterNavigation: [['/live', '200']], finalRows: 1 });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'receiving rows survive Clear and Undo, settle when DevTools drops them, and skip ambiguous keys',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        window.__harEntries = [];
+        window.__harPolls = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__harPolls += 1;
+          setTimeout(() => callback({ entries: window.__harEntries }), 0);
+        };
+        window.__entry = (path, time, startedDateTime) => ({
+          startedDateTime, time,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: { status: 200, statusText: 'OK', headers: [], content: { size: 2, mimeType: 'text/plain' } },
+          timings: {},
+        });
+      `,
+    });
+    const helpers = `${WAIT_FOR_IN_PAGE}
+      const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const find = (path) => rows().filter((row) => row.querySelector('[data-col-id="path"]').title === path);
+      const state = (path) => find(path).map((row) => {
+        const cell = (id) => row.querySelector('[data-col-id="' + id + '"]');
+        // A receiving row's Duration cell reads "receiving"; the time so far
+        // is in its tooltip.
+        const receivingTime = /^Still receiving: (.+) so far\\.$/.exec(cell('duration').title);
+        const duration = receivingTime ? cell('duration').textContent + ' ' + receivingTime[1] : cell('duration').textContent;
+        return [row.dataset.rowId, cell('status').textContent, cell('status').title.includes('still arriving'), duration];
+      });
+      const poll = async (count = 2) => {
+        const target = window.__harPolls + count;
+        await waitFor(() => window.__harPolls >= target, 6000);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      };`;
+    try {
+      const undo = await evaluate(page.cdp, `(async () => {${helpers}
+        await poll(1);
+        const started = new Date(Date.now() + 5).toISOString();
+        const held = (time) => window.__entry('/held', time, started);
+        window.__harEntries = [held(10)];
+        await waitFor(() => find('/held').length === 1, 4000);
+        const before = state('/held');
+        document.getElementById('clearBtn').click();
+        window.__harEntries = [held(40)];
+        await poll();
+        const whileCleared = state('/held');
+        document.getElementById('undoClearBtn').click();
+        await poll(1);
+        const restored = state('/held');
+        window.__networkPlusLiveListener(held(70));
+        await waitFor(() => state('/held').length === 1 && !state('/held')[0][2], 4000);
+        await poll(1);
+        return { before, whileCleared, restored, finished: state('/held') };
+      })()`, true);
+      const dropped = await evaluate(page.cdp, `(async () => {${helpers}
+        const started = new Date(Date.now() + 5).toISOString();
+        const entry = window.__entry('/dropped', 20, started);
+        window.__harEntries = [entry];
+        await waitFor(() => find('/dropped').length === 1, 4000);
+        const before = state('/dropped');
+        // DevTools' own Clear drops the entry from the HAR.
+        window.__harEntries = [];
+        await waitFor(() => state('/dropped').length === 1 && !state('/dropped')[0][2], 4000);
+        const settled = state('/dropped');
+        find('/dropped')[0].click();
+        document.getElementById('res-tab-body').click();
+        await waitFor(() => document.getElementById('res-body').textContent.includes('DevTools never finished this response'), 4000);
+        window.__networkPlusLiveListener({ ...entry, time: 60 });
+        await waitFor(() => state('/dropped')[0][3] === '60 ms', 4000);
+        await poll();
+        return { before, settled, finished: state('/dropped') };
+      })()`, true);
+      const ambiguous = await evaluate(page.cdp, `(async () => {${helpers}
+        const started = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [window.__entry('/twin', 5, started), window.__entry('/twin', 6, started)];
+        await poll();
+        const both = find('/twin').length;
+        window.__harEntries = [window.__entry('/twin', 7, started)];
+        await poll();
+        return { both, survivor: find('/twin').length };
+      })()`, true);
+      const settled = await evaluate(page.cdp, `(async () => {${helpers}
+        // An error response that is still arriving is colored by its code.
+        const errorStarted = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [{ ...window.__entry('/error', 4, errorStarted),
+          response: { status: 503, statusText: 'Service Unavailable', headers: [], content: { size: 2, mimeType: 'text/plain' } } }];
+        await waitFor(() => find('/error').length === 1, 4000);
+        const errorClass = find('/error')[0].className;
+        // A second entry with the same key settles the row, and neither
+        // finished event is attached to it.
+        const started = new Date(Date.now() + 5).toISOString();
+        window.__harEntries = [window.__entry('/solo', 8, started)];
+        await waitFor(() => find('/solo').length === 1, 4000);
+        window.__harEntries = [window.__entry('/solo', 8, started), window.__entry('/solo', 9, started)];
+        await waitFor(() => state('/solo').length === 1 && !state('/solo')[0][2], 4000);
+        window.__networkPlusLiveListener(window.__entry('/solo', 99, started));
+        await poll(1);
+        return { errorClass, solo: state('/solo').map((row) => row.slice(1)) };
+      })()`, true);
+      expect(undo.before).toEqual([['1', '200', true, 'receiving 10 ms']]);
+      expect(undo.whileCleared).toEqual([]);
+      expect(undo.restored).toEqual([['1', '200', true, 'receiving 40 ms']]);
+      expect(undo.finished).toEqual([['1', '200', false, '70 ms']]);
+      expect(dropped.before).toEqual([['2', '200', true, 'receiving 20 ms']]);
+      expect(dropped.settled).toEqual([['2', '200', false, '20 ms']]);
+      expect(dropped.finished).toEqual([['2', '200', false, '60 ms']]);
+      expect(ambiguous).toEqual({ both: 0, survivor: 0 });
+      expect(settled.errorClass).toContain('status-5xx');
+      expect(settled.errorClass).not.toContain('status-pending');
+      expect(settled.solo).toEqual([['200', false, '8 ms']]);
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the stored language applies quietly on load and a change in Settings is announced',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        // chrome.storage answers after init, as it does in DevTools.
+        chrome.storage.local.get = (_keys, callback) => {
+          setTimeout(() => callback({ 'networkPlus.lang': 'ja' }), 0);
+        };
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.documentElement.lang === 'ja', 3000);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const onLoad = document.querySelector('#statusText').textContent;
+        const select = document.getElementById('langSelect');
+        select.value = 'en';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.lang === 'en', 3000);
+        return { onLoad, onChange: document.querySelector('#statusText').textContent };
+      })()`, true);
+      expect(result.onLoad).not.toContain('言語を');
+      expect(result.onChange).toBe('Language set to en.');
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'the stored theme applies quietly on load and a change in Settings is announced',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        // chrome.storage answers after init, as it does in DevTools.
+        chrome.storage.local.get = (_keys, callback) => {
+          setTimeout(() => callback({ 'networkPlus.theme': 'dark', 'networkPlus.lang': 'en' }), 0);
+        };
+        // Record every status line written from the start, so a later
+        // message cannot hide a theme announcement made on load.
+        globalThis.__statusWrites = [];
+        const textContent = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+        Object.defineProperty(Node.prototype, 'textContent', {
+          ...textContent,
+          set(value) {
+            if (this.id === 'statusText') globalThis.__statusWrites.push(String(value));
+            textContent.set.call(this, value);
+          },
+        });
+      `,
+    });
+    try {
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        await waitFor(() => document.documentElement.getAttribute('data-theme') === 'dark', 3000);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const onLoad = {
+          status: document.querySelector('#statusText').textContent,
+          writes: globalThis.__statusWrites.filter((text) => text.includes('Theme')),
+          select: document.getElementById('themeSelect').value,
+        };
+        const select = document.getElementById('themeSelect');
+        select.value = 'light';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await waitFor(() => document.documentElement.getAttribute('data-theme') === 'light', 3000);
+        return { onLoad, onChange: document.querySelector('#statusText').textContent };
+      })()`, true);
+      expect(result.onLoad.select).toBe('dark');
+      expect(result.onLoad.status).not.toContain('Theme set to');
+      expect(result.onLoad.writes).toEqual([]);
+      expect(result.onChange).toBe('Theme set to light.');
     } finally {
       await page.close();
     }
@@ -8263,21 +11469,28 @@ browserTest(
           const label = title.querySelector('.details-title-text');
           label.textContent = 'Select a request from the list on the left to inspect every part of it';
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          // The empty pane is hidden while nothing is selected; show it to measure the label.
+          const content = document.querySelector('#content');
+          const paneWasHidden = content.classList.contains('details-empty') && !details.getClientRects().length;
+          content.classList.remove('details-empty');
           const before = { paneWidth: Math.round(details.getBoundingClientRect().width) };
           details.style.flexBasis = '440px';
           await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           const result = {
             before,
+            paneWasHidden,
             labelClipped: label.scrollWidth > label.clientWidth,
             labelInsideTitle:
               Math.round(label.getBoundingClientRect().right) <= Math.round(title.getBoundingClientRect().right),
             titleOverflows: title.scrollWidth > title.clientWidth,
           };
           details.style.flexBasis = '';
+          content.classList.add('details-empty');
           return result;
         })()`,
         true,
       );
+      expect(narrowEmptyTitle.paneWasHidden).toBe(true);
       expect(narrowEmptyTitle.labelClipped).toBe(true);
       expect(narrowEmptyTitle.labelInsideTitle).toBe(true);
       expect(narrowEmptyTitle.titleOverflows).toBe(false);
@@ -9486,7 +12699,7 @@ browserTest(
           headers.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
           const fromHeaders = {
             focused: document.activeElement.className,
-            globalSearchVisible: document.querySelector('#searchPanel').style.display === 'block',
+            globalSearchVisible: getComputedStyle(document.querySelector('#searchPanel')).display !== 'none',
           };
           document.querySelector('#searchToggleBtn').click();
           document.querySelector('#req-tab-query').click();
@@ -9495,7 +12708,7 @@ browserTest(
           button.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
           const fromQuery = {
             focused: document.activeElement.className,
-            globalSearchVisible: document.querySelector('#searchPanel').style.display === 'block',
+            globalSearchVisible: getComputedStyle(document.querySelector('#searchPanel')).display !== 'none',
           };
           document.querySelector('#searchToggleBtn').click();
           return { fromHeaders, fromQuery };
@@ -15356,6 +18569,8 @@ const INSPECTOR_EMPTY_MEASURE = `(() => {
   const panels = document.querySelector('.inspector-panels');
   return {
     detailsHidden: document.querySelector('#details').hidden,
+    // Hidden by .content.details-empty while nothing is selected, not by the hidden attribute.
+    detailsShown: document.querySelector('#details').getClientRects().length > 0,
     emptyHidden: empty.hidden,
     emptyDisplay: getComputedStyle(empty).display,
     emptyText: empty.textContent,
@@ -15376,6 +18591,7 @@ browserTest(
       await settleLayout(cdp);
       expect(await evaluate(cdp, INSPECTOR_EMPTY_MEASURE)).toEqual({
         detailsHidden: false,
+        detailsShown: false,
         emptyHidden: false,
         emptyDisplay: 'block',
         emptyText: 'Select a request to inspect it — click a row, ↑↓ to move, Enter to open',
@@ -15388,16 +18604,18 @@ browserTest(
       await settleLayout(cdp);
       expect(await evaluate(cdp, INSPECTOR_EMPTY_MEASURE)).toMatchObject({
         detailsHidden: false,
+        detailsShown: true,
         emptyHidden: true,
         emptyDisplay: 'none',
         panelsHidden: false,
         panelsDisplay: 'flex',
         panelsAriaHidden: null,
       });
-      // Leaving the sample clears the pane: the guidance line returns.
+      // Leaving the sample clears the pane: the guidance line returns and the pane hides again.
       await evaluate(cdp, "document.querySelector('#sampleExitBtn').click()");
       await settleLayout(cdp);
       expect(await evaluate(cdp, INSPECTOR_EMPTY_MEASURE)).toMatchObject({
+        detailsShown: false,
         emptyHidden: false,
         panelsHidden: true,
         title: 'Select a request...',
