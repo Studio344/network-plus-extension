@@ -2774,11 +2774,45 @@ const _NetworkPlus = (function () {
     return "'" + String(value == null ? '' : value).replace(/['\u2018-\u201b]/g, (quote) => quote + quote) + "'";
   }
 
+  // Copy as cURL, fetch and PowerShell leave out the headers that the tool sets
+  // itself, as Chrome's own Copy as does. HTTP/2 pseudo-headers (:authority,
+  // :path, ...) are not request headers at all: fetch() throws on them. A
+  // copied Host or Content-Length goes stale once a value is redacted, and
+  // Accept-Encoding makes curl print the compressed bytes.
+  const CURL_TOOL_MANAGED_HEADERS = new Set(['accept-encoding', 'content-length', 'host']);
+  // PowerShell asks for the encodings it can decode itself; a copied
+  // br or zstd would leave the response undecoded.
+  const POWERSHELL_TOOL_MANAGED_HEADERS = new Set([
+    'accept-encoding',
+    'connection',
+    'content-length',
+    'expect',
+    'host',
+    'proxy-connection',
+    'range',
+  ]);
+
+  function copyableRequestHeaders(row, isToolManaged) {
+    const headers = [];
+    for (const header of (row && row.requestHeaders) || []) {
+      const name = String((header && header.name) || '');
+      if (!name || name.startsWith(':') || isToolManaged(name.toLowerCase())) continue;
+      headers.push({ name, value: String((header && header.value) || '') });
+    }
+    return headers;
+  }
+
   function generateCurl(row) {
     if (!row) return '';
-    const parts = ['curl', '--request', quoteShell(row.method || 'GET'), quoteShell(row.url || '')];
-    for (const header of row.requestHeaders || []) {
-      parts.push('--header', quoteShell(String(header.name || '') + ': ' + String(header.value || '')));
+    const url = String(row.url || '');
+    const parts = ['curl'];
+    // curl reads [] and {} in a URL as a range pattern unless globbing is off.
+    if (/[[\]{}]/.test(url)) parts.push('--globoff');
+    parts.push('--request', quoteShell(row.method || 'GET'), quoteShell(url));
+    for (const header of copyableRequestHeaders(row, (name) => CURL_TOOL_MANAGED_HEADERS.has(name))) {
+      // "Name:" with no value tells curl to drop the header; "Name;" sends it empty.
+      const line = header.value.trim() ? header.name + ': ' + header.value : header.name + ';';
+      parts.push('--header', quoteShell(line));
     }
     if (row.requestPostData && typeof row.requestPostData.text === 'string') {
       parts.push('--data-raw', quoteShell(row.requestPostData.text));
@@ -2789,35 +2823,60 @@ const _NetworkPlus = (function () {
   function generateFetch(row) {
     if (!row) return '';
     const options = { method: row.method || 'GET' };
-    if (Array.isArray(row.requestHeaders) && row.requestHeaders.length > 0) {
-      options.headers = row.requestHeaders.map((header) => [String(header.name || ''), String(header.value || '')]);
+    // fetch() ignores or rejects the headers a browser sets itself, as Edit and
+    // resend does. Referer and cookies map to the options that stand for them.
+    const headers = copyableRequestHeaders(row, isBrowserManagedHeaderName);
+    if (headers.length > 0) {
+      options.headers = headers.map((header) => [header.name, header.value]);
     }
     if (row.requestPostData && typeof row.requestPostData.text === 'string') {
       options.body = row.requestPostData.text;
     }
+    const requestHeaders = Array.isArray(row.requestHeaders) ? row.requestHeaders : [];
+    const headerNamed = (wanted) =>
+      requestHeaders.find((header) => String((header && header.name) || '').toLowerCase() === wanted);
+    const referer = headerNamed('referer');
+    if (referer && referer.value) options.referrer = String(referer.value);
+    if (headerNamed('cookie') || headerNamed('authorization')) options.credentials = 'include';
     return 'fetch(' + JSON.stringify(row.url || '') + ', ' + JSON.stringify(options, null, 2) + ');';
   }
 
   function generatePowerShell(row) {
     if (!row) return '';
+    // -UseBasicParsing keeps Windows PowerShell 5.1 working where the Internet
+    // Explorer engine is gone; PowerShell 7 accepts and ignores it.
     const parts = [
       'Invoke-WebRequest',
+      '-UseBasicParsing',
       '-Uri',
       quotePowerShell(row.url || ''),
       '-Method',
       quotePowerShell(row.method || 'GET'),
     ];
+    // Content-Type and User-Agent are refused in -Headers; they have their own parameters.
+    let contentType = null;
+    let userAgent = null;
     const uniqueHeaders = new Map();
-    for (const header of row.requestHeaders || []) {
-      uniqueHeaders.set(String(header.name || ''), String(header.value || ''));
+    for (const header of copyableRequestHeaders(row, (name) => POWERSHELL_TOOL_MANAGED_HEADERS.has(name))) {
+      const lower = header.name.toLowerCase();
+      if (lower === 'content-type') contentType = header.value;
+      else if (lower === 'user-agent') userAgent = header.value;
+      else uniqueHeaders.set(header.name, header.value);
     }
+    if (userAgent !== null) parts.push('-UserAgent', quotePowerShell(userAgent));
     if (uniqueHeaders.size > 0) {
       const entries = Array.from(uniqueHeaders.entries(), ([name, value]) =>
         quotePowerShell(name) + ' = ' + quotePowerShell(value));
       parts.push('-Headers', '@{ ' + entries.join('; ') + ' }');
     }
+    if (contentType !== null) parts.push('-ContentType', quotePowerShell(contentType));
     if (row.requestPostData && typeof row.requestPostData.text === 'string') {
-      parts.push('-Body', quotePowerShell(row.requestPostData.text));
+      const body = row.requestPostData.text;
+      // Before PowerShell 7.4 a string body is sent as ASCII unless Content-Type
+      // names a charset, which turns other text into question marks; send UTF-8 bytes.
+      parts.push('-Body', /[^\x20-\x7e\t\r\n]/.test(body)
+        ? '([System.Text.Encoding]::UTF8.GetBytes(' + quotePowerShell(body) + '))'
+        : quotePowerShell(body));
     }
     return parts.join(' ');
   }
@@ -13926,6 +13985,9 @@ const _NetworkPlus = (function () {
           const colonAt = line.indexOf(':');
           if (colonAt > 0) {
             spec.headers.push({ name: line.slice(0, colonAt).trim(), value: line.slice(colonAt + 1).trim() });
+          } else if (/^[^\s;]+;$/.test(line.trim())) {
+            // curl's "Name;" sends the header with an empty value.
+            spec.headers.push({ name: line.trim().slice(0, -1), value: '' });
           }
           continue;
         }
