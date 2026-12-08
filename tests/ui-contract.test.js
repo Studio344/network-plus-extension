@@ -630,38 +630,41 @@ describe('guided sample capture static contracts', () => {
     );
   });
 
-  test('hides the stacked details pane until a request is selected', () => {
+  test('hides the details pane in both layouts until a request is selected', () => {
     const emptyBlock = js.slice(
-      js.indexOf('function setStackedDetailsEmpty'),
+      js.indexOf('function setDetailsEmpty'),
       js.indexOf('function clearDetailsPanel'),
     );
     expect(emptyBlock).toContain("content.classList.toggle('details-empty', empty);");
-    expect(emptyBlock).toContain('setStackedDetailsEmpty(empty);');
-    expect(emptyBlock).toContain('if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;');
+    expect(emptyBlock).toContain('setDetailsEmpty(empty);');
+    // Only the stacked pane shortens the list, so only it scrolls the selected row back into view.
+    expect(emptyBlock).toContain(
+      "if (!empty) {\n      // Side by side the list keeps its height, so the row stays where it was.\n      if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;",
+    );
     expect(emptyBlock).toContain("if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });");
     const comparisonBlock = js.slice(
       js.indexOf('function showComparisonPanel'),
       js.indexOf('function hideComparisonPanel'),
     );
-    expect(comparisonBlock).toContain('setStackedDetailsEmpty(false);\n    showDetailsPanel();');
+    expect(comparisonBlock).toContain('setDetailsEmpty(false);\n    showDetailsPanel();');
     expect(js).toContain('if (details.hidden || !details.getClientRects().length) return;');
-    // The deferred focus move rechecks, and passive repaints leave an empty pane empty.
-    expect(emptyBlock).toContain(
-      "if (!content.classList.contains('details-empty') || window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;",
-    );
+    // The deferred focus move rechecks in either layout, and passive repaints leave an empty pane empty.
+    expect(emptyBlock).toContain("if (!content.classList.contains('details-empty')) return;");
+    expect(js).not.toContain('setStackedDetailsEmpty');
     // The definition and the four repaint guards (language, stream, finished body, mirror).
     expect(js.split('detailsPaneShowsSelectedRow()').length - 1).toBe(5);
     expect(js).toContain('if (!state.selectedRow || !detailsPaneShowsSelectedRow()) return;');
 
+    // The rules sit once each in the base workbench rules, beside the closed
+    // pane's own, and no longer in the stacked @media block.
+    expect(css.split('.content.details-empty').length - 1).toBe(3);
+    const base = css.indexOf('.resizer[hidden],.details[hidden]{display:none}\n');
+    const baseRules = css.slice(base, css.indexOf('.resizer:hover', base));
+    expect(baseRules).toContain('.content.details-empty .tableWrap{flex:1 1 100%;min-height:0}\n');
+    expect(baseRules).toContain('.content.details-empty .resizer,.content.details-empty .details{display:none}\n');
     const narrowStart = css.indexOf('@media (max-width:800px)');
     const narrow = css.slice(narrowStart, css.indexOf('@media (max-width:420px)', narrowStart));
-    expect(narrow.split('.content.details-empty').length).toBe(css.split('.content.details-empty').length);
-    expect(narrow).toContain(
-      '.content.details-empty .tableWrap{flex:1 1 100%;min-height:0}',
-    );
-    expect(narrow).toContain(
-      '.content.details-empty .resizer,.content.details-empty .details{display:none}',
-    );
+    expect(narrow).not.toContain('.content.details-empty');
   });
 
   test('opens the stacked details at 45/55 and restores a dragged stacked share', () => {
