@@ -109,6 +109,15 @@ describe('native event streams', () => {
     expect(np.isEventStreamHarEntry({ request: {} })).toBe(false);
   });
 
+  test('leaves a stream it cannot key or bound as an ordinary request', () => {
+    const eventSource = (request, extra) => stream({}, { _resourceType: 'eventsource', request, ...extra });
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/events' }))).toBe(true);
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/' + 'a'.repeat(16 * 1024) }))).toBe(false);
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/events' }, { startedDateTime: 'never' }))).toBe(false);
+    expect(np.isRecordableEventStream(eventSource(null))).toBe(false);
+    expect(np.isRecordableEventStream(stream({}))).toBe(false);
+  });
+
   test('writes each event as the page wrapper does and advances the cursor', () => {
     const at = (offset) => (start + offset) / 1000;
     const source = stream({}, {

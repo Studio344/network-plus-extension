@@ -8621,6 +8621,24 @@ browserTest(
         quick: ['only one'],
         wrappers: [],
       });
+
+      // A stream it cannot bound stays an ordinary request: pending until
+      // DevTools reports its end, then a finished row.
+      expect(await phase(`
+        const path = '/long?' + 'q'.repeat(16 * 1024);
+        window.__long = live(path, 'fetch');
+        window.__harEntries.push(window.__long);
+        // A response body issue may mark the path once the request ends.
+        const long = () => rows().find((row) => cell(row, 'path').endsWith(path));
+        if (!await waitFor(long, 4000)) throw new Error('No long row');
+        answer(window.__long, [message('left out')]);
+        await waitFor(() => false, 1300);
+        const shown = () => [cell(long(), 'method'), cell(long(), 'status')].join(' ');
+        const open = shown();
+        window.__networkPlusLiveListener({ ...window.__long, time: 50 });
+        if (!await waitFor(() => shown() === 'POST 200', 4000)) throw new Error('Still ' + shown());
+        return { open, rows: view().length };
+      `)).toEqual({ open: 'POST Pending', rows: 6 });
     } finally {
       await page.close();
     }

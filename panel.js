@@ -11726,6 +11726,13 @@ const _NetworkPlus = (function () {
       /^\s*text\/event-stream\s*(?:;|$)/i.test(String(header.value)));
   }
 
+  // Stream capture records an event stream it can key and bound. Any other
+  // stays an ordinary request, pending until DevTools reports its end.
+  function isRecordableEventStream(entry) {
+    return isEventStreamHarEntry(entry) && isRecord(entry.request) && typeof entry.request.url === 'string' &&
+      entry.request.url.length <= STREAM_URL_LIMIT_CHARS && Number.isFinite(Date.parse(entry.startedDateTime));
+  }
+
   // Chrome's HAR lists the events of an event stream, open or finished, as
   // _eventSourceMessages ({ time in epoch seconds, eventName, eventId, data }).
   // Each event becomes a received line in the row's transcript, written as
@@ -26651,7 +26658,7 @@ const _NetworkPlus = (function () {
           // WebSocket handshakes and frames have their own row identity.
           if (isWebSocketRequest(entry.request.method, entry.request.url, entry.response.status, entry.response.headers)) continue;
           const key = requestKey(entry);
-          if (claimEventStream && isEventStreamHarEntry(entry)) {
+          if (claimEventStream && isRecordableEventStream(entry)) {
             // Stream capture owns event streams. A fetch shown as pending
             // becomes its stream row in place, keeping its ID and position.
             const row = pendingByKey.get(key);
@@ -28292,8 +28299,6 @@ const _NetworkPlus = (function () {
         };
         const updateNativeEventStream = (entry, key, finished, changed, queued, onLimit) => {
           const startedAt = Date.parse(entry.startedDateTime);
-          if (!Number.isFinite(startedAt) || typeof entry.request?.url !== 'string' ||
-              entry.request.url.length > STREAM_URL_LIMIT_CHARS) return;
           let row = eventStreamRows.get(key);
           if (row && !state.activeRows.has(row) && !queued.has(row)) row = null;
           if (row?._nativeStreamFinished) return;
@@ -28373,7 +28378,7 @@ const _NetworkPlus = (function () {
         };
         claimEventStream = (key, row) => claimedEventStreams.set(key, row);
         finishEventStream = (entry, key, provisional) => {
-          if (!isEventStreamHarEntry(entry) || !isRecord(entry.request)) return false;
+          if (!isRecordableEventStream(entry)) return false;
           if (provisional) claimedEventStreams.set(key, provisional);
           processNativeEventStreams([[key, entry]], true);
           return true;
@@ -28385,7 +28390,7 @@ const _NetworkPlus = (function () {
           for (const entry of entries) {
             const key = getNativeWebSocketKey(entry);
             if (key) sockets.set(key, sockets.has(key) ? null : entry);
-            else if (isRecord(entry?.request) && isEventStreamHarEntry(entry)) {
+            else if (isRecordableEventStream(entry)) {
               // Two streams never share a start time, method and URL in
               // practice; the first one listed keeps the key.
               const streamKey = getHarRequestKey(entry);
@@ -29199,6 +29204,7 @@ const _NetworkPlus = (function () {
     getNativeWebSocketKey,
     planNativeWebSocketFrames,
     isEventStreamHarEntry,
+    isRecordableEventStream,
     planNativeEventStreamMessages,
     buildWsWrapperSource,
     buildWsFullFrameReadSource,
