@@ -26917,13 +26917,20 @@ const _NetworkPlus = (function () {
         let sampleCost = 0;
         let soonTimer = null;
         sampleSoon = (wait) => {
+          // A hidden panel samples only for a pop-out that shows the streams,
+          // as the regular samples do, and adds finished requests at once.
+          if (document.hidden && !mirrorStreamCaptureState().native) {
+            flushFinishedRequests();
+            return;
+          }
           if (soonTimer !== null) return;
           const gap = Math.max(document.hidden ? HIDDEN_SAMPLE_GAP_MS : ACTIVE_SAMPLE_GAP_MS, 4 * sampleCost);
           soonTimer = setTimeout(() => {
             soonTimer = null;
+            const underWay = pollInFlight;
             pollPendingRequests();
-            // A sample still under way leaves the finished requests waiting.
-            if (pollInFlight && finishedRequests.length > 0) sampleSoon(gap);
+            // A sample already under way leaves the finished requests waiting.
+            if (underWay && pollInFlight && finishedRequests.length > 0) sampleSoon(gap);
           }, wait ?? Math.max(0, pollStartedAt + gap - Date.now()));
         };
         pollPendingRequests = () => {
@@ -27025,7 +27032,7 @@ const _NetworkPlus = (function () {
         typeof chrome.devtools.network.onNavigated.addListener === 'function'
       ) {
         const reportNavigation = (unreadBodies) => {
-          const retainedCount = state.rows.length + pendingLiveRows.length;
+          const retainedCount = state.rows.length + pendingLiveRows.length + finishedRequests.length;
           if (retainedCount === 0) return;
           setStatus(
             'Page navigated; kept ' +

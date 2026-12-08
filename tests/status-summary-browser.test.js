@@ -7746,6 +7746,8 @@ browserTest(
         await showBody(id);
         expect(await bodyShows('navigated away')).toBe(true);
       }
+      // A request that ends between two samples gets its row at the next one.
+      expect(await waitForState("document.getElementById('request-row-5') !== null")).toBe(true);
       await showBody(5);
       expect(await bodyShows('new reuse')).toBe(true);
 
@@ -9425,7 +9427,8 @@ browserTest(
         ]);
         const duration = (id) => document.querySelector('#tbody tr[data-row-id="' + id + '"] [data-col-id="duration"]').textContent;
         await waitFor(() => rows().length >= 7, 3000);
-        const seededDuration = duration('3');
+        // IDs follow the start order, the request still waiting included.
+        const seededDuration = duration('4');
         const seeded = values().filter(([, path]) => path !== '/waiting');
         const waiting = values().filter(([, path]) => path === '/waiting');
         const status = document.querySelector('#statusText').textContent;
@@ -9440,18 +9443,18 @@ browserTest(
           request: { method: 'GET', url: 'https://example.test/later', headers: [] },
           response: { status: 204, headers: [], content: { size: 0 } }, timings: {},
         });
-        await waitFor(() => rows().length === afterPolls.length + 1 && duration('3') !== seededDuration, 3000);
-        return { seeded, waiting, status, afterPolls, finished: values(), durations: [seededDuration, duration('3')] };
+        await waitFor(() => rows().length === afterPolls.length + 1 && duration('4') !== seededDuration, 3000);
+        return { seeded, waiting, status, afterPolls, finished: values(), durations: [seededDuration, duration('4')] };
       })()`, true);
       expect(result.seeded).toEqual([
         ['1', '/', '200'],
         ['2', '/app.js', '200'],
-        ['3', '/download', '200'],
-        ['4', '/twice', '200'],
+        ['4', '/download', '200'],
         ['5', '/twice', '200'],
-        ['6', '/refused', 'Failed'],
+        ['6', '/twice', '200'],
+        ['7', '/refused', 'Failed'],
       ]);
-      expect(result.waiting).toEqual([['7', '/waiting', 'Pending']]);
+      expect(result.waiting).toEqual([['3', '/waiting', 'Pending']]);
       expect(result.status).toContain('6 requests');
       expect(result.afterPolls.filter(([, path]) => path !== '/waiting')).toEqual(result.seeded);
       expect(result.finished.filter(([, path]) => path !== '/waiting')).toEqual([
