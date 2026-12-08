@@ -30,6 +30,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Streams in single-page apps** — Keep WebSocket and SSE rows open and recording when a page changes its URL without loading a new page.
 - 🐛 **Copy as cURL, fetch and PowerShell** — Leave out HTTP/2 pseudo-headers and the headers each tool sets itself, so copies of HTTP/2 requests run as they are.
 - 🐛 **Auto-scroll** — Keep following new requests while Auto-scroll is on, even after in-flight or stream rows grew the list below the view.
+- 🔧 **Unlimited retention** — Drop the red memory warning from Settings; unlimited stays the default and response-body limits still apply.
 
 ## v1.20.0 - 2026-11-19
 

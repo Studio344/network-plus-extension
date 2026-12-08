@@ -9611,7 +9611,6 @@ browserTest(
           }));
           return found;
         })(),
-        warning: !document.getElementById('retentionWarning').hidden,
         focus: document.activeElement && document.activeElement.id,
       };
     })()`;
@@ -9662,14 +9661,12 @@ browserTest(
       const closed = await evaluate(cdp, `document.getElementById('settingsDialog').open`);
 
       const clear = { outside: [], smallTargets: [], overlaps: [] };
-      // Five sections, the default unlimited-retention warning shown: the
-      // fullest dialog a live session opens. From 1000px wide Density and SSE
-      // take a column each, so the SSE help text fits too.
+      // Five sections: the fullest dialog a live session opens. From 1000px
+      // wide Density and SSE take a column each, so the SSE help text fits too.
       expect(wide).toMatchObject({
         open: true,
         sections: 5,
         columns: 4,
-        warning: true,
         dialogScrolls: false,
         bodyScrolls: false,
         closeInView: true,

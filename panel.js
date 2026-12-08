@@ -3847,14 +3847,12 @@ const _NetworkPlus = (function () {
   function getRetentionPresentation(requestLimit, unlimited) {
     const formattedLimit = requestLimit.toLocaleString();
     const buttonLabel = unlimited ? 'Retention: Unlimited' : 'Retention: ' + formattedLimit;
-    const policyLabel = unlimited
-      ? 'Unlimited requests (warning: memory can grow without bound)'
-      : formattedLimit + ' requests';
+    const policyLabel = unlimited ? 'Unlimited requests' : formattedLimit + ' requests';
     return {
       buttonLabel,
       policyLabel,
       accessibleName: unlimited
-        ? buttonLabel + '. Open retention settings. Warning: memory can grow without bound'
+        ? buttonLabel + '. Open retention settings'
         : buttonLabel + ' requests. Open retention settings',
     };
   }
@@ -7723,10 +7721,6 @@ const _NetworkPlus = (function () {
     retentionHelp: {
       en: 'Oldest requests are removed after this limit. Response bodies use a separate 1 MiB per-body and 32 MiB total cache.',
       ja: '上限を超えると古いリクエストから削除されます。レスポンスボディは別枠(1 リクエストあたり 1 MiB・全体 32 MiB)のキャッシュを使います。',
-    },
-    retentionWarning: {
-      en: 'Unlimited request retention can exhaust DevTools memory. Response-body limits remain active.',
-      ja: '無制限保持は DevTools のメモリを使い切るおそれがあります。レスポンスボディの上限は引き続き有効です。',
     },
     dataSafetyDetail: {
       en: 'Sanitized output is the safe default.',
@@ -23633,13 +23627,11 @@ const _NetworkPlus = (function () {
     const settingsDialog = $('#settingsDialog');
     const retentionLimitInput = $('#retentionLimit');
     const retentionUnlimitedInput = $('#retentionUnlimited');
-    const retentionWarning = $('#retentionWarning');
     const retentionError = $('#retentionError');
     const syncRetentionForm = () => {
       retentionLimitInput.value = String(state.retention.requestLimit);
       retentionUnlimitedInput.checked = state.retention.unlimited;
       retentionLimitInput.disabled = state.retention.unlimited;
-      retentionWarning.hidden = !state.retention.unlimited;
       retentionLimitInput.removeAttribute('aria-invalid');
       retentionError.textContent = '';
       retentionError.hidden = true;
@@ -23653,7 +23645,6 @@ const _NetworkPlus = (function () {
     });
     retentionUnlimitedInput.addEventListener('change', () => {
       retentionLimitInput.disabled = retentionUnlimitedInput.checked;
-      retentionWarning.hidden = !retentionUnlimitedInput.checked;
     });
     settingsDialog.addEventListener('close', () => {
       settingsButton.setAttribute('aria-expanded', 'false');
