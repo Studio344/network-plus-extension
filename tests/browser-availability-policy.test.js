@@ -1242,6 +1242,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'requests take their IDs in the order they started, wherever a sample finds them',
+    },
+    {
+      skipped: true,
       title: 'request search keywords are highlighted across the detail panes and stepped through in tab order',
     },
     {

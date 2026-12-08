@@ -8646,6 +8646,78 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+browserTest(
+  'requests take their IDs in the order they started, wherever a sample finds them',
+  async () => {
+    // DevTools reports a request's end but not its start. A request that
+    // starts and ends between two samples still takes its ID in start order.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__harEntries = [];
+        window.__samples = 0;
+        chrome.devtools.network.getHAR = (callback) => {
+          window.__samples += 1;
+          callback({ entries: window.__harEntries });
+        };
+        chrome.devtools.network.onNavigated = { addListener: () => {} };
+      `,
+    });
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      const result = await evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+        const cell = (row, id) => row.querySelector('[data-col-id="' + id + '"]').textContent.trim();
+        const view = () => rows().map((row) => [row.dataset.rowId, cell(row, 'status'), cell(row, 'path')].join(' '));
+        const nextStamp = async () => {
+          const mark = Date.now();
+          await waitFor(() => Date.now() > mark, 1000);
+          return Date.now();
+        };
+        const request = (path, start, done) => ({
+          startedDateTime: new Date(start).toISOString(), time: done ? 20 : 0,
+          request: { method: 'GET', url: 'https://example.test' + path, headers: [] },
+          response: done
+            ? { status: 200, statusText: 'OK', httpVersion: 'HTTP/1.1', headers: [], content: { size: 2, mimeType: 'text/plain', text: 'ok' } }
+            : { status: 0, headers: [], content: {} },
+        });
+        // Right after a sample, a slow request starts, then a quick one that
+        // ends before the next regular sample.
+        const samples = window.__samples;
+        if (!await waitFor(() => window.__samples > samples, 2000)) throw new Error('No sample');
+        const slow = request('/slow', await nextStamp(), false);
+        const quick = request('/quick', await nextStamp(), true);
+        window.__harEntries.push(slow, quick);
+        window.__networkPlusLiveListener(quick);
+        const ended = Date.now();
+        if (!await waitFor(() => view().length === 2, 3000)) throw new Error('Rows: ' + view());
+        const shownAfter = Date.now() - ended;
+        const ordered = view();
+        // A request that ends just before Clear is cleared with the rest, and
+        // Undo brings it back.
+        const late = request('/late', await nextStamp(), true);
+        window.__harEntries.push(late);
+        window.__networkPlusLiveListener(late);
+        document.querySelector('#clearBtn').click();
+        const cleared = view();
+        document.querySelector('#undoClearBtn').click();
+        if (!await waitFor(() => view().length === 3, 3000)) throw new Error('Undo: ' + view());
+        return { ordered, soon: shownAfter < 900, cleared, restored: view().map((line) => line.split(' ').slice(1).join(' ')) };
+      })()`, true);
+      expect(result).toEqual({
+        ordered: ['1 Pending /slow', '2 200 /quick'],
+        soon: true,
+        cleared: [],
+        restored: ['Pending /slow', '200 /quick', '200 /late'],
+      });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
 // The request search narrows the list to a request; inside it, every
 // occurrence is painted with the CSS Custom Highlight API (no <mark>, so the
 // panes' text nodes stay whole), the tabs that hold one carry a dot, and the

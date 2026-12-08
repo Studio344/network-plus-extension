@@ -11541,6 +11541,21 @@ const _NetworkPlus = (function () {
     return r;
   }
 
+  // Rows found together share out the IDs they were given in the order their
+  // requests started; rows that started together keep the order they were
+  // found in. Returns the rows in that order.
+  function renumberRowsInStartOrder(rows) {
+    const startOf = (row) => (Number.isFinite(row.clientStartEpoch) ? row.clientStartEpoch : INVALID_REQUEST_EPOCH);
+    const ids = rows.map((row) => row.id).sort((first, second) => first - second);
+    const ordered = rows.slice().sort((first, second) => startOf(first) - startOf(second) || first.id - second.id);
+    ordered.forEach((row, index) => {
+      // A row read from DevTools' own stream record is its own socket.
+      if (row._nativeWsKey || row._nativeStreamKey) row._wsSocketId = ids[index];
+      row.id = ids[index];
+    });
+    return ordered;
+  }
+
   // ---- DevTools-session mirror (pop-out browser tab) ----
   // The pop-out tab is this same panel.html opened with ?view=window. The
   // DevTools panel owns capture and initiates a chrome.runtime port to the
@@ -23604,6 +23619,8 @@ const _NetworkPlus = (function () {
     // before its navigation reaches the panel.
     let clearCaptureCutoff = 0;
     let pollPendingRequests = () => {};
+    // Adds the requests that ended since the last DevTools sample at once.
+    let flushFinishedRequests = () => {};
     let readNativeWebSocketSnapshot = () => {};
     let finishNativeWebSocket = () => false;
     // Set when stream capture reads event streams from DevTools' own record.
@@ -23897,6 +23914,8 @@ const _NetworkPlus = (function () {
 
     // [U4] Clear — reset visible working state and retain one bounded Undo snapshot.
     clearButton.addEventListener('click', () => {
+      // Requests that ended before Clear are cleared, and Undo brings them back.
+      flushFinishedRequests();
       pendingCaptureCutoff = Date.now();
       clearCaptureCutoff = pendingCaptureCutoff;
       state.clearWsFullFrames?.();
@@ -26542,6 +26561,38 @@ const _NetworkPlus = (function () {
     // it for every finished request so a connected pop-out tab stays live.
     let notifyMirrorRowCaptured = () => {};
     let syncMirrorPendingRows = () => {};
+    // The rows that one DevTools sample adds take their IDs in the order their
+    // requests started, whichever part of the sample found them. Work that
+    // would show the new rows or send them to the pop-out waits until then.
+    let startOrderHold = null;
+    const afterStartOrder = (work) => {
+      if (startOrderHold) startOrderHold.add(work);
+      else work();
+    };
+    const addRowsInStartOrder = (sample) => {
+      if (startOrderHold) {
+        sample();
+        return 0;
+      }
+      const firstId = state.nextId;
+      const hold = new Set();
+      const places = [];
+      startOrderHold = hold;
+      try {
+        sample();
+      } finally {
+        startOrderHold = null;
+        pendingLiveRows.forEach((row, place) => {
+          if (row.id >= firstId) places.push(place);
+        });
+        const ordered = renumberRowsInStartOrder(places.map((place) => pendingLiveRows[place]));
+        places.forEach((place, index) => {
+          pendingLiveRows[place] = ordered[index];
+        });
+        for (const work of hold) work();
+      }
+      return places.length;
+    };
     // Late-bound bridges between the mirror wiring and the stream/resend
     // wiring that runs later in init: the host command executor reads them
     // at command time, and the viewer wiring fills its own resend channel.
@@ -26553,6 +26604,10 @@ const _NetworkPlus = (function () {
     let mirrorHostResendDispatch = null;
 
     const scheduleLiveRows = () => {
+      if (startOrderHold) {
+        startOrderHold.add(scheduleLiveRows);
+        return;
+      }
       if (pendingLiveRows.length >= LIVE_PENDING_HIGH_WATER_MARK) {
         commitPendingLiveRows();
       }
@@ -26641,6 +26696,10 @@ const _NetworkPlus = (function () {
         else removeRowsFromState([row], false);
       };
       const renderPendingChanges = () => {
+        if (startOrderHold) {
+          startOrderHold.add(renderPendingChanges);
+          return;
+        }
         commitPendingLiveRows();
         renderBody();
         syncMirrorPendingRows();
@@ -26803,20 +26862,85 @@ const _NetworkPlus = (function () {
           seededRows.add(row);
         }
         if (seededRows.size === 0) return;
-        // Retention may drop the oldest rows at once; count only those kept.
-        const kept = commitPendingLiveRows().filter((row) => seededRows.has(row)).length;
-        scheduleLiveRows();
-        if (kept === 0) return;
-        setStatus(uiTextFormat('statusSeededRequests', { count: kept, requests: formatRequestCount(kept) }));
+        afterStartOrder(() => {
+          // Retention may drop the oldest rows at once; count only those kept.
+          const kept = commitPendingLiveRows().filter((row) => seededRows.has(row)).length;
+          scheduleLiveRows();
+          if (kept === 0) return;
+          setStatus(uiTextFormat('statusSeededRequests', { count: kept, requests: formatRequestCount(kept) }));
+        });
       };
+      // With DevTools' samples, a request that ends between two of them waits
+      // for the next one, where it takes its ID in start order among the
+      // requests found there.
+      const finishedRequests = [];
+      let sampleSoon = null;
+      const addFinishedRow = (request) => {
+        disposeClearUndoSnapshot(
+          'live',
+          'Undo for the cleared local sample was closed before live capture to keep sample and live traffic separate.',
+        );
+        const row = buildRowFromRequest(request);
+        notifyMirrorRowCaptured(row);
+        pendingLiveRows.push(row);
+        scheduleLiveRows();
+      };
+      // A sample lists every request that had started when it began. One that
+      // ended after that, and that the sample does not list, waits for the next.
+      const addFinishedRows = (entries, sampleStartedAt) => {
+        if (finishedRequests.length === 0) return;
+        const listed = new Set();
+        for (const entry of Array.isArray(entries) ? entries : []) {
+          if (entry && entry.request && entry.startedDateTime) listed.add(requestKey(entry));
+        }
+        const finished = finishedRequests.splice(0, finishedRequests.length);
+        for (const item of finished) {
+          if (Array.isArray(entries) && item.endedAt >= sampleStartedAt && !listed.has(item.key)) {
+            finishedRequests.push(item);
+          } else if (!state.sampleCaptureActive) {
+            // Live rows never join a loaded sample.
+            addFinishedRow(item.request);
+          }
+        }
+      };
+      flushFinishedRequests = () => addRowsInStartOrder(() => addFinishedRows(null, 0));
       if (typeof network.getHAR === 'function') {
+        // While requests start and end, samples follow each other closely so a
+        // new request shows soon after it starts. A long log, slower to read,
+        // spaces them out so they take at most a fifth of the time.
+        const ACTIVE_SAMPLE_GAP_MS = 250;
+        const HIDDEN_SAMPLE_GAP_MS = 1000;
+        // DevTools that stops answering holds back no finished request.
+        const SAMPLE_STALL_MS = 2000;
         let pollInFlight = false;
+        let pollStartedAt = 0;
+        let sampleCost = 0;
+        let soonTimer = null;
+        sampleSoon = (wait) => {
+          if (soonTimer !== null) return;
+          const gap = Math.max(document.hidden ? HIDDEN_SAMPLE_GAP_MS : ACTIVE_SAMPLE_GAP_MS, 4 * sampleCost);
+          soonTimer = setTimeout(() => {
+            soonTimer = null;
+            pollPendingRequests();
+            // A sample still under way leaves the finished requests waiting.
+            if (pollInFlight && finishedRequests.length > 0) sampleSoon(gap);
+          }, wait ?? Math.max(0, pollStartedAt + gap - Date.now()));
+        };
         pollPendingRequests = () => {
           // Recording that was paused or replaced by the sample before the
           // first sample never seeds earlier traffic.
           if (state.paused || state.sampleCaptureActive) startupSeedPending = false;
-          if (pollInFlight || state.paused || state.sampleCaptureActive) return;
+          if (pollInFlight) {
+            if (Date.now() - pollStartedAt > SAMPLE_STALL_MS) flushFinishedRequests();
+            return;
+          }
+          if (state.paused || state.sampleCaptureActive) {
+            flushFinishedRequests();
+            return;
+          }
           pollInFlight = true;
+          pollStartedAt = Date.now();
+          const startedAt = pollStartedAt;
           const cutoff = pendingCaptureCutoff;
           const recentCompletions = new Set();
           finishedDuringPoll = recentCompletions;
@@ -26824,18 +26948,27 @@ const _NetworkPlus = (function () {
             network.getHAR((log) => {
               pollInFlight = false;
               finishedDuringPoll = null;
-              if (chrome.runtime && chrome.runtime.lastError) return;
+              sampleCost = Date.now() - startedAt;
+              if (chrome.runtime && chrome.runtime.lastError) {
+                flushFinishedRequests();
+                return;
+              }
               // A Clear or navigation during the first sample ends seeding.
               if (cutoff !== pendingCaptureCutoff) startupSeedPending = false;
-              if (cutoff === pendingCaptureCutoff) {
-                if (startupSeedPending) seedStartupRequests(log);
-                samplePendingRequests(log, recentCompletions);
-                readNativeWebSocketSnapshot(log?.entries);
-              }
+              const added = addRowsInStartOrder(() => {
+                if (cutoff === pendingCaptureCutoff) {
+                  if (startupSeedPending) seedStartupRequests(log);
+                  samplePendingRequests(log, recentCompletions);
+                  readNativeWebSocketSnapshot(log?.entries);
+                }
+                addFinishedRows(log?.entries, startedAt);
+              });
+              if (added > 0 || finishedRequests.length > 0) sampleSoon();
             });
           } catch (_error) {
             pollInFlight = false;
             finishedDuringPoll = null;
+            flushFinishedRequests();
           }
         };
         const pollVisibleHost = () => {
@@ -26880,15 +27013,12 @@ const _NetworkPlus = (function () {
           return;
         }
         if (state.paused || state.sampleCaptureActive) return;
-        disposeClearUndoSnapshot(
-          'live',
-          'Undo for the cleared local sample was closed before live capture to keep sample and live traffic separate.',
-        );
-        const row = buildRowFromRequest(request);
-        notifyMirrorRowCaptured(row);
-        pendingLiveRows.push(row);
-
-        scheduleLiveRows();
+        if (!sampleSoon) {
+          addFinishedRow(request);
+          return;
+        }
+        finishedRequests.push({ request, key, endedAt: Date.now() });
+        sampleSoon();
       });
       if (
         chrome.devtools.network.onNavigated &&
@@ -26977,6 +27107,7 @@ const _NetworkPlus = (function () {
           // otherwise restore them into the prefetch queue, where each grinds
           // through a 10-second timeout before landing on 'error' instead of
           // the honest navigation state.
+          flushFinishedRequests();
           pendingCaptureCutoff = Date.now();
           let removedPending = false;
           for (const [key, row] of pendingByKey) {
@@ -27855,7 +27986,10 @@ const _NetworkPlus = (function () {
         tryMirrorConnect();
       };
       notifyMirrorRowCaptured = (row, completedPending) => {
-        if (mirrorPort) hostSession.pushRow(row, completedPending);
+        // A row from a DevTools sample goes out once its ID is final.
+        afterStartOrder(() => {
+          if (mirrorPort) hostSession.pushRow(row, completedPending);
+        });
       };
       state.publishResponseBodyIssue = (row) => {
         if (mirrorPortConfirmed) hostSession.pushResponseBodyIssue(row);
@@ -29206,6 +29340,7 @@ const _NetworkPlus = (function () {
     isEventStreamHarEntry,
     isRecordableEventStream,
     planNativeEventStreamMessages,
+    renumberRowsInStartOrder,
     buildWsWrapperSource,
     buildWsFullFrameReadSource,
     buildSseWrapperSource,

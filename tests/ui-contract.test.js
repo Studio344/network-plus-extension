@@ -1351,7 +1351,7 @@ describe('recoverable Clear Undo static contracts', () => {
       importBlock.indexOf('clearStoredRows();'),
     );
 
-    const liveStart = js.indexOf('chrome.devtools.network.onRequestFinished.addListener');
+    const liveStart = js.indexOf('const addFinishedRow = (request) => {');
     const liveEnd = js.indexOf('scheduleLiveRows();', liveStart);
     const liveBlock = js.slice(liveStart, liveEnd);
     const commitStart = js.indexOf('function commitPendingLiveRows');
@@ -2107,7 +2107,10 @@ describe('scale trust static contracts', () => {
     const listenerEnd = js.indexOf('// Error handlers', listenerStart);
     const frameBlock = js.slice(scheduleStart, listenerStart);
     const listenerBlock = js.slice(listenerStart, listenerEnd);
-    const newFinishedRowBlock = listenerBlock.slice(listenerBlock.indexOf('const row = buildRowFromRequest(request);'));
+    const newFinishedRowBlock = listenerBlock.slice(
+      listenerBlock.indexOf('const addFinishedRow = (request) => {'),
+      listenerBlock.indexOf('const addFinishedRows = (entries, sampleStartedAt) => {'),
+    );
     const commitStart = js.indexOf('function commitPendingLiveRows');
     const commitEnd = js.indexOf('function recordSkippedImportRows', commitStart);
     const commitBlock = js.slice(commitStart, commitEnd);

@@ -142,6 +142,25 @@ describe('native event streams', () => {
   });
 });
 
+describe('start-ordered row IDs', () => {
+  test('shares out the IDs in the order the requests started', () => {
+    const at = 1800000000000;
+    const rows = [
+      { id: 4, clientStartEpoch: at + 30 },
+      { id: 5, clientStartEpoch: at + 10, _nativeStreamKey: 'stream', _wsSocketId: 5 },
+      { id: 7, clientStartEpoch: Number.MAX_SAFE_INTEGER },
+      { id: 8, clientStartEpoch: at + 10 },
+      { id: 9, clientStartEpoch: NaN },
+    ];
+    const ordered = np.renumberRowsInStartOrder(rows);
+    expect(ordered.map((row) => [row.clientStartEpoch - at, row.id])).toEqual([
+      [10, 4], [10, 5], [30, 7], [Number.MAX_SAFE_INTEGER - at, 8], [NaN, 9],
+    ]);
+    expect(rows[1]).toMatchObject({ id: 4, _wsSocketId: 4 });
+    expect(np.renumberRowsInStartOrder([])).toEqual([]);
+  });
+});
+
 describe('traffic overview', () => {
   test('groups absolute starts over midnight and keeps adjacent intervals half-open', () => {
     const base = Date.UTC(2026, 10, 17, 23, 59, 59, 994);
