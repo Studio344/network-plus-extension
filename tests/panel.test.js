@@ -90,6 +90,58 @@ describe('native WebSocket capture', () => {
   });
 });
 
+describe('native event streams', () => {
+  const start = Date.UTC(2026, 11, 8);
+  const stream = (response, extra) => ({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: 'https://example.test/events' },
+    response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/plain' }, ...response },
+    ...extra,
+  });
+
+  test('knows an EventSource from its start and a fetch stream from its response', () => {
+    expect(np.isEventStreamHarEntry(stream({ status: 0, content: {} }, { _resourceType: 'eventsource' }))).toBe(true);
+    expect(np.isEventStreamHarEntry(stream({ content: { mimeType: 'text/event-stream' } }, { _resourceType: 'fetch' }))).toBe(true);
+    expect(np.isEventStreamHarEntry(stream({ headers: [{ name: 'Content-Type', value: 'text/event-stream; charset=utf-8' }] }))).toBe(true);
+    expect(np.isEventStreamHarEntry(stream({}, { _eventSourceMessages: [] }))).toBe(true);
+    expect(np.isEventStreamHarEntry(stream({ status: 0, content: {} }, { _resourceType: 'fetch' }))).toBe(false);
+    expect(np.isEventStreamHarEntry(stream({ content: { mimeType: 'text/event-stream-ish' } }))).toBe(false);
+    expect(np.isEventStreamHarEntry({ request: {} })).toBe(false);
+  });
+
+  test('leaves a stream it cannot key or bound as an ordinary request', () => {
+    const eventSource = (request, extra) => stream({}, { _resourceType: 'eventsource', request, ...extra });
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/events' }))).toBe(true);
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/' + 'a'.repeat(16 * 1024) }))).toBe(false);
+    expect(np.isRecordableEventStream(eventSource({ method: 'GET', url: 'https://example.test/events' }, { startedDateTime: 'never' }))).toBe(false);
+    expect(np.isRecordableEventStream(eventSource(null))).toBe(false);
+    expect(np.isRecordableEventStream(stream({}))).toBe(false);
+  });
+
+  test('writes each event as the page wrapper does and advances the cursor', () => {
+    const at = (offset) => (start + offset) / 1000;
+    const source = stream({}, {
+      _eventSourceMessages: [
+        { time: at(0), eventName: 'message', eventId: '', data: 'before Clear' },
+        { time: at(100), eventName: 'message', eventId: '1', data: '{"seq":1}' },
+        { time: at(200), eventName: 'update', eventId: '', data: 'b'.repeat(3000) },
+        { time: at(300), eventName: '', eventId: '' },
+        { time: 'never', eventName: 'message', data: 'no time' },
+        null,
+      ],
+    });
+    const result = np.planNativeEventStreamMessages(source, 0, 7, start);
+    expect(result.events).toEqual([
+      { kind: 'ws-received', socketId: 7, at: start + 100, preview: '{"seq":1}' },
+      { kind: 'ws-received', socketId: 7, at: start + 200, preview: ('update: ' + 'b'.repeat(3000)).slice(0, 2048) },
+      { kind: 'ws-received', socketId: 7, at: start + 300, preview: '' },
+    ]);
+    expect(result).toMatchObject({ cursor: 6, skipped: 0 });
+    expect(np.planNativeEventStreamMessages(source, result.cursor, 7, start)).toEqual({ events: [], cursor: 6, skipped: 0 });
+    expect(np.planNativeEventStreamMessages(stream(), 0, 7, 0)).toEqual({ events: [], cursor: 0, skipped: 0 });
+  });
+});
+
 describe('traffic overview', () => {
   test('groups absolute starts over midnight and keeps adjacent intervals half-open', () => {
     const base = Date.UTC(2026, 10, 17, 23, 59, 59, 994);

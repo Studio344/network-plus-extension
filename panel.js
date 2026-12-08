@@ -8165,6 +8165,10 @@ const _NetworkPlus = (function () {
       en: 'Records EventSource and fetch event streams. A stream the page opened before recording started appears only after a reload.',
       ja: 'EventSourceとfetchのイベントストリームを記録します。記録を始める前にページが開いたストリームは、再読み込みの後に表示されます。',
     },
+    settingsSseNativeHelp: {
+      en: "Event streams from EventSource and fetch are recorded from DevTools' own record, with no change to the page. A stream that began before DevTools was open appears after a reload. Events that arrive while recording is paused are left out.",
+      ja: 'EventSourceとfetchのイベントストリームは、DevTools自身の記録から記録します。ページには手を加えません。DevToolsを開く前に始まったストリームは、再読み込みの後に表示されます。記録を一時停止している間に届いたイベントは記録しません。',
+    },
     emptyFilteredTitle: {
       en: 'No requests match the current filters.',
       ja: '現在のフィルターに一致するリクエストはありません。',
@@ -11702,6 +11706,54 @@ const _NetworkPlus = (function () {
     return Array.isArray(entry?._webSocketMessages) && typeof entry.request?.url === 'string' &&
       entry.request.url.length <= STREAM_URL_LIMIT_CHARS && /^wss?:\/\//i.test(entry.request.url) &&
       Number.isFinite(Date.parse(entry.startedDateTime));
+  }
+
+  // Public HAR entries do not expose DevTools' request ID. Only entries with
+  // the same start time, method and URL are taken for the same request.
+  function getHarRequestKey(entry) {
+    return JSON.stringify([entry.startedDateTime, entry.request && entry.request.method, entry.request && entry.request.url]);
+  }
+
+  // An event stream, from EventSource or from fetch. An EventSource request is
+  // known from its start; a fetch one only once its response headers arrive.
+  function isEventStreamHarEntry(entry) {
+    if (!entry || !isRecord(entry.response)) return false;
+    if (Array.isArray(entry._eventSourceMessages) || entry._resourceType === 'eventsource') return true;
+    const contentType = entry.response.content && entry.response.content.mimeType;
+    if (/^\s*text\/event-stream\s*(?:;|$)/i.test(String(contentType || ''))) return true;
+    const headers = Array.isArray(entry.response.headers) ? entry.response.headers : [];
+    return headers.some((header) => header && /^content-type$/i.test(String(header.name)) &&
+      /^\s*text\/event-stream\s*(?:;|$)/i.test(String(header.value)));
+  }
+
+  // Stream capture records an event stream it can key and bound. Any other
+  // stays an ordinary request, pending until DevTools reports its end.
+  function isRecordableEventStream(entry) {
+    return isEventStreamHarEntry(entry) && isRecord(entry.request) && typeof entry.request.url === 'string' &&
+      entry.request.url.length <= STREAM_URL_LIMIT_CHARS && Number.isFinite(Date.parse(entry.startedDateTime));
+  }
+
+  // Chrome's HAR lists the events of an event stream, open or finished, as
+  // _eventSourceMessages ({ time in epoch seconds, eventName, eventId, data }).
+  // Each event becomes a received line in the row's transcript, written as
+  // the page wrapper writes it: named events carry their name first.
+  function planNativeEventStreamMessages(entry, cursor, socketId, minimumEpoch) {
+    const messages = Array.isArray(entry._eventSourceMessages) ? entry._eventSourceMessages : [];
+    const events = [];
+    const first = Math.max(cursor, messages.length - WS_QUEUE_CAP);
+    for (let index = first; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (!isRecord(message)) continue;
+      const at = getHarWsTime(message);
+      if (at === null || at <= minimumEpoch) continue;
+      const name = typeof message.eventName === 'string' && message.eventName ? message.eventName.slice(0, 64) : 'message';
+      const data = typeof message.data === 'string' ? message.data : '';
+      const text = (name === 'message' ? '' : name + ': ') + data;
+      // Materialize a small independent string, as WebSocket previews do.
+      const preview = text.length > WS_FRAME_PREVIEW_CHARS ? text.slice(0, WS_FRAME_PREVIEW_CHARS).split('').join('') : text;
+      events.push({ kind: 'ws-received', socketId, at, preview });
+    }
+    return { events, cursor: Math.max(cursor, messages.length), skipped: Math.max(0, first - cursor) };
   }
 
   function getNativeWebSocketKey(entry) {
@@ -17028,6 +17080,16 @@ const _NetworkPlus = (function () {
       state.sampleCaptureActive || capture.getAttribute('aria-pressed') !== 'true';
     $('#sseReloadActions').hidden = !wsReloadCaptureAvailable || state.sampleCaptureActive ||
       !$('#sseCaptureToggle').checked;
+  }
+
+  // Read from DevTools' own record, event streams need no switch and no
+  // reload; the page wrapper stays an opt-in where that record is missing.
+  function showSseCaptureMode(native) {
+    $('#sseCaptureOption').hidden = native;
+    const help = $('#sseCaptureHelp');
+    const key = native ? 'settingsSseNativeHelp' : 'settingsSseHelp';
+    help.setAttribute('data-i18n', key);
+    help.textContent = uiText(key);
   }
 
   function initializeWsDetailTabs() {
@@ -23544,6 +23606,11 @@ const _NetworkPlus = (function () {
     let pollPendingRequests = () => {};
     let readNativeWebSocketSnapshot = () => {};
     let finishNativeWebSocket = () => false;
+    // Set when stream capture reads event streams from DevTools' own record.
+    // The pending sample hands a fetch it started as a pending row over in
+    // place once its response turns out to be an event stream.
+    let claimEventStream = null;
+    let finishEventStream = () => false;
     let pendingResponseSearchFrame = false;
     const resetPendingLiveRows = () => {
       pendingLiveRows.length = 0;
@@ -26539,9 +26606,7 @@ const _NetworkPlus = (function () {
       // is still receiving its body.
       const accountedKeys = new Set();
       let finishedDuringPoll = null;
-      const requestKey = (entry) => JSON.stringify([
-        entry.startedDateTime, entry.request && entry.request.method, entry.request && entry.request.url,
-      ]);
+      const requestKey = getHarRequestKey;
       const isCurrentPending = (row) => state.retainedRows.has(row) || pendingLiveRows.includes(row);
       const completedRows = new Set();
       let completionFrame = false;
@@ -26593,12 +26658,22 @@ const _NetworkPlus = (function () {
           // WebSocket handshakes and frames have their own row identity.
           if (isWebSocketRequest(entry.request.method, entry.request.url, entry.response.status, entry.response.headers)) continue;
           const key = requestKey(entry);
+          if (claimEventStream && isRecordableEventStream(entry)) {
+            // Stream capture owns event streams. A fetch shown as pending
+            // becomes its stream row in place, keeping its ID and position.
+            const row = pendingByKey.get(key);
+            if (row) {
+              pendingByKey.delete(key);
+              if (isCurrentPending(row)) claimEventStream(key, row);
+            }
+            continue;
+          }
           present.add(key);
           if (finishedKeys.has(key) || recentCompletions.has(key)) continue;
           if (observed.has(key)) observed.set(key, null);
           else if (entry.response.status === 0 && entry.time === 0 && !entry._error && !entry.response._error) observed.set(key, entry);
           else observed.set(key, false);
-          if (entry.response.status > 0 && !isEventStreamEntry(entry)) receiving.set(key, entry);
+          if (entry.response.status > 0 && !isEventStreamHarEntry(entry)) receiving.set(key, entry);
         }
         for (const key of accountedKeys) {
           if (!present.has(key) && !recentCompletions.has(key)) accountedKeys.delete(key);
@@ -26706,13 +26781,6 @@ const _NetworkPlus = (function () {
         });
         return before !== [row.status, row.size, row.duration].join();
       };
-      const isEventStreamEntry = (entry) => {
-        const contentType = entry.response.content && entry.response.content.mimeType;
-        if (/^\s*text\/event-stream\b/i.test(String(contentType || ''))) return true;
-        const headers = Array.isArray(entry.response.headers) ? entry.response.headers : [];
-        return headers.some((header) => header && /^content-type$/i.test(String(header.name)) &&
-          /^\s*text\/event-stream\b/i.test(String(header.value)));
-      };
       const seedStartupRequests = (log) => {
         startupSeedPending = false;
         if (state.paused || state.sampleCaptureActive || !log || !Array.isArray(log.entries)) return;
@@ -26724,7 +26792,7 @@ const _NetworkPlus = (function () {
           // Event streams are left to stream capture: the HAR does not tell an
           // open stream from a closed one.
           if (entry.response.status === 0 && entry.time === 0 && !entry._error && !entry.response._error) continue;
-          if (isEventStreamEntry(entry)) continue;
+          if (isEventStreamHarEntry(entry)) continue;
           const key = requestKey(entry);
           if (finishedKeys.has(key) || pendingByKey.has(key)) continue;
           accountedKeys.add(key);
@@ -26784,6 +26852,7 @@ const _NetworkPlus = (function () {
         let provisional = pendingByKey.get(key);
         pendingByKey.delete(key);
         if (finishNativeWebSocket(request)) return;
+        if (finishEventStream(request, key, provisional && isCurrentPending(provisional) ? provisional : null)) return;
         if (!provisional && seededByKey.has(key)) {
           const seeded = seededByKey.get(key);
           if (seeded === null) return;
@@ -27323,6 +27392,7 @@ const _NetworkPlus = (function () {
           wsCaptureBtnViewer.setAttribute('aria-pressed', streamEnabled ? 'true' : 'false');
           wsReloadCaptureAvailable = control.streamCapture.reloadSupported === true;
           $('#sseCaptureSettings').hidden = control.streamCapture.sseSupported !== true;
+          showSseCaptureMode(control.streamCapture.sseNative === true);
           sseCaptureToggle.checked = control.streamCapture.sseEnabled === true;
           syncWsCapturePrompt();
         }
@@ -27872,9 +27942,14 @@ const _NetworkPlus = (function () {
       const wsReloadSupported = typeof inspectedPage.reload === 'function';
       const nativeSocketRows = new Map();
       const retiredNativeSockets = new Map();
+      // Event streams read from DevTools' own record, by request key.
+      const eventStreamRows = new Map();
+      const retiredEventStreams = new Map();
+      let eventStreamCutoff = pendingCaptureCutoff;
       const streamCapture = { enabled: false, sseEnabled: false, timer: null, socketRows: new Map(), sseRows: new Map() };
       const sseCaptureToggle = $('#sseCaptureToggle');
       $('#sseCaptureSettings').hidden = false;
+      showSseCaptureMode(nativeWebSockets);
       const fullFrameCaptureKey = crypto.randomUUID();
       let streamDocumentGeneration = 0;
       let sseGeneration = 0;
@@ -27930,6 +28005,7 @@ const _NetworkPlus = (function () {
         const paused = !allowWsFullCapture();
         if (nativeCapturePaused !== paused) {
           nativeCaptureCutoff = Date.now();
+          eventStreamCutoff = nativeCaptureCutoff;
           initialNativeCaptureCutoff = null;
         }
         nativeCapturePaused = paused;
@@ -27945,6 +28021,7 @@ const _NetworkPlus = (function () {
         streamDocumentGeneration += 1;
         sseGeneration += 1;
         nativeCaptureCutoff = Date.now();
+        eventStreamCutoff = nativeCaptureCutoff;
         initialNativeCaptureCutoff = null;
         if (!streamCapture.enabled || nativeWebSockets) return;
         inspectedEval('window.__networkPlusWS__?.clearFullFrames?.(' + JSON.stringify(fullFrameCaptureKey) + ')', () => {});
@@ -27967,6 +28044,11 @@ const _NetworkPlus = (function () {
             nativeSocketRows.delete(row._nativeWsKey);
             retiredNativeSockets.set(row._nativeWsKey, nativeCaptureCutoff);
             if (retiredNativeSockets.size > 512) retiredNativeSockets.delete(retiredNativeSockets.keys().next().value);
+          }
+          if (row._nativeStreamKey && eventStreamRows.get(row._nativeStreamKey) === row) {
+            eventStreamRows.delete(row._nativeStreamKey);
+            retiredEventStreams.set(row._nativeStreamKey, eventStreamCutoff);
+            if (retiredEventStreams.size > 512) retiredEventStreams.delete(retiredEventStreams.keys().next().value);
           }
         }
         for (const rows of [streamCapture.socketRows, streamCapture.sseRows]) {
@@ -28163,12 +28245,157 @@ const _NetworkPlus = (function () {
         if (limited) setStatus(uiText('statusStreamMemoryBudget'));
       };
       if (nativeWebSockets) {
+        // Event streams come from DevTools' own record too: EventSource and
+        // fetch streams alike, with no page change and no reload. They are
+        // recorded as any request is, whatever the WebSocket choice, and
+        // Pause holds them back as it holds requests.
+        const claimedEventStreams = new Map();
+        // DevTools may have listed a stream before this panel watched it, and
+        // the HAR cannot tell whether such a stream ended. Its row shows its
+        // HTTP status instead of Open until an event arrives while watched.
+        const eventStreamWatchStart = Date.now();
+        const shapeEventStreamRow = (row, entry, key) => {
+          Object.assign(row, {
+            _reqObj: null,
+            _pendingRequest: false,
+            _receivingResponse: false,
+            _unfinishedResponse: false,
+            _nativeStreamKey: key,
+            _wsSocketId: row.id,
+            _overviewUnknownDuration: true,
+            method: 'SSE',
+            initiator: { text: entry._resourceType === 'eventsource' ? 'EventSource' : 'fetch', typeLabel: 'SSE' },
+            size: 0,
+            responseBodySize: 0,
+            responseContentSize: 0,
+            responseContent: '',
+            failureReason: '',
+          });
+          publishStreamTranscript(row);
+        };
+        // A stream first listed before its response arrived gets its status
+        // code, headers and type once they do.
+        const refreshEventStreamResponse = (row, entry) => {
+          const code = entry.response.status || 0;
+          if (!code || row.status === code) return false;
+          const fresh = buildRowFromRequest(entry, row.id);
+          Object.assign(row, {
+            status: code,
+            responseHeaders: fresh.responseHeaders,
+            type: fresh.type,
+            protocol: fresh.protocol,
+            timings: fresh.timings,
+          });
+          return true;
+        };
+        const describeEventStream = (row, entry, finished) => {
+          const code = entry.response.status || 0;
+          const reason = getRequestFailureReason(entry);
+          // A page that closes its stream cancels the request; that is a close.
+          if (code >= 400 || (reason && reason !== 'net::ERR_ABORTED')) return 'Error';
+          if (finished || reason) return 'Closed';
+          if (!code) return 'Connecting';
+          return row._nativeStreamLive ? 'Open' : String(code);
+        };
+        const updateNativeEventStream = (entry, key, finished, changed, queued, onLimit) => {
+          const startedAt = Date.parse(entry.startedDateTime);
+          let row = eventStreamRows.get(key);
+          if (row && !state.activeRows.has(row) && !queued.has(row)) row = null;
+          if (row?._nativeStreamFinished) return;
+          const claimed = claimedEventStreams.get(key);
+          claimedEventStreams.delete(key);
+          const recording = allowWsFullCapture();
+          const plan = recording ? planNativeEventStreamMessages(entry, row?._nativeStreamCursor || 0,
+            row?.id || claimed?.id || state.nextId, eventStreamCutoff) : null;
+          if (!row) {
+            if (claimed && (state.activeRows.has(claimed) || queued.has(claimed))) {
+              // A fetch shown as pending turns into its stream row in place.
+              row = claimed;
+              Object.assign(row, buildRowFromRequest(entry, row.id));
+              shapeEventStreamRow(row, entry, key);
+              reserveStreamMemory(row, 1024 + 2 * entry.request.url.length);
+              notifyMirrorRowCaptured(row, true);
+            } else {
+              if (retiredEventStreams.get(key) === eventStreamCutoff ||
+                  !recording || (!plan.events.length && startedAt <= eventStreamCutoff)) return;
+              const bytes = 1024 + 2 * entry.request.url.length;
+              if (streamMemoryUsed + bytes > STREAM_CAPTURE_MEMORY_BUDGET) {
+                onLimit();
+                return;
+              }
+              disposeClearUndoSnapshot('live');
+              row = buildRowFromRequest(entry);
+              shapeEventStreamRow(row, entry, key);
+              reserveStreamMemory(row, bytes);
+              pendingLiveRows.push(row);
+              queued.add(row);
+            }
+            // Seen before its response, or started while watched, it is open
+            // until DevTools reports its end.
+            row._nativeStreamLive = Boolean(claimed) || startedAt >= eventStreamWatchStart || !entry.response.status;
+            eventStreamRows.set(key, row);
+            changed.add(row);
+          }
+          if (plan) {
+            row._nativeStreamCursor = plan.cursor;
+            if (plan.skipped) row._wsMessagesOmitted = (row._wsMessagesOmitted || 0) + plan.skipped;
+            if (plan.events.some((event) => event.at >= eventStreamWatchStart)) row._nativeStreamLive = true;
+            const affected = ingestWsEvents(plan.events, {
+              ...streamFrameBudget(onLimit),
+              variant: 'sse',
+              fullFrameGeneration: streamDocumentGeneration,
+              getRow: () => row,
+            });
+            if (affected.length || plan.skipped) changed.add(row);
+          }
+          if (refreshEventStreamResponse(row, entry)) changed.add(row);
+          // Until the stream ends, DevTools times it to its latest event.
+          if (Number.isFinite(entry.time) && entry.time >= 0 && row.duration !== entry.time) {
+            row.duration = entry.time;
+            changed.add(row);
+          }
+          if (finished) {
+            row._nativeStreamFinished = true;
+            changed.add(row);
+          }
+          const status = describeEventStream(row, entry, finished);
+          if (row.statusText !== status) {
+            row.statusText = status;
+            changed.add(row);
+          }
+        };
+        const processNativeEventStreams = (entries, finished, changed = new Set()) => {
+          const queued = new Set(pendingLiveRows);
+          const previousQueueSize = queued.size;
+          let limited = false;
+          for (const [key, entry] of entries) {
+            updateNativeEventStream(entry, key, finished, changed, queued, () => { limited = true; });
+          }
+          claimedEventStreams.clear();
+          publishStreamRows(changed);
+          if (queued.size > previousQueueSize) scheduleLiveRows();
+          if (limited) setStatus(uiText('statusStreamMemoryBudget'));
+        };
+        claimEventStream = (key, row) => claimedEventStreams.set(key, row);
+        finishEventStream = (entry, key, provisional) => {
+          if (!isRecordableEventStream(entry)) return false;
+          if (provisional) claimedEventStreams.set(key, provisional);
+          processNativeEventStreams([[key, entry]], true);
+          return true;
+        };
         readNativeWebSocketSnapshot = (entries) => {
-          if ((!streamCapture.enabled && !checkNativeNavigation) || !Array.isArray(entries)) return;
+          if (!Array.isArray(entries)) return;
           const sockets = new Map();
+          const streams = new Map();
           for (const entry of entries) {
             const key = getNativeWebSocketKey(entry);
             if (key) sockets.set(key, sockets.has(key) ? null : entry);
+            else if (isRecordableEventStream(entry)) {
+              // Two streams never share a start time, method and URL in
+              // practice; the first one listed keeps the key.
+              const streamKey = getHarRequestKey(entry);
+              if (!streams.has(streamKey)) streams.set(streamKey, entry);
+            }
           }
           const changed = new Set();
           if (checkNativeNavigation) {
@@ -28180,8 +28407,23 @@ const _NetworkPlus = (function () {
                 changed.add(row);
               }
             }
+            for (const [key, row] of eventStreamRows) {
+              if (!row._nativeStreamFinished && !streams.has(key) && state.activeRows.has(row)) {
+                row._nativeStreamFinished = true;
+                row.statusText = 'Navigated';
+                changed.add(row);
+              }
+            }
           }
-          processNativeWebSockets(streamCapture.enabled && allowWsFullCapture() ? sockets : [], false, changed);
+          // A stream DevTools no longer lists is done with once its row is.
+          let queued = null;
+          for (const [key, row] of eventStreamRows) {
+            if (streams.has(key) || state.activeRows.has(row) && !row._nativeStreamFinished) continue;
+            if (!queued) queued = new Set(pendingLiveRows);
+            if (row._nativeStreamFinished || !queued.has(row)) eventStreamRows.delete(key);
+          }
+          processNativeEventStreams(streams, false, changed);
+          if (streamCapture.enabled) processNativeWebSockets(allowWsFullCapture() ? sockets : [], false);
         };
         finishNativeWebSocket = (entry) => {
           if (!isNativeWebSocketEntry(entry)) return false;
@@ -28325,6 +28567,8 @@ const _NetworkPlus = (function () {
         }
       };
       setSseCapture = (enabled) => {
+        // DevTools' own record already holds every event stream.
+        if (nativeWebSockets) return !enabled;
         if (streamCapture.sseEnabled === enabled) return true;
         streamCapture.sseEnabled = enabled;
         sseGeneration += 1;
@@ -28397,7 +28641,7 @@ const _NetworkPlus = (function () {
       updateStreamCaptureButton();
       mirrorStreamCaptureState = () => ({
         supported: wsPreferenceReady, enabled: streamCapture.enabled, native: nativeWebSockets && streamCapture.enabled,
-        sseSupported: true, sseEnabled: streamCapture.sseEnabled,
+        sseSupported: true, sseEnabled: streamCapture.sseEnabled, sseNative: nativeWebSockets,
         reloadSupported: wsReloadCaptureAvailable,
       });
       const applyWsCapturePreference = (preference) => {
@@ -28959,6 +29203,9 @@ const _NetworkPlus = (function () {
     WS_POLL_INTERVAL_MS,
     getNativeWebSocketKey,
     planNativeWebSocketFrames,
+    isEventStreamHarEntry,
+    isRecordableEventStream,
+    planNativeEventStreamMessages,
     buildWsWrapperSource,
     buildWsFullFrameReadSource,
     buildSseWrapperSource,
