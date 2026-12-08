@@ -731,7 +731,9 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 /* Primary selection: the accent tint wins over hit and highlight tints, plus a 3px accent bar on the left and a 2px ring.
    The ring colour is a custom property so the current search hit can recolour it without a second box-shadow rule. */
 .grid tbody tr.selected{background:var(--selected) !important;box-shadow:inset 3px 0 0 var(--accent),inset 0 0 0 2px var(--row-ring-color,var(--accent))}
-.grid tbody tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* Keyboard focus is dashed and inside the selection ring, so a focused row
+   never reads as selected and a selected one shows both. */
+.grid tbody tr:focus-visible{outline:2px dashed var(--accent);outline-offset:-4px}
 
 /* Status code colors */
 /* Regular weight for the common 2xx; only redirects and errors go bold so

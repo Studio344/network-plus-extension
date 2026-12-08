@@ -4143,10 +4143,10 @@ describe('export scope contracts', () => {
   test('the export dialog offers a selected-rows scope only when a selection exists', () => {
     expect(html).toContain('<fieldset id="dataSafetyScope" class="data-safety-scope" hidden>');
     expect(html).toContain(
-      '<label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeDisplayed" value="displayed" checked> <span data-i18n="dataSafetyScopeDisplayed">All displayed requests</span> (<span id="dataSafetyScopeDisplayedCount">0</span>)</label>',
+      '<label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeDisplayed" value="displayed" checked> <span><span data-i18n="dataSafetyScopeDisplayed">All displayed requests</span> (<span id="dataSafetyScopeDisplayedCount">0</span>)</span></label>',
     );
     expect(html).toContain(
-      '<label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeSelected" value="selected"> <span data-i18n="dataSafetyScopeSelected">Selected requests only</span> (<span id="dataSafetyScopeSelectedCount">0</span>)</label>',
+      '<label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeSelected" value="selected"> <span><span data-i18n="dataSafetyScopeSelected">Selected requests only</span> (<span id="dataSafetyScopeSelectedCount">0</span>)</span></label>',
     );
     expect(js).toContain('scope.hidden = selectedCount === 0;');
     // Displayed rows are re-checked on every open so a leftover selection

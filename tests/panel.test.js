@@ -5870,6 +5870,7 @@ describe('status class statistics', () => {
       statsElement,
       {
         statusClassCounts: { '2xx': 2, '3xx': 0, '4xx': 0, '5xx': 1, other: 0 },
+        measured: 3,
         avgDuration: 25,
         minDuration: 10,
         maxDuration: 40,
@@ -5882,6 +5883,14 @@ describe('status class statistics', () => {
     expect(duration.textContent).toBe('avg 25 ms');
     expect(duration.title).toBe(accessibleSummary.textContent);
     expect(duration.setAttribute).toHaveBeenCalledWith('aria-hidden', 'true');
+
+    // With nothing measured yet, such as requests still pending, no time is shown.
+    np.renderStatsSummary(statsElement, {
+      statusClassCounts: { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0, other: 1 },
+      measured: 0, avgDuration: 0, minDuration: 0, maxDuration: 0,
+    });
+    expect(accessibleSummary.textContent).toBe('avg — · min — · max —');
+    expect(duration.textContent).toBe('avg —');
   });
 
   test('counts every row exactly once, including malformed and missing statuses', () => {
@@ -5918,6 +5927,7 @@ describe('status class statistics', () => {
 describe('computeStats', () => {
   const zeroStats = {
     count: 0,
+    measured: 0,
     totalDuration: 0,
     avgDuration: 0,
     minDuration: 0,
@@ -5962,18 +5972,24 @@ describe('computeStats', () => {
     expect(stats.totalSize).toBe(3000);
   });
 
-  test('treats missing/non-finite duration and size as 0', () => {
+  test('averages only measured durations and treats a missing size as 0', () => {
     const rows = [
       { duration: undefined, size: NaN },
       { duration: null, size: undefined },
       { duration: 500, size: 2000 },
+      { duration: 100, size: 10, _pendingRequest: true },
+      { duration: 90000, size: 20, _wsSocketId: 4 },
+      { duration: 60000, size: 30, _overviewUnknownDuration: true },
+      { duration: 300, size: 40 },
     ];
     const stats = np.computeStats(rows);
-    expect(stats.count).toBe(3);
-    expect(stats.totalDuration).toBe(500);
-    expect(stats.minDuration).toBe(0);
+    expect(stats).toMatchObject({ count: 7, measured: 2, totalDuration: 800, avgDuration: 400 });
+    expect(stats.minDuration).toBe(300);
     expect(stats.maxDuration).toBe(500);
-    expect(stats.totalSize).toBe(2000);
+    expect(stats.totalSize).toBe(2100);
+    expect(np.computeStats([{ duration: 100, _pendingRequest: true }])).toMatchObject({
+      count: 1, measured: 0, avgDuration: 0, minDuration: 0, maxDuration: 0,
+    });
   });
 });
 
@@ -9265,7 +9281,8 @@ describe('websocket capture pieces', () => {
   });
 
   test('frame lines carry direction arrows and bounded text trims from the front', () => {
-    const at = Date.parse('2026-08-22T01:02:03.456Z');
+    // Lines show local time, as the Start column does.
+    const at = new Date(2026, 7, 22, 1, 2, 3, 456).getTime();
     expect(np.formatWsFrameLine({ kind: 'ws-sent', at, preview: 'hello' })).toBe('↑ 01:02:03.456 hello');
     expect(np.formatWsFrameLine({ kind: 'ws-received', at, preview: 'world' })).toBe('↓ 01:02:03.456 world');
     expect(np.formatWsFrameLine({ kind: 'ws-closed', at, code: 1006, reason: 'gone' })).toBe(
@@ -10448,14 +10465,15 @@ describe('sse capture pieces', () => {
   });
 
   test('formatWsFrameLine renders an SSE close without a close code', () => {
-    const at = Date.parse('2026-08-22T10:00:00.123Z');
+    const at = new Date(2026, 7, 22, 10, 0, 0, 123).getTime();
     expect(np.formatWsFrameLine({ kind: 'ws-closed', at })).toBe('— 10:00:00.123 closed');
     expect(np.formatWsFrameLine({ kind: 'ws-closed', at, code: 1000 })).toBe('— 10:00:00.123 closed (code 1000)');
   });
 
   test('ingestWsEvents threads SSE-dialect events into a receive-only row', () => {
+    const local = (milliseconds) => new Date(2026, 7, 22, 10, 0, 0, milliseconds).getTime();
     const row = {
-      startedDateTime: '2026-08-22T10:00:00.000Z',
+      startedDateTime: new Date(local(0)).toISOString(),
       statusText: 'Connecting',
       responseContent: '',
       size: 0,
@@ -10464,10 +10482,10 @@ describe('sse capture pieces', () => {
     const changed = np.ingestWsEvents(
       [
         { kind: 'ws-open-attempt', socketId: 1, url: 'https://api.example.test/stream', protocols: '', at: 1 },
-        { kind: 'ws-open', socketId: 1, at: Date.parse('2026-08-22T10:00:00.200Z') },
-        { kind: 'ws-received', socketId: 1, preview: 'hello', at: Date.parse('2026-08-22T10:00:00.300Z') },
-        { kind: 'ws-received', socketId: 1, preview: 'update: {"n":1}', at: Date.parse('2026-08-22T10:00:00.400Z') },
-        { kind: 'ws-closed', socketId: 1, at: Date.parse('2026-08-22T10:00:01.000Z') },
+        { kind: 'ws-open', socketId: 1, at: local(200) },
+        { kind: 'ws-received', socketId: 1, preview: 'hello', at: local(300) },
+        { kind: 'ws-received', socketId: 1, preview: 'update: {"n":1}', at: local(400) },
+        { kind: 'ws-closed', socketId: 1, at: local(1000) },
       ],
       {
         createRow: (event) => {
