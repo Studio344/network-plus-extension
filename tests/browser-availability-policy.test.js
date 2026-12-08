@@ -1238,6 +1238,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'event streams are recorded from DevTools own record by default and a pending fetch becomes its stream row',
+    },
+    {
+      skipped: true,
       title: 'request search keywords are highlighted across the detail panes and stepped through in tab order',
     },
     {

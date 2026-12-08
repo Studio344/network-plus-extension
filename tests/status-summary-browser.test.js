@@ -8480,6 +8480,154 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+browserTest(
+  'event streams are recorded from DevTools own record by default and a pending fetch becomes its stream row',
+  async () => {
+    // Chrome's HAR lists EventSource and fetch event streams with their
+    // events, open or finished. No page wrapper and no reload are needed.
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        window.__harEntries = [];
+        window.__wrappers = [];
+        chrome.devtools.network.getHAR = (callback) => callback({ entries: window.__harEntries });
+        chrome.devtools.network.onNavigated = { addListener: () => {} };
+        chrome.devtools.inspectedWindow = { eval(source, callback) {
+          if (source.includes('function pageEventSourceWrapper')) window.__wrappers.push('sse');
+          if (source.includes('performance.timeOrigin')) callback(1000.5);
+          else if (callback) callback('[]');
+        } };
+        // DevTools listed this stream before the panel opened; it may have ended.
+        window.__harEntries.push({
+          startedDateTime: new Date(Date.now() - 60000).toISOString(), time: 30,
+          request: { method: 'GET', url: 'https://example.test/earlier', headers: [] },
+          response: { status: 200, headers: [], content: { size: 0, mimeType: 'text/event-stream' } },
+          _resourceType: 'eventsource',
+          _eventSourceMessages: [{ time: (Date.now() - 59000) / 1000, eventName: 'message', eventId: '', data: 'old news' }],
+        });
+      `,
+    });
+    const phase = (body) => evaluate(page.cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+      const rows = () => Array.from(document.querySelectorAll('#tbody tr[data-row-id]'));
+      const cell = (row, id) => row.querySelector('[data-col-id="' + id + '"]').textContent.trim();
+      const view = () => rows().map((row) => [cell(row, 'method'), cell(row, 'status'), cell(row, 'path')].join(' '));
+      const byPath = (path) => rows().find((row) => cell(row, 'path') === path);
+      const events = async (path) => {
+        byPath(path).click();
+        await waitFor(() => false, 60);
+        document.querySelector('#res-tab-body').click();
+        await waitFor(() => false, 120);
+        return document.querySelector('#res-body').innerText.split('\\n').map((line) => line.trim())
+          .filter((line) => line.startsWith('↓')).map((line) => line.split(' ').slice(2).join(' '));
+      };
+      const nextStamp = async () => {
+        const mark = Date.now();
+        await waitFor(() => Date.now() > mark, 1000);
+        return Date.now();
+      };
+      const message = (data, eventName = 'message') => ({ time: Date.now() / 1000, eventName, eventId: '', data });
+      const live = (path, resourceType, extra = {}) => ({
+        startedDateTime: new Date().toISOString(), time: 0,
+        request: { method: resourceType === 'fetch' ? 'POST' : 'GET', url: 'https://example.test' + path, headers: [] },
+        response: { status: 0, headers: [], content: {} },
+        _resourceType: resourceType, ...extra,
+      });
+      const answer = (entry, messages) => Object.assign(entry, { time: 120,
+        response: { status: 200, statusText: 'OK', httpVersion: 'HTTP/1.1', headers: [],
+          content: { size: 0, mimeType: 'text/event-stream' } },
+        _eventSourceMessages: messages });
+      ${body}
+    })()`, true);
+    try {
+      await waitForLiveNetworkListener(page.cdp);
+      // A stream listed before the panel watched shows its status code, not
+      // Open, until an event arrives while it is watched.
+      expect(await phase(`
+        if (!await waitFor(() => view().length === 1, 4000)) throw new Error('No earlier stream row');
+        const settings = { option: document.querySelector('#sseCaptureOption').hidden,
+          help: document.querySelector('#sseCaptureHelp').textContent };
+        return { view: view(), events: await events('/earlier'), settings };
+      `)).toEqual({
+        view: ['SSE 200 /earlier'],
+        events: ['old news'],
+        settings: {
+          option: true,
+          help: "Event streams from EventSource and fetch are recorded from DevTools' own record, with no change to the page. " +
+            'A stream that began before DevTools was open appears after a reload. Events that arrive while recording is paused are left out.',
+        },
+      });
+
+      // An EventSource is a stream from its start; a fetch is pending until
+      // its response says event-stream, and then keeps its row and ID.
+      expect(await phase(`
+        window.__fetch = live('/fetch', 'fetch');
+        await nextStamp();
+        window.__source = live('/source', 'eventsource');
+        window.__harEntries.push(window.__fetch, window.__source);
+        if (!await waitFor(() => view().length === 3, 4000)) throw new Error('No new rows: ' + view());
+        const before = view();
+        const pendingId = byPath('/fetch').dataset.rowId;
+        answer(window.__fetch, [message('{"seq":1}')]);
+        answer(window.__source, [message('tick', 'update')]);
+        window.__harEntries[0]._eventSourceMessages.push(message('fresh news'));
+        if (!await waitFor(() => view().every((line) => line.startsWith('SSE Open')), 4000)) throw new Error('Not open: ' + view());
+        return { before, after: view(), sameId: byPath('/fetch').dataset.rowId === pendingId,
+          fetch: await events('/fetch'), source: await events('/source'), earlier: await events('/earlier') };
+      `)).toEqual({
+        before: ['SSE 200 /earlier', 'POST Pending /fetch', 'SSE Connecting /source'],
+        after: ['SSE Open /earlier', 'SSE Open /fetch', 'SSE Open /source'],
+        sameId: true,
+        fetch: ['{"seq":1}'],
+        source: ['update: tick'],
+        earlier: ['old news', 'fresh news'],
+      });
+
+      // Pause leaves out the events that arrive meanwhile.
+      expect(await phase(`
+        const pause = document.querySelector('#pauseBtn');
+        pause.click();
+        await nextStamp();
+        window.__fetch._eventSourceMessages.push(message('{"seq":2}'));
+        await waitFor(() => false, 1300);
+        pause.click();
+        await nextStamp();
+        window.__fetch._eventSourceMessages.push(message('{"seq":3}'));
+        // Two events of nine bytes each: the one sent while paused is not there.
+        if (!await waitFor(() => cell(byPath('/fetch'), 'size') === '18 B', 4000)) throw new Error('Size ' + cell(byPath('/fetch'), 'size'));
+        return events('/fetch');
+      `)).toEqual(['{"seq":1}', '{"seq":3}']);
+
+      // DevTools' finish closes the row; a page that closes its stream
+      // cancels the request, which is a close too. A stream that finished
+      // between two samples still gets its row and events.
+      expect(await phase(`
+        window.__networkPlusLiveListener({ ...window.__fetch, time: 1234 });
+        window.__networkPlusLiveListener({ ...window.__source, time: 900,
+          response: { ...window.__source.response, _error: 'net::ERR_ABORTED' } });
+        const quick = answer(live('/quick', 'eventsource'), [message('only one')]);
+        window.__networkPlusLiveListener(quick);
+        const failed = live('/failed', 'eventsource');
+        window.__networkPlusLiveListener({ ...failed, time: 5,
+          response: { status: 500, headers: [], content: { size: 0, mimeType: 'text/plain' } } });
+        if (!await waitFor(() => view().length === 5 && !view().some((line) => line.includes('Open /fetch')), 4000)) {
+          throw new Error('Not finished: ' + view());
+        }
+        return { view: view(), duration: cell(byPath('/fetch'), 'duration'), quick: await events('/quick'),
+          wrappers: window.__wrappers };
+      `)).toEqual({
+        view: ['SSE Open /earlier', 'SSE Closed /fetch', 'SSE Closed /source', 'SSE Closed /quick', 'SSE Error /failed'],
+        duration: '1.23 s',
+        quick: ['only one'],
+        wrappers: [],
+      });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
 // The request search narrows the list to a request; inside it, every
 // occurrence is painted with the CSS Custom Highlight API (no <mark>, so the
 // panes' text nodes stay whole), the tabs that hold one carry a dot, and the

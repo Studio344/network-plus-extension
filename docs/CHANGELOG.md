@@ -31,6 +31,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Copy as cURL, fetch and PowerShell** — Leave out HTTP/2 pseudo-headers and the headers each tool sets itself, so copies of HTTP/2 requests run as they are.
 - 🐛 **Auto-scroll** — Keep following new requests while Auto-scroll is on, even after in-flight or stream rows grew the list below the view.
 - 🔧 **Unlimited retention** — Drop the red memory warning from Settings; unlimited stays the default and response-body limits still apply.
+- ✨ **SSE by default** — Record EventSource and fetch event streams from DevTools' own record, with no setting, page change or reload.
 
 ## v1.20.0 - 2026-11-19
 
