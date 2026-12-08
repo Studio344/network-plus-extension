@@ -5879,6 +5879,7 @@ const _NetworkPlus = (function () {
     if (count === 0) {
       return {
         count: 0,
+        measured: 0,
         totalDuration: 0,
         avgDuration: 0,
         minDuration: 0,
@@ -5887,23 +5888,30 @@ const _NetworkPlus = (function () {
         statusClassCounts,
       };
     }
+    let measured = 0;
     let totalDuration = 0;
     let minDuration = Infinity;
     let maxDuration = -Infinity;
     let totalSize = 0;
     for (const row of validRows) {
       const sourceRow = row && typeof row === 'object' ? row : {};
-      const dur = Number.isFinite(sourceRow.duration) ? sourceRow.duration : 0;
-      totalDuration += dur;
-      if (dur < minDuration) minDuration = dur;
-      if (dur > maxDuration) maxDuration = dur;
+      // Requests still under way and stream lifetimes have no duration to
+      // average, as in the traffic overview.
+      const dur = getOverviewDuration(sourceRow);
+      if (dur !== null) {
+        measured += 1;
+        totalDuration += dur;
+        if (dur < minDuration) minDuration = dur;
+        if (dur > maxDuration) maxDuration = dur;
+      }
       totalSize += Number.isFinite(sourceRow.size) ? sourceRow.size : 0;
       statusClassCounts[classifyStatusClass(sourceRow.status)] += 1;
     }
     return {
       count,
+      measured,
       totalDuration,
-      avgDuration: totalDuration / count,
+      avgDuration: measured > 0 ? totalDuration / measured : 0,
       minDuration: minDuration === Infinity ? 0 : minDuration,
       maxDuration: maxDuration === -Infinity ? 0 : maxDuration,
       totalSize,
@@ -12374,7 +12382,8 @@ const _NetworkPlus = (function () {
   }
 
   function formatWsFrameLine(event) {
-    const stamp = isStreamEpoch(event.at) ? new Date(event.at).toISOString().slice(11, 23) : '??:??:??.???';
+    // Local time, as the Start column shows it.
+    const stamp = isStreamEpoch(event.at) ? fmtLocalTime(new Date(event.at).toISOString()) : '??:??:??.???';
     if (event.kind === 'ws-sent') return '↑ ' + stamp + ' ' + (event.preview || '');
     if (event.kind === 'ws-received') return '↓ ' + stamp + ' ' + (event.preview || '');
     if (event.kind === 'ws-open') return '— ' + stamp + ' connection open';
@@ -15283,9 +15292,12 @@ const _NetworkPlus = (function () {
   }
 
   function renderStatsSummary(statsElement, stats) {
-    const average = fmtTime(stats.avgDuration);
+    const measured = stats.measured > 0;
+    const average = measured ? fmtTime(stats.avgDuration) : '—';
     const durationText = uiTextFormat('analysisDurationRange', {
-      average, minimum: fmtTime(stats.minDuration), maximum: fmtTime(stats.maxDuration),
+      average,
+      minimum: measured ? fmtTime(stats.minDuration) : '—',
+      maximum: measured ? fmtTime(stats.maxDuration) : '—',
     });
     const structure = getOrCreateStatsSummaryStructure(statsElement);
     structure.stats = stats;
@@ -15705,10 +15717,13 @@ const _NetworkPlus = (function () {
           v = row._overviewUnknownDuration && !isLiveStreamRow(row) && row._mirrorStreamRevision == null
             ? '—' : fmtTime(row.duration);
           td.classList.add('duration-cell');
-          // Color duration: green (<100ms), yellow (<500ms), orange (<2s), red (>2s)
-          if (row.duration > 2000) td.classList.add('dur-slow');
-          else if (row.duration > 500) td.classList.add('dur-med');
-          else if (row.duration > 100) td.classList.add('dur-ok');
+          // Color duration: green (<100ms), yellow (<500ms), orange (<2s), red (>2s).
+          // A stream's duration is how long it stayed open, so it stays plain.
+          if (!isLiveStreamRow(row) && row._mirrorStreamRevision == null) {
+            if (row.duration > 2000) td.classList.add('dur-slow');
+            else if (row.duration > 500) td.classList.add('dur-med');
+            else if (row.duration > 100) td.classList.add('dur-ok');
+          }
         }
         const text = v == null ? '' : String(v);
         // Known methods render as a colored badge; the pill keys off the
@@ -16693,7 +16708,7 @@ const _NetworkPlus = (function () {
     time.className = 'ws-message-time';
     if (isStreamEpoch(frame.time)) {
       time.dateTime = new Date(frame.time).toISOString();
-      time.textContent = time.dateTime.slice(11, 23);
+      time.textContent = fmtLocalTime(time.dateTime);
       time.title = time.dateTime;
     }
 

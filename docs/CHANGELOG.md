@@ -33,6 +33,11 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🔧 **Unlimited retention** — Drop the red memory warning from Settings; unlimited stays the default and response-body limits still apply.
 - ✨ **SSE by default** — Record EventSource and fetch event streams from DevTools' own record, with no setting, page change or reload.
 - 🔧 **Request order** — Number requests in the order they started, and show new ones within a quarter second while traffic flows.
+- 🐛 **Message times** — Show WebSocket and SSE message times in local time, the same as the Start column.
+- 🔧 **Stream durations** — Leave WebSocket and SSE durations uncolored, since they show how long a stream stayed open.
+- 🐛 **Duration summary** — Take the footer's average, minimum and maximum over finished requests only, and show a dash when none has finished.
+- 🐛 **Export scope counts** — Keep each request count beside its scope label in the export dialog.
+- 🔧 **Focused row** — Draw keyboard focus as a dashed outline inside the row, so a focused row no longer looks selected.
 
 ## v1.20.0 - 2026-11-19
 
