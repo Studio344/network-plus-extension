@@ -29,7 +29,7 @@ test.each([
   ['SAZ HTTP start line is missing.', 'SAZ の HTTP 開始行がありません。'],
   ['SAZ request start line is invalid.', 'SAZ のリクエスト開始行が正しくありません。'],
   ['SAZ response start line is invalid.', 'SAZ のレスポンス開始行が正しくありません。'],
-  ['SAZ contains no complete HTTP sessions.', 'SAZ に完全な HTTP セッションがありません。'],
+  ['SAZ contains no HTTP sessions.', 'SAZ に HTTP セッションがありません。'],
   ['The import transfer was superseded by a newer one.', '新しいインポート転送が始まったため、前の転送を終了しました。'],
   ['Reload both Network+ views to stream this HAR.', 'この HAR をストリーム転送するには、両方の Network+ 画面を再読み込みしてください。'],
   ['The import transfer was cancelled.', 'インポート転送をキャンセルしました。'],

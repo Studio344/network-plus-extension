@@ -4,6 +4,8 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- ✨ **Fiddler SAZ times** — Show the start time, duration and timing phases Fiddler recorded for each imported session, instead of unknown times.
+- 🐛 **One-sided SAZ sessions** — Keep sessions that have only a request or only a response, such as aborted requests, instead of dropping them or failing the import.
 - 🔒 **Sanitized output** — Redacts tokens, API keys, card numbers and random secrets by shape in URL paths, JSON bodies and every copy; keeps error codes, request IDs and api-version.
 - ✨ **Network+ Web** — Add a web build of the panel that opens HAR, SAZ and Playwright trace files in the browser without uploading them; not published yet.
 - 🐛 **Find in a body** — Ctrl/Cmd+F after clicking inside a Body or Raw pane now searches that pane instead of opening request search.
