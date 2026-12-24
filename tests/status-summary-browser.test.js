@@ -565,6 +565,7 @@ function createInstrumentedPanelFixture() {
   fs.copyFileSync(path.join(repositoryRoot, 'panel.html'), path.join(fixtureDirectory, 'panel.html'));
   fs.copyFileSync(path.join(repositoryRoot, 'panel.css'), path.join(fixtureDirectory, 'panel.css'));
   fs.copyFileSync(path.join(repositoryRoot, 'payload-search.js'), path.join(fixtureDirectory, 'payload-search.js'));
+  fs.copyFileSync(path.join(repositoryRoot, 'diagnostics.js'), path.join(fixtureDirectory, 'diagnostics.js'));
   fs.copyFileSync(path.join(repositoryRoot, 'vendor', 'fflate.js'), path.join(vendorDirectory, 'fflate.js'));
 
   const panelSource = fs.readFileSync(path.join(repositoryRoot, 'panel.js'), 'utf8');

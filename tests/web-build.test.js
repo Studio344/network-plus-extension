@@ -61,6 +61,7 @@ describe('Network+ Web build', () => {
       'web-boot.js',
       'vendor/fflate.js',
       'payload-search.js',
+      'diagnostics.js',
       'panel.js',
       'trace-import.js',
       'web-app.js',

@@ -4,6 +4,8 @@ const _NetworkPlus = (function () {
   'use strict';
   const { splitWsJsonRecord, decodeWsJsonDisplayEscapes } = typeof module !== 'undefined' && module.exports
     ? module.require('./payload-search.js') : globalThis.NetworkPlusPayloadSearch;
+  const { createDiagnosticContext, diagnoseRequest } = typeof module !== 'undefined' && module.exports
+    ? module.require('./diagnostics.js') : globalThis.NetworkPlusDiagnostics;
 
   // ============================================================
   // Section 1: Constants
@@ -86,6 +88,10 @@ const _NetworkPlus = (function () {
   const MAX_SAZ_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
   const MAX_SAZ_CONCURRENT_EXTRACTIONS = 4;
   const SAZ_SOURCE_CHUNK_BYTES = 16 * 1024;
+  // Session metadata is optional: a file past these limits is left out, and its
+  // session imports without times.
+  const MAX_SAZ_METADATA_BYTES = 64 * 1024;
+  const MAX_SAZ_TOTAL_METADATA_BYTES = 8 * 1024 * 1024;
   const SAZ_ENTRY_PATH_PATTERN = /^raw\/(\d+)_([csm])\.(txt|xml)$/;
   const SAMPLE_CAPTURE_BASE_TIMESTAMP = Date.parse('2026-01-15T12:00:00.000Z');
   const SAMPLE_CAPTURE_SIGNATURES = Object.freeze([
@@ -1620,19 +1626,40 @@ const _NetworkPlus = (function () {
     );
   }
 
+  const INITIATOR_STACK_MAX_DEPTH = 8;
+  const INITIATOR_URL_MAX_CHARS = 8192;
+
+  // The newest frame that names a script. A timer or promise callback can
+  // start with frames that have no URL; its asynchronous parent then does.
+  function findInitiatorFrame(stack) {
+    let current = stack;
+    for (let depth = 0; current && depth < INITIATOR_STACK_MAX_DEPTH; depth++) {
+      const frames = Array.isArray(current.callFrames) ? current.callFrames : [];
+      const frame = frames.find((candidate) => candidate && typeof candidate.url === 'string' && candidate.url &&
+        candidate.url.length <= INITIATOR_URL_MAX_CHARS);
+      if (frame) return frame;
+      current = current.parent;
+    }
+    return null;
+  }
+
   function formatInitiator(initiator) {
     if (!initiator) return { text: '(unknown)', typeLabel: '' };
     switch (initiator.type) {
       case 'parser':
-        return { text: 'HTML Parser', typeLabel: 'HTML' };
-      case 'script':
-        if (initiator.stack && initiator.stack.callFrames && initiator.stack.callFrames.length > 0) {
-          const frame = initiator.stack.callFrames[0];
-          const fileName = frame.url.substring(frame.url.lastIndexOf('/') + 1) || '(internal)';
-          const text = 'JS: ' + fileName + ':' + frame.lineNumber;
-          return { text, url: frame.url, lineNumber: frame.lineNumber, typeLabel: 'JS' };
-        }
-        return { text: 'JavaScript', typeLabel: 'JS' };
+        return {
+          text: 'HTML Parser',
+          typeLabel: 'HTML',
+          ...(isAbsoluteHttpUrl(initiator.url) && initiator.url.length <= INITIATOR_URL_MAX_CHARS ? { url: initiator.url, lineNumber: initiator.lineNumber || 0 } : {}),
+        };
+      case 'script': {
+        const frame = findInitiatorFrame(initiator.stack);
+        if (!frame) return { text: 'JavaScript', typeLabel: 'JS' };
+        const path = frame.url.split(/[?#]/)[0];
+        const fileName = path.substring(path.lastIndexOf('/') + 1) || '(internal)';
+        const text = 'JS: ' + fileName + ':' + frame.lineNumber;
+        return { text, url: frame.url, lineNumber: frame.lineNumber, typeLabel: 'JS' };
+      }
       case 'preload':
         return { text: 'Preload', typeLabel: 'Preload' };
       case 'preflight':
@@ -1642,6 +1669,46 @@ const _NetworkPlus = (function () {
       default:
         return { text: initiator.type || '(unknown)', typeLabel: initiator.type || '' };
     }
+  }
+
+  // The initiator types of a HAR and the label each has on a row.
+  const HAR_INITIATOR_LABELS = {
+    parser: 'HTML',
+    script: 'JS',
+    preload: 'Preload',
+    preflight: 'CORS',
+    SignedExchange: 'SXG',
+    other: 'other',
+  };
+  // Chromium's resource types. Anything else in a HAR is not kept.
+  const HAR_RESOURCE_TYPES = new Set([
+    'document', 'stylesheet', 'image', 'media', 'font', 'script', 'texttrack', 'xhr', 'fetch', 'prefetch',
+    'eventsource', 'websocket', 'webtransport', 'manifest', 'signed-exchange', 'ping', 'csp-violation-report',
+    'preflight', 'webbundle', 'other',
+  ]);
+
+  function createHarInitiator(type, url, lineNumber) {
+    if (typeof url !== 'string' || url.length > INITIATOR_URL_MAX_CHARS || !isAbsoluteHttpUrl(url)) return { type };
+    const location = { url, lineNumber: Number.isSafeInteger(lineNumber) && lineNumber >= 0 ? lineNumber : 0 };
+    return type === 'script' ? { type, stack: { callFrames: [location] } } : { type, ...location };
+  }
+
+  // Keep the type and one http(s) location. Function names, script IDs and the
+  // rest of the stack describe the page's code and no rule reads them.
+  function normalizeHarInitiator(source) {
+    if (!isRecord(source) || !Object.prototype.hasOwnProperty.call(HAR_INITIATOR_LABELS, source.type)) return null;
+    const location = (source.type === 'script' && findInitiatorFrame(source.stack)) || source;
+    return createHarInitiator(source.type, location.url, location.lineNumber);
+  }
+
+  function toHarInitiator(initiator) {
+    const label = initiator ? initiator.typeLabel : '';
+    const type = Object.keys(HAR_INITIATOR_LABELS).find((key) => HAR_INITIATOR_LABELS[key] === label);
+    return type ? { _initiator: createHarInitiator(type, initiator.url, initiator.lineNumber) } : {};
+  }
+
+  function toHarResourceType(type) {
+    return HAR_RESOURCE_TYPES.has(type) ? { _resourceType: type } : {};
   }
 
   function parseQueryString(url) {
@@ -3142,6 +3209,29 @@ const _NetworkPlus = (function () {
     }
   }
 
+  // A diagnosis needs the host and path alone. A bare token can pass as a
+  // parameter name, so nothing behind the path is kept.
+  function sanitizeUrlToPath(rawUrl) {
+    const { value, summary } = String(rawUrl).startsWith('/') ? sanitizeUrlHeaderValue(rawUrl) : sanitizeUrl(rawUrl);
+    return { value: value.split(/[?#;]/)[0], summary };
+  }
+
+  function sanitizeRedirectUrl(rawUrl) {
+    const source = rawUrl ? String(rawUrl) : '';
+    if (!source) return { value: '', summary: createSanitizationSummary() };
+    if (source.startsWith('//')) return sanitizeUrlToPath('https:' + source);
+    return source.startsWith('/') ? sanitizeUrlToPath(source) : sanitizeUrl(source);
+  }
+
+  function sanitizeHarInitiator(source) {
+    const value = normalizeHarInitiator(source);
+    const location = value && (value.stack ? value.stack.callFrames[0] : value);
+    if (!location || !location.url) return { value, summary: createSanitizationSummary() };
+    const url = sanitizeUrlToPath(location.url);
+    location.url = url.value;
+    return { value, summary: url.summary };
+  }
+
   function normalizeBodyLimits(options) {
     const source = options || {};
     return {
@@ -3858,12 +3948,11 @@ const _NetworkPlus = (function () {
           summary = mergeSanitizationSummaries(summary, postData.summary);
         }
 
-        let redirectURL = '';
-        if (response.redirectURL) {
-          const redirect = sanitizeUrl(response.redirectURL);
-          redirectURL = redirect.value;
-          summary = mergeSanitizationSummaries(summary, redirect.summary);
-        }
+        const redirect = sanitizeRedirectUrl(response.redirectURL);
+        const redirectURL = redirect.value;
+        const { value: initiator, summary: initiatorSummary } = sanitizeHarInitiator(entry._initiator);
+        summary = mergeSanitizationSummaries(summary, redirect.summary);
+        summary = mergeSanitizationSummaries(summary, initiatorSummary);
         const statusText = redactSecretText(response.statusText || '', 'standard');
         summary = mergeSanitizationSummaries(summary, { redactedValues: statusText.count });
         // Where a response came from is an enum and a flag, never captured data.
@@ -3872,6 +3961,8 @@ const _NetworkPlus = (function () {
           startedDateTime: String(entry.startedDateTime || ''),
           time: Number.isFinite(entry.time) ? entry.time : 0,
           ...toHarFromCache(entry._fromCache),
+          ...(initiator ? { _initiator: initiator } : {}),
+          ...toHarResourceType(entry._resourceType),
           request: sanitizedRequest,
           response: {
             status: Number.isFinite(response.status) ? response.status : 0,
@@ -5355,6 +5446,8 @@ const _NetworkPlus = (function () {
       headers: normalizeHarHeaders(response.headers),
       content: normalizedContent,
     };
+    const redirectURL = normalizeImportString(response.redirectURL);
+    if (redirectURL) normalizedResponse.redirectURL = redirectURL;
     const failureReason = getRequestFailureReason(entry);
     if (failureReason) normalizedResponse._error = failureReason;
     if (response._fetchedViaServiceWorker === true) normalizedResponse._fetchedViaServiceWorker = true;
@@ -5380,7 +5473,8 @@ const _NetworkPlus = (function () {
       request: normalizedRequest,
       response: normalizedResponse,
       timings,
-      initiator: null,
+      ...toHarResourceType(entry._resourceType),
+      initiator: normalizeHarInitiator(entry._initiator),
     };
   }
 
@@ -5448,7 +5542,8 @@ const _NetworkPlus = (function () {
     return String(left).localeCompare(String(right));
   }
 
-  function extractBoundedSazEntries(fflate, sourceBytes) {
+  // Pass { includeMetadata: false } to reread bodies alone.
+  function extractBoundedSazEntries(fflate, sourceBytes, options) {
     return new Promise((resolve, reject) => {
       if (!fflate || !fflate.Unzip || !fflate.UnzipInflate) {
         reject(createImportError('SAZ decompression support is unavailable.'));
@@ -5464,6 +5559,7 @@ const _NetworkPlus = (function () {
       const queuedFiles = [];
       let archiveBudget = { entryCount: 0, totalUncompressedBytes: 0 };
       let producedBytes = 0;
+      let metadataBytes = 0;
       let pendingFiles = 0;
       let activeFileCount = 0;
       let sourceOffset = 0;
@@ -5507,23 +5603,34 @@ const _NetworkPlus = (function () {
           startedCount < MAX_SAZ_CONCURRENT_EXTRACTIONS
         ) {
           const entry = queuedFiles.shift();
-          // Session metadata only adds times. A damaged one leaves its
-          // session untimed instead of failing the archive.
-          const optional = parseSazEntryPath(entry.name).kind === 'm';
           const chunks = [];
           let entryBytes = 0;
-          let damaged = false;
+          let dropped = false;
+          const isMetadata = parseSazEntryPath(entry.name).kind === 'm';
+          const release = () => {
+            trackedFiles.delete(entry);
+            activeFileCount -= 1;
+            pendingFiles -= 1;
+            schedulePump();
+          };
+          // Damaged or oversized metadata costs a session its times, never
+          // the import.
+          const dropMetadata = () => {
+            dropped = true;
+            chunks.length = 0;
+            terminateFile(entry);
+            release();
+          };
           activeFileCount += 1;
           startedCount += 1;
           entry.ondata = (error, chunk, final) => {
             if (settled) return;
             if (error) {
-              if (!optional) {
-                fail('SAZ extraction failed.');
-                return;
-              }
-              damaged = true;
+              if (!isMetadata) fail('SAZ extraction failed.');
+              else if (!dropped) dropMetadata();
+              return;
             }
+            // A dropped file may go on inflating, so it still counts below.
             if (chunk && chunk.length > 0) {
               entryBytes += chunk.length;
               producedBytes += chunk.length;
@@ -5535,25 +5642,31 @@ const _NetworkPlus = (function () {
                 fail('SAZ archive exceeds the 64 MiB total uncompressed limit.');
                 return;
               }
+              if (dropped) return;
+              if (isMetadata) {
+                metadataBytes += chunk.length;
+                if (entryBytes > MAX_SAZ_METADATA_BYTES || metadataBytes > MAX_SAZ_TOTAL_METADATA_BYTES) {
+                  dropMetadata();
+                  return;
+                }
+              }
               chunks.push(chunk);
             }
-            if (!final) return;
+            if (!final || dropped) return;
             const content = new Uint8Array(entryBytes);
             let offset = 0;
             for (const chunkPart of chunks) {
               content.set(chunkPart, offset);
               offset += chunkPart.length;
             }
-            if (!damaged) extractedEntries.set(entry.name, content);
-            trackedFiles.delete(entry);
-            activeFileCount -= 1;
-            pendingFiles -= 1;
-            schedulePump();
+            extractedEntries.set(entry.name, content);
+            release();
           };
           try {
             entry.start();
           } catch (_error) {
-            fail('SAZ extraction failed.');
+            if (!isMetadata) fail('SAZ extraction failed.');
+            else if (!dropped) dropMetadata();
           }
         }
       };
@@ -5596,13 +5709,15 @@ const _NetworkPlus = (function () {
         archiveBudget = budgetResult.state;
 
         const parsedPath = parseSazEntryPath(entry.name);
-        if (!parsedPath || parsedPath.extension !== (parsedPath.kind === 'm' ? 'xml' : 'txt')) {
+        const isMetadata = parsedPath?.kind === 'm';
+        if (!parsedPath || (isMetadata && options?.includeMetadata === false) ||
+            parsedPath.extension !== (isMetadata ? 'xml' : 'txt')) {
           terminateFile(entry);
           return;
         }
         if (entry.compression !== 0 && entry.compression !== 8) {
           terminateFile(entry);
-          if (parsedPath.kind === 'm') return;
+          if (isMetadata) return;
           fail('SAZ payload uses an unsupported compression method.');
           return;
         }
@@ -5711,25 +5826,28 @@ const _NetworkPlus = (function () {
   function parseSazSessionTimers(bytes) {
     const attributes = new Map();
     // Fiddler's element is under 1 KiB. The cap and the \b keep matching
-    // linear on hostile metadata, which may be 4 MiB of one repeated letter.
+    // linear on hostile metadata, such as one endlessly repeated letter.
     const element = hasSazPayload(bytes)
       ? /<SessionTimers\s([^<>]{0,4096})>/.exec(new TextDecoder().decode(bytes)) : null;
     for (const match of element ? element[1].matchAll(/\b([A-Za-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g) : []) {
       attributes.set(match[1], match[2] ?? match[3]);
     }
     const at = (name) => parseSazTimestamp(attributes.get(name));
-    const milliseconds = (name) => /^\d{1,9}$/.test(attributes.get(name) || '') ? Number(attributes.get(name)) : -1;
+    const milliseconds = (name) => /^\d{1,9}$/.test(attributes.get(name) || '') ? Number(attributes.get(name)) : 0;
     const start = at('ClientBeginRequest');
-    const tcp = milliseconds('TCPConnectTime');
+    const elapsed = getSazElapsed(start, at('ClientDoneResponse'));
+    // Fiddler writes 0 for a phase that did not happen, as on a reused
+    // connection. HAR says -1 for that.
     const ssl = milliseconds('HTTPSHandshakeTime');
     return {
       startedDateTime: start ? new Date(start.epoch + Math.floor(start.ticks / 10000)).toISOString() : '',
-      duration: getSazElapsed(start, at('ClientDoneResponse')),
+      // A client that left early has no end of its own; the server's counts.
+      duration: elapsed < 0 ? getSazElapsed(start, at('ServerDoneResponse')) : elapsed,
       timings: {
         blocked: -1,
-        dns: milliseconds('DNSTime'),
-        connect: tcp < 0 ? -1 : tcp + Math.max(0, ssl),
-        ssl,
+        dns: milliseconds('DNSTime') || -1,
+        connect: milliseconds('TCPConnectTime') + ssl || -1,
+        ssl: ssl || -1,
         send: getSazElapsed(at('FiddlerBeginRequest'), at('ServerGotRequest')),
         wait: getSazElapsed(at('ServerGotRequest'), at('ServerBeginResponse')),
         receive: getSazElapsed(at('ServerBeginResponse'), at('ServerDoneResponse')),
@@ -10656,6 +10774,340 @@ const _NetworkPlus = (function () {
       en: 'Network+ opened in a browser tab; DevTools stayed put — undock it into its own window to have it minimized automatically.',
       ja: 'Network+ をブラウザータブで開きました。DevTools は元の位置にあります。独立したウィンドウにすると、自動で最小化できます。',
     },
+    // Diagnosis findings: one cause and one next step per ID in diagnostics.js.
+    // The label in front hedges, so a cause is a plain phrase.
+    diagnosisRegionLabel: {
+      en: 'Diagnosis',
+      ja: '診断',
+    },
+    diagnosisLikely: {
+      en: 'Likely cause',
+      ja: '可能性が高い原因',
+    },
+    diagnosisPossible: {
+      en: 'Possible cause',
+      ja: '考えられる原因',
+    },
+    diagnosisDnsLookup: {
+      en: 'the host name could not be resolved (DNS)',
+      ja: 'ホスト名の名前解決 (DNS) の失敗',
+    },
+    diagnosisDnsLookupHint: {
+      en: 'Check the host name for a typo, then the DNS server, VPN and hosts file of this device.',
+      ja: 'ホスト名の誤りと、この端末の DNS サーバー、VPN、hosts ファイルの設定を確認してください。',
+    },
+    diagnosisProxyAuthentication: {
+      en: 'the proxy asked for a sign-in',
+      ja: 'プロキシの認証要求',
+    },
+    diagnosisProxyAuthenticationHint: {
+      en: 'Check the proxy credentials, and whether this client can sign in to the proxy on its own.',
+      ja: 'プロキシの資格情報と、このクライアントがプロキシに自動で認証できるかを確認してください。',
+    },
+    diagnosisProxyTunnel: {
+      en: 'the proxy did not open a connection to this host',
+      ja: 'プロキシが接続先への中継を確立しなかったこと',
+    },
+    diagnosisProxyTunnelHint: {
+      en: 'Check whether the proxy allows this host and port, and look at the proxy log.',
+      ja: 'プロキシがこのホストとポートを許可しているかと、プロキシのログを確認してください。',
+    },
+    diagnosisProxyConnection: {
+      en: 'the proxy could not be reached or used',
+      ja: 'プロキシへの接続または設定の問題',
+    },
+    diagnosisProxyConnectionHint: {
+      en: 'Check the proxy address, the PAC file and whether the proxy is running.',
+      ja: 'プロキシのアドレス、PAC ファイル、プロキシの稼働状況を確認してください。',
+    },
+    diagnosisTlsCertificateDate: {
+      en: 'the server certificate is outside its validity period',
+      ja: 'サーバー証明書の有効期間外',
+    },
+    diagnosisTlsCertificateDateHint: {
+      en: 'Check the certificate expiry date and the clock of this device.',
+      ja: '証明書の有効期限と、この端末の時刻を確認してください。',
+    },
+    diagnosisTlsCertificateAuthority: {
+      en: 'the issuer of the server certificate is not trusted',
+      ja: 'サーバー証明書の発行元が信頼されていないこと',
+    },
+    diagnosisTlsCertificateAuthorityHint: {
+      en: 'Check for a self-signed certificate, a missing intermediate certificate, or a device that inspects TLS traffic.',
+      ja: '自己署名証明書、中間証明書の不足、TLS 通信を検査する機器の有無を確認してください。',
+    },
+    diagnosisTlsCertificateName: {
+      en: 'the server certificate is for another host name',
+      ja: 'サーバー証明書のホスト名の不一致',
+    },
+    diagnosisTlsCertificateNameHint: {
+      en: 'Compare the host name with the names in the certificate, and check that DNS points to the intended server.',
+      ja: 'ホスト名と証明書に記載された名前を比べ、DNS が意図したサーバーを指しているか確認してください。',
+    },
+    diagnosisTlsCertificate: {
+      en: 'the browser rejected the server certificate',
+      ja: 'ブラウザーによるサーバー証明書の拒否',
+    },
+    diagnosisTlsCertificateHint: {
+      en: 'Open the address in a tab and read the certificate details; the error code names the check that failed.',
+      ja: 'アドレスをタブで開いて証明書の詳細を確認してください。エラーコードが失敗した検証を示します。',
+    },
+    diagnosisTlsClientCertificate: {
+      en: 'the server asked for a client certificate',
+      ja: 'クライアント証明書の要求',
+    },
+    diagnosisTlsClientCertificateHint: {
+      en: 'Check that a valid client certificate is installed and that the browser may use it for this host.',
+      ja: '有効なクライアント証明書があるかと、このホストで使用できる設定かを確認してください。',
+    },
+    diagnosisTlsHandshake: {
+      en: 'the TLS handshake failed',
+      ja: 'TLS ハンドシェイクの失敗',
+    },
+    diagnosisTlsHandshakeHint: {
+      en: 'Check the TLS versions and cipher suites of the server, and any device that inspects TLS traffic.',
+      ja: 'サーバーの TLS バージョンと暗号スイート、TLS 通信を検査する機器の有無を確認してください。',
+    },
+    diagnosisBlockedByClient: {
+      en: 'an extension or the browser blocked the request',
+      ja: '拡張機能またはブラウザーによるブロック',
+    },
+    diagnosisBlockedByClientHint: {
+      en: 'Try again with ad blockers and privacy extensions turned off for this site.',
+      ja: '広告ブロッカーやプライバシー系の拡張機能をこのサイトで無効にして、再度試してください。',
+    },
+    diagnosisBlockedByPolicy: {
+      en: 'an administrator policy blocked the request',
+      ja: '管理者ポリシーによるブロック',
+    },
+    diagnosisBlockedByPolicyHint: {
+      en: 'Look at the browser policies (chrome://policy or edge://policy) and ask the administrator.',
+      ja: 'ブラウザーのポリシー (chrome://policy または edge://policy) を確認し、管理者に問い合わせてください。',
+    },
+    diagnosisBlockedByResponse: {
+      en: 'a cross-origin policy blocked the response',
+      ja: 'クロスオリジンポリシーによるレスポンスのブロック',
+    },
+    diagnosisBlockedByResponseHint: {
+      en: 'Check the Cross-Origin-Resource-Policy and Cross-Origin-Embedder-Policy headers and the content type.',
+      ja: 'Cross-Origin-Resource-Policy、Cross-Origin-Embedder-Policy ヘッダーとコンテンツ種別を確認してください。',
+    },
+    diagnosisTimeoutConnection: {
+      en: 'the connection timed out',
+      ja: '接続のタイムアウト',
+    },
+    diagnosisTimeoutConnectionHint: {
+      en: 'Check that the server is running, and that a firewall, VPN or route does not drop the traffic.',
+      ja: 'サーバーの稼働状況と、ファイアウォール、VPN、経路で通信が破棄されていないかを確認してください。',
+    },
+    diagnosisConnectionRefused: {
+      en: 'nothing accepted the connection on this port',
+      ja: '接続先ポートでの接続拒否',
+    },
+    diagnosisConnectionRefusedHint: {
+      en: 'Check that the service is running and listens on this port.',
+      ja: 'サービスが稼働し、このポートで待ち受けているかを確認してください。',
+    },
+    diagnosisConnectionDropped: {
+      en: 'the connection closed before the response was complete',
+      ja: 'レスポンス完了前の接続切断',
+    },
+    diagnosisConnectionDroppedHint: {
+      en: 'Check the server log for a crash or restart, and any load balancer or firewall on the way.',
+      ja: 'サーバーの異常終了や再起動の有無と、経路上のロードバランサーやファイアウォールを確認してください。',
+    },
+    diagnosisConnectionFailed: {
+      en: 'the server could not be reached',
+      ja: 'サーバーに到達できなかったこと',
+    },
+    diagnosisConnectionFailedHint: {
+      en: 'Check the address, the route to it, the VPN and the firewall.',
+      ja: 'アドレス、経路、VPN、ファイアウォールを確認してください。',
+    },
+    diagnosisOffline: {
+      en: 'this device had no network connection',
+      ja: 'この端末のネットワーク未接続',
+    },
+    diagnosisOfflineHint: {
+      en: 'Check the network connection, then send the request again.',
+      ja: 'ネットワーク接続を確認してから、再度送信してください。',
+    },
+    diagnosisNetworkChanged: {
+      en: 'the network changed during the request',
+      ja: '通信中のネットワークの切り替わり',
+    },
+    diagnosisNetworkChangedHint: {
+      en: 'Send the request again; a VPN or Wi-Fi switch can interrupt it.',
+      ja: '再度送信してください。VPN や Wi-Fi の切り替えで通信が中断されることがあります。',
+    },
+    diagnosisProtocolError: {
+      en: 'an HTTP/2 or HTTP/3 protocol error',
+      ja: 'HTTP/2 または HTTP/3 のプロトコルエラー',
+    },
+    diagnosisProtocolErrorHint: {
+      en: 'Check the server or load balancer log, and compare with HTTP/1.1.',
+      ja: 'サーバーやロードバランサーのログを確認し、HTTP/1.1 での結果と比べてください。',
+    },
+    diagnosisRedirectLoop: {
+      en: 'the redirects form a loop',
+      ja: 'リダイレクトのループ',
+    },
+    diagnosisRedirectLoopHint: {
+      en: 'Follow the redirects in the list; check cookies and the HTTP to HTTPS rules on both ends.',
+      ja: '一覧でリダイレクトをたどり、Cookie と、双方の HTTP から HTTPS への転送設定を確認してください。',
+    },
+    diagnosisProxyResponse: {
+      en: 'a proxy answered instead of the server',
+      ja: 'サーバーではなくプロキシからの応答',
+    },
+    diagnosisProxyResponseHint: {
+      en: 'Read the response body and the proxy log before you look at the server.',
+      ja: 'サーバーを調べる前に、レスポンス本文とプロキシのログを確認してください。',
+    },
+    diagnosisCaptivePortal: {
+      en: 'the network asks for a sign-in first',
+      ja: 'ネットワーク側のログイン要求',
+    },
+    diagnosisCaptivePortalHint: {
+      en: 'Open any page in a tab and complete the sign-in of the Wi-Fi or guest network.',
+      ja: '任意のページをタブで開き、Wi-Fi やゲストネットワークのログインを完了してください。',
+    },
+    diagnosisCorsBlocked: {
+      en: 'the response does not allow this origin (CORS)',
+      ja: 'レスポンスがこのオリジンを許可していないこと (CORS)',
+    },
+    diagnosisCorsBlockedHint: {
+      en: 'Compare the Origin request header with Access-Control-Allow-Origin in the response.',
+      ja: 'リクエストの Origin と、レスポンスの Access-Control-Allow-Origin を比べてください。',
+    },
+    diagnosisCorsPreflight: {
+      en: 'the server did not accept the CORS preflight',
+      ja: 'サーバーが CORS プリフライトを受け付けなかったこと',
+    },
+    diagnosisCorsPreflightHint: {
+      en: 'Check that the server answers OPTIONS with a 2xx status, without a sign-in or a redirect.',
+      ja: 'サーバーが OPTIONS に認証やリダイレクトなしで 2xx を返すか確認してください。',
+    },
+    diagnosisTimeoutGateway: {
+      en: 'the server behind the gateway did not answer in time',
+      ja: 'ゲートウェイの背後にあるサーバーの応答時間切れ',
+    },
+    diagnosisTimeoutGatewayHint: {
+      en: 'Check the load and the slow operations of the server behind the gateway, then the gateway time limit.',
+      ja: '背後のサーバーの負荷と時間のかかる処理を確認し、次にゲートウェイの制限時間を確認してください。',
+    },
+    diagnosisTimeoutRequest: {
+      en: 'the server gave up waiting for the request',
+      ja: 'サーバー側でのリクエスト受信の時間切れ',
+    },
+    diagnosisTimeoutRequestHint: {
+      en: 'Check the upload size and the speed of the connection.',
+      ja: '送信データの大きさと回線の速度を確認してください。',
+    },
+    diagnosisTimeoutClient: {
+      en: 'the page gave up before an answer arrived',
+      ja: '応答待ち中のページ側での中止 (時間切れなど)',
+    },
+    diagnosisTimeoutClientHint: {
+      en: 'Look for a time limit or an abort in the page script, and find out why the server is slow. Leaving the page looks the same.',
+      ja: 'ページのスクリプトの制限時間や中止処理と、サーバーの応答が遅い理由を確認してください。ページの移動でも同じ結果になります。',
+    },
+    diagnosisServerError: {
+      en: 'an error inside the server application',
+      ja: 'サーバーアプリケーション内部のエラー',
+    },
+    diagnosisServerErrorHint: {
+      en: 'Look at the server log for this time; the response body may name the error.',
+      ja: 'この時刻のサーバーログを確認してください。レスポンス本文にエラー内容が含まれることもあります。',
+    },
+    diagnosisServerBadGateway: {
+      en: 'the gateway got no usable answer from the server behind it',
+      ja: 'ゲートウェイの背後にあるサーバーからの応答不良',
+    },
+    diagnosisServerBadGatewayHint: {
+      en: 'Check that the server behind the gateway is running and reachable from it.',
+      ja: '背後のサーバーが稼働しており、ゲートウェイから到達できるかを確認してください。',
+    },
+    diagnosisServerUnavailable: {
+      en: 'the service is overloaded or under maintenance',
+      ja: 'サービスの過負荷またはメンテナンス',
+    },
+    diagnosisServerUnavailableHint: {
+      en: 'Check the service status and its capacity. Retry-After, when present, says when to try again.',
+      ja: 'サービスの稼働状況と処理能力を確認してください。Retry-After があれば再試行の目安になります。',
+    },
+    diagnosisRateLimited: {
+      en: 'too many requests in a short time (rate limit)',
+      ja: '短時間のリクエスト過多 (レート制限)',
+    },
+    diagnosisRateLimitedHint: {
+      en: 'Send fewer requests, and wait as long as Retry-After says when it is present.',
+      ja: 'リクエストの頻度を下げ、Retry-After があればその時間だけ待ってください。',
+    },
+    diagnosisAuthRequired: {
+      en: 'the request was not signed in, or its credentials were rejected',
+      ja: '未認証、または資格情報の拒否',
+    },
+    diagnosisAuthRequiredHint: {
+      en: 'Check that the token or cookie is sent and has not expired.',
+      ja: 'トークンや Cookie が送信されているかと、有効期限を確認してください。',
+    },
+    diagnosisAccessDenied: {
+      en: 'no permission for this resource',
+      ja: 'リソースへのアクセス権限の不足',
+    },
+    diagnosisAccessDeniedHint: {
+      en: 'Check the permissions of the account. A firewall or a CSRF check can answer 403 too.',
+      ja: 'アカウントの権限を確認してください。ファイアウォールや CSRF 対策が 403 を返す場合もあります。',
+    },
+    diagnosisAuthRedirect: {
+      en: 'a sign-in is needed, so the server sent the page to a sign-in page',
+      ja: 'サインインが必要なため、サインインページへ転送されたこと',
+    },
+    diagnosisAuthRedirectHint: {
+      en: 'This is normal for a first visit. After a sign-in, check that the session cookie is saved and sent.',
+      ja: '初回アクセスでは通常の動作です。サインイン後にも起きる場合は、セッション Cookie の保存と送信を確認してください。',
+    },
+    diagnosisAuthRedirectApi: {
+      en: 'the session is missing or expired, so the server sent an API call to a sign-in page',
+      ja: 'セッションがないか期限切れのため、API 呼び出しがサインインページへ転送されたこと',
+    },
+    diagnosisAuthRedirectApiHint: {
+      en: 'Sign in again. Scripts usually cannot use a sign-in page, so a 401 from the API is easier to handle.',
+      ja: '再度サインインしてください。スクリプトは通常サインインページを処理できないため、API 側では 401 を返すほうが扱いやすくなります。',
+    },
+    diagnosisAuthRedirectLoop: {
+      en: 'the sign-in does not last, so the page returns to it again and again',
+      ja: 'サインイン状態が保持されず、転送が繰り返されていること',
+    },
+    diagnosisAuthRedirectLoopHint: {
+      en: 'Check whether the session cookie is saved and sent (SameSite, Secure, Domain), and the clock of the server.',
+      ja: 'セッション Cookie の保存と送信 (SameSite、Secure、Domain) と、サーバーの時刻を確認してください。',
+    },
+    diagnosisSlowDns: {
+      en: 'a slow name lookup (DNS)',
+      ja: '名前解決 (DNS) の遅延',
+    },
+    diagnosisSlowDnsHint: {
+      en: 'Check the DNS server and the VPN of this device.',
+      ja: 'この端末の DNS サーバーと VPN を確認してください。',
+    },
+    diagnosisSlowConnect: {
+      en: 'a slow connection setup (TCP or TLS)',
+      ja: '接続確立 (TCP または TLS) の遅延',
+    },
+    diagnosisSlowConnectHint: {
+      en: 'Check the distance to the server, packet loss, and any proxy on the way.',
+      ja: 'サーバーまでの距離、パケット損失、経路上のプロキシを確認してください。',
+    },
+    diagnosisSlowServer: {
+      en: 'a slow answer from the server',
+      ja: 'サーバーの応答の遅延',
+    },
+    diagnosisSlowServerHint: {
+      en: 'Look at the server for slow queries or calls to other services in this time.',
+      ja: 'この時間帯のサーバーで、遅いクエリや他サービスの呼び出しがないか確認してください。',
+    },
     responseBodyIssueTitle: {
       en: 'Could not read the response body',
       ja: 'レスポンス本文を取得できませんでした',
@@ -12391,7 +12843,9 @@ const _NetworkPlus = (function () {
   const REQUEST_FAILURE_REASON_MAX_CHARS = 200;
 
   function getRequestFailureReason(req) {
-    const error = req && req.response && req.response._error;
+    const response = (req && req.response) || {};
+    // Playwright writes the same text to _failureText.
+    const error = response._error || response._failureText;
     return typeof error === 'string' ? error.trim().slice(0, REQUEST_FAILURE_REASON_MAX_CHARS) : '';
   }
 
@@ -12488,7 +12942,10 @@ const _NetworkPlus = (function () {
       requestPostData: (req && req.request && req.request.postData) || null,
       operation: extractOperationLabel((req && req.request && req.request.postData) || null),
       timings: (req && req.timings) || {},
-      initiator: formatInitiator(req.initiator),
+      // DevTools writes the initiator as the HAR extension field _initiator.
+      initiator: formatInitiator(req.initiator || req._initiator),
+      resourceType: HAR_RESOURCE_TYPES.has(req._resourceType) ? req._resourceType : '',
+      redirectURL: req.response && typeof req.response.redirectURL === 'string' ? req.response.redirectURL : '',
       responseContent: embeddedResponseContent,
       responseContentEncoding: embeddedResponseEncoding,
       responseContentText: null,
@@ -12591,6 +13048,7 @@ const _NetworkPlus = (function () {
       startedDateTime: row.startedDateTime,
       time: row.duration,
       initiator: row.initiator || null,
+      ...toHarResourceType(row.resourceType),
       ...toHarFromCache(row.servedFrom),
       request: {
         method: row.method,
@@ -12603,6 +13061,7 @@ const _NetworkPlus = (function () {
         status: row.status,
         statusText: row.statusText,
         ...(row.failureReason ? { _error: row.failureReason } : {}),
+        ...(row.redirectURL ? { redirectURL: row.redirectURL } : {}),
         ...toHarServiceWorkerFlag(row.servedFrom),
         httpVersion: row.protocol,
         headers: Array.isArray(row.responseHeaders) ? row.responseHeaders : [],
@@ -12628,6 +13087,7 @@ const _NetworkPlus = (function () {
       ...(wire.wsArchive === true ? { wsArchive: true } : {}),
       ...(Number.isSafeInteger(wire.wsArchiveOmitted) && wire.wsArchiveOmitted > 0 ? { wsArchiveOmitted: wire.wsArchiveOmitted } : {}),
       ...toHarFromCache(wire._fromCache),
+      ...toHarResourceType(wire._resourceType),
       request: {
         method: request.method,
         url: request.url,
@@ -13802,6 +14262,8 @@ const _NetworkPlus = (function () {
         entry.request.headers = sanitizeHeaders(entry.request.headers).value;
         entry.request.queryString = sanitizeNamedValues(entry.request.queryString, true).value;
         entry.response.headers = sanitizeHeaders(entry.response.headers).value;
+        entry.response.redirectURL = sanitizeRedirectUrl(entry.response.redirectURL).value;
+        if (entry._initiator) entry._initiator = sanitizeHarInitiator(entry._initiator).value;
       }
       const snapshot = JSON.stringify(entry);
       if (snapshot.length > MIRROR_STREAM_HAR_TOTAL_CHARS) {
@@ -19067,7 +19529,7 @@ const _NetworkPlus = (function () {
           if (!current()) return;
           try {
             if (group[0]._responseSearchSource.id) {
-              const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()));
+              const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
               for (const row of group) {
                 if (!current()) return;
                 const { id } = row._responseSearchSource;
@@ -20717,6 +21179,11 @@ const _NetworkPlus = (function () {
       summary.hidden = true;
       summary.textContent = '';
     }
+    const diagnosis = $('#detailsDiagnosis');
+    if (diagnosis) {
+      diagnosis.hidden = true;
+      diagnosis.textContent = '';
+    }
     const timingOverview = $('#detailsTimingOverview');
     if (timingOverview) {
       timingOverview.hidden = true;
@@ -20939,6 +21406,46 @@ const _NetworkPlus = (function () {
     }
     strip.hidden = !strip.firstChild;
     return plan;
+  }
+
+  // The words for one finding. The label always hedges: a rule reads one
+  // capture and cannot see the network, the proxy or the server.
+  function describeDiagnosisFinding(finding, language = activeLanguage) {
+    const textOf = (key) => (UI_TEXT[key] ? UI_TEXT[key][language] || UI_TEXT[key].en : '');
+    const key = 'diagnosis' + finding.id.replace(/(?:^|-)([a-z])/g, (_match, letter) => letter.toUpperCase());
+    const { code, status, header, host, count, durationMs } = finding.evidence;
+    return {
+      label: textOf(finding.confidence === 'likely' ? 'diagnosisLikely' : 'diagnosisPossible'),
+      cause: textOf(key),
+      hint: textOf(key + 'Hint'),
+      evidence: [code, status && 'HTTP ' + status, header, host, count && '×' + count, durationMs && fmtTime(durationMs)]
+        .filter(Boolean)
+        .join(' · '),
+    };
+  }
+
+  function renderDetailsDiagnosis(row) {
+    const container = $('#detailsDiagnosis');
+    if (!container) return;
+    container.textContent = '';
+    const findings = diagnoseRequest(row, createDiagnosticContext(state.rows));
+    for (const finding of findings) {
+      const text = describeDiagnosisFinding(finding);
+      const item = document.createElement('p');
+      item.className = 'details-diagnosis-item';
+      const addPart = (tag, className, value) => {
+        const part = document.createElement(tag);
+        part.className = className;
+        part.textContent = value;
+        item.appendChild(part);
+        item.appendChild(document.createTextNode(' '));
+      };
+      addPart('strong', 'details-diagnosis-cause', text.label + ': ' + text.cause);
+      if (text.evidence) addPart('span', 'details-diagnosis-evidence', '(' + text.evidence + ')');
+      addPart('span', 'details-diagnosis-hint', text.hint);
+      container.appendChild(item);
+    }
+    container.hidden = findings.length === 0;
   }
 
   function renderInspectorTimingOverview(row) {
@@ -23128,7 +23635,7 @@ const _NetworkPlus = (function () {
     }
     if (row._responseSearchSource?.id) {
       const { file, id } = row._responseSearchSource;
-      const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()));
+      const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
       if (!isCurrent()) return {};
       const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime);
       return { content: entry.response.content?.text, encoding: entry.response.content?.encoding };
@@ -23606,6 +24113,7 @@ const _NetworkPlus = (function () {
     titleParts.push(row.url || '');
     renderDetailsTitle(row, titleParts);
     const summaryPlan = renderDetailsSummary(row);
+    renderDetailsDiagnosis(row);
     renderResponseBodyIssue(row);
     if (updateWsDetailTabs(row)) {
       syncDetailsKeywordHits();
@@ -24276,6 +24784,8 @@ const _NetworkPlus = (function () {
         startedDateTime: started,
         time: typeof r.duration === 'number' ? r.duration : 0,
         ...toHarFromCache(r.servedFrom),
+        ...toHarInitiator(r.initiator),
+        ...toHarResourceType(r.resourceType),
         request: {
           method: r.method || '',
           url,
@@ -24297,7 +24807,7 @@ const _NetworkPlus = (function () {
           cookies: [],
           headers: resHeaders,
           content,
-          redirectURL: '',
+          redirectURL: r.redirectURL || '',
           headersSize: -1,
           bodySize: Number.isFinite(r.responseBodySize) ? r.responseBodySize : Number.isFinite(r.size) ? r.size : -1,
         },
@@ -30077,6 +30587,7 @@ const _NetworkPlus = (function () {
     isMonoValue,
     planDetailsSummary,
     formatInitiator,
+    describeDiagnosisFinding,
     parseQueryString,
     guessMimeType,
     toHarHeaders,

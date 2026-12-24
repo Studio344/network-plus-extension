@@ -215,6 +215,29 @@ describe('damaged SAZ metadata', () => {
     const archive = zipSync({ ...session, 'raw/1_m.xml': new Uint8Array(np.MAX_SAZ_ENTRY_BYTES + 1) });
     await expect(np.extractBoundedSazEntries(fflate, archive)).rejects.toThrow('4 MiB');
   });
+
+  test('counts metadata that hides its size, even after dropping it', async () => {
+    // The streaming writer puts the size after the data, so only the inflated
+    // bytes can show that the file is too large.
+    const pack = (size) => {
+      const parts = [];
+      const zip = new fflate.Zip((error, chunk) => {
+        if (error) throw error;
+        parts.push(chunk);
+      });
+      for (const [name, bytes] of [['raw/1_m.xml', new Uint8Array(size)], ...Object.entries(session)]) {
+        const file = new fflate.ZipDeflate(name);
+        zip.add(file);
+        file.push(bytes, true);
+      }
+      zip.end();
+      return new Uint8Array(Buffer.concat(parts));
+    };
+    // 32 MiB of zeros takes more than one 16 KiB source chunk.
+    await expect(np.extractBoundedSazEntries(fflate, pack(32 * 1024 * 1024))).rejects.toThrow('4 MiB');
+    const entries = await np.extractBoundedSazEntries(fflate, pack(1024 * 1024));
+    expect(Array.from(entries.keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
+  });
 });
 
 describe('SAZ redaction', () => {
