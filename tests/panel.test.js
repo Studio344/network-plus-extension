@@ -2975,6 +2975,7 @@ describe('capture retention helpers', () => {
     const archive = fflate.zipSync(archiveEntries);
     const extracted = await np.extractBoundedSazEntries(fflate, archive);
     expect(Array.from(extracted.keys()).sort()).toEqual([
+      'raw/1_m.xml',
       'raw/9007199254740992_c.txt',
       'raw/9007199254740992_s.txt',
       'raw/9007199254740993_c.txt',

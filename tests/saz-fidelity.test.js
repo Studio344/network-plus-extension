@@ -11,8 +11,6 @@ const NO_RESPONSE = 'The SAZ capture has no response for this request.';
 const NO_PHASES = { blocked: -1, dns: -1, connect: -1, ssl: -1, send: -1, wait: -1, receive: -1 };
 
 const parseTimers = (timers) => np.parseSazSessionTimers(strToU8(sessionXml(1, timers)));
-// What the import does; every other reader leaves the metadata alone.
-const extract = (archive) => np.extractBoundedSazEntries(fflate, archive, { metadata: true });
 
 // Every copy the panel offers for these rows, in its sanitized form.
 const sanitizedCopies = (rows) => rows.flatMap((row) =>
@@ -20,7 +18,7 @@ const sanitizedCopies = (rows) => rows.flatMap((row) =>
     .map((action) => np.buildClipboardPayload(action, row, { mode: 'sanitized', responseBody: row.responseContent || '' }).text));
 
 async function readRows() {
-  const entries = await extract(buildSaz());
+  const entries = await np.extractBoundedSazEntries(fflate, buildSaz());
   return [1, 2, 3, 4].map((id) => np.createSazRow(entries, id, IMPORTED_AT));
 }
 
@@ -139,7 +137,7 @@ describe('one-sided SAZ sessions', () => {
   });
 
   test('list every session with a readable half, in capture order', async () => {
-    const entries = await extract(buildSaz());
+    const entries = await np.extractBoundedSazEntries(fflate, buildSaz());
     expect(np.listSazSessionIds(entries)).toEqual(['1', '2', '3', '4']);
     const text = (value) => strToU8(value + '\r\n\r\n');
     const mixed = new Map([
@@ -201,7 +199,7 @@ describe('damaged SAZ metadata', () => {
 
   test('leaves the session untimed instead of failing the import', async () => {
     const archive = withMetadata((bytes, name) => bytes.fill(0xff, name + 11, name + 60));
-    const entries = await extract(archive);
+    const entries = await np.extractBoundedSazEntries(fflate, archive);
     expect(Array.from(entries.keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
     expect(np.createSazRow(entries, 1, IMPORTED_AT)._overviewUnknownStart).toBe(true);
   });
@@ -217,33 +215,33 @@ describe('damaged SAZ metadata', () => {
     const archive = zipSync({ 'raw/1_m.xml': noise, ...session }, { level: 6 });
     const name = Buffer.from(archive).indexOf('raw/1_m.xml');
     archive.fill(0xff, name + 11, name + 60);
-    const entries = await extract(archive);
+    const entries = await np.extractBoundedSazEntries(fflate, archive);
     expect(Array.from(entries.keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
   });
 
   test('ignores an unsupported compression method on metadata only', async () => {
     // The method field is 22 bytes before the name in a local header.
     const archive = withMetadata((bytes, name) => { bytes[name - 22] = 99; });
-    expect(Array.from((await extract(archive)).keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
+    expect(Array.from((await np.extractBoundedSazEntries(fflate, archive)).keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
     const payload = zipSync(session);
     payload[Buffer.from(payload).indexOf('raw/1_c.txt') - 22] = 99;
-    await expect(extract(payload)).rejects.toThrow('unsupported compression');
+    await expect(np.extractBoundedSazEntries(fflate, payload)).rejects.toThrow('unsupported compression');
   });
 
-  test('still counts metadata against the per-entry limit', async () => {
-    const archive = zipSync({ ...session, 'raw/1_m.xml': new Uint8Array(np.MAX_SAZ_ENTRY_BYTES + 1) });
-    await expect(extract(archive)).rejects.toThrow('4 MiB');
-  });
-
-  test('is inflated for the import only, and bounded by what it really holds', async () => {
+  test('is not inflated when only the bodies are reread', async () => {
     // A search or a body re-opens the whole archive and needs no times. The
     // header declares one byte (8 bytes before the name), so only inflating
     // this entry can find it oversized.
     const archive = zipSync({ ...session, 'raw/1_m.xml': new Uint8Array(np.MAX_SAZ_ENTRY_BYTES + 1) });
     archive.set([1, 0, 0, 0], Buffer.from(archive).indexOf('raw/1_m.xml') - 8);
-    const entries = await np.extractBoundedSazEntries(fflate, archive);
+    const entries = await np.extractBoundedSazEntries(fflate, archive, { includeMetadata: false });
     expect(Array.from(entries.keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
-    await expect(extract(archive)).rejects.toThrow('4 MiB');
+    await expect(np.extractBoundedSazEntries(fflate, archive)).rejects.toThrow('4 MiB');
+  });
+
+  test('still counts metadata against the per-entry limit', async () => {
+    const archive = zipSync({ ...session, 'raw/1_m.xml': new Uint8Array(np.MAX_SAZ_ENTRY_BYTES + 1) });
+    await expect(np.extractBoundedSazEntries(fflate, archive)).rejects.toThrow('4 MiB');
   });
 });
 

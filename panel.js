@@ -5448,10 +5448,8 @@ const _NetworkPlus = (function () {
     return String(left).localeCompare(String(right));
   }
 
-  // Only the import reads times. A search or a body that re-opens the archive
-  // leaves the session metadata out: every inflated entry costs timer turns,
-  // and a search from the pop-out has 20 seconds for the whole archive.
-  function extractBoundedSazEntries(fflate, sourceBytes, { metadata = false } = {}) {
+  // Pass { includeMetadata: false } to reread bodies alone.
+  function extractBoundedSazEntries(fflate, sourceBytes, options) {
     return new Promise((resolve, reject) => {
       if (!fflate || !fflate.Unzip || !fflate.UnzipInflate) {
         reject(createImportError('SAZ decompression support is unavailable.'));
@@ -5599,14 +5597,15 @@ const _NetworkPlus = (function () {
         archiveBudget = budgetResult.state;
 
         const parsedPath = parseSazEntryPath(entry.name);
-        if (!parsedPath || parsedPath.extension !== (parsedPath.kind === 'm' ? 'xml' : 'txt') ||
-            (parsedPath.kind === 'm' && !metadata)) {
+        const isMetadata = parsedPath?.kind === 'm';
+        if (!parsedPath || (isMetadata && options?.includeMetadata === false) ||
+            parsedPath.extension !== (isMetadata ? 'xml' : 'txt')) {
           terminateFile(entry);
           return;
         }
         if (entry.compression !== 0 && entry.compression !== 8) {
           terminateFile(entry);
-          if (parsedPath.kind === 'm') return;
+          if (isMetadata) return;
           fail('SAZ payload uses an unsupported compression method.');
           return;
         }
@@ -19085,7 +19084,7 @@ const _NetworkPlus = (function () {
           if (!current()) return;
           try {
             if (group[0]._responseSearchSource.id) {
-              const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()));
+              const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
               for (const row of group) {
                 if (!current()) return;
                 const { id } = row._responseSearchSource;
@@ -23146,7 +23145,7 @@ const _NetworkPlus = (function () {
     }
     if (row._responseSearchSource?.id) {
       const { file, id } = row._responseSearchSource;
-      const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()));
+      const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
       if (!isCurrent()) return {};
       const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime);
       return { content: entry.response.content?.text, encoding: entry.response.content?.encoding };
@@ -27360,7 +27359,7 @@ const _NetworkPlus = (function () {
           throw createImportError('SAZ decompression support is unavailable.');
         }
         const sourceBytes = new Uint8Array(await file.arrayBuffer());
-        const extractedEntries = await extractBoundedSazEntries(window.fflate, sourceBytes, { metadata: true });
+        const extractedEntries = await extractBoundedSazEntries(window.fflate, sourceBytes);
         const sessionIds = listSazSessionIds(extractedEntries);
         if (sessionIds.length === 0) throw createImportError('SAZ contains no HTTP sessions.');
 
