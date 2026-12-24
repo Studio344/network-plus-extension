@@ -60,7 +60,15 @@ const _NetworkPlus = (function () {
   const HAR_MAX_ENTRY_CHARS = 16 * 1024 * 1024;
   const HAR_MAX_RESPONSE_TEXT_CHARS = 8 * 1024 * 1024;
   const HAR_REREAD_RESPONSE_TEXT_CHARS = HAR_MAX_ENTRY_CHARS - 65536;
-  const HAR_MAX_RETAINED_METADATA_BYTES = 256 * 1024 * 1024;
+  // What the rows of one import may keep in memory. The browser's heap limit
+  // lowers it (getImportMemoryBudget); it is never below the minimum.
+  const HAR_MAX_RETAINED_METADATA_BYTES = 2.5 * 1024 * 1024 * 1024;
+  const HAR_MIN_RETAINED_METADATA_BYTES = 256 * 1024 * 1024;
+  // About 820 bytes per row were measured for small requests, strings included.
+  const HAR_ROW_BASE_BYTES = 1000;
+  const IMPORT_POOL_MAX_ENTRIES = 100000;
+  const IMPORT_POOL_MAX_CHARS = 16 * 1024 * 1024;
+  const IMPORT_POOL_MAX_STRING_CHARS = 4096;
   const HAR_OVERSIZED_BODY_REASON = 'The imported HAR response body exceeds the parser’s per-body memory budget.';
   const AUTOMATIC_RESPONSE_PREFETCH_FAILURE_DEBOUNCE_MS = 750;
   const AUTOMATIC_RESPONSE_PREFETCH_FAILURE_MAX_WAIT_MS = 5000;
@@ -827,6 +835,7 @@ const _NetworkPlus = (function () {
   // same chain the row context menu uses, so no close path strands keyboard
   // focus on <body>.
   function focusRowOrGridFallback(rowId) {
+    if (gridWindow) paintGridRow(findGridRowById(gridWindow.rows, rowId));
     const row = rowId ? document.querySelector('tbody tr[data-row-id="' + rowId + '"]') : null;
     const target = row || document.querySelector('tbody tr[data-row-id]');
     if (target) {
@@ -4427,13 +4436,12 @@ const _NetworkPlus = (function () {
         : direction > 0
           ? -1
           : 0;
-    const globalIndexes = new Map(globalMatches.map((row, index) => [row, index]));
     for (let offset = 1; offset <= keywordMatches.length; offset++) {
       const keywordIndex =
         (startIndex + direction * offset + keywordMatches.length * offset) % keywordMatches.length;
       const targetRow = keywordMatches[keywordIndex];
-      const globalIndex = globalIndexes.get(targetRow);
-      if (globalIndex != null) return { targetRow, keywordIndex, globalIndex };
+      const globalIndex = globalMatches.indexOf(targetRow);
+      if (globalIndex >= 0) return { targetRow, keywordIndex, globalIndex };
     }
     return null;
   }
@@ -4486,6 +4494,17 @@ const _NetworkPlus = (function () {
     return result;
   }
 
+  // regex.exec, or null where the pattern exhausts the engine's stack on a
+  // very long text: that text then goes without highlights.
+  function execWithinStack(regex, text) {
+    try {
+      return regex.exec(text);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return null;
+    }
+  }
+
   function planKeywordHighlights(text, keywords, options) {
     const source = text == null ? '' : String(text);
     if (!source || !Array.isArray(keywords) || keywords.length === 0) return [];
@@ -4513,7 +4532,7 @@ const _NetworkPlus = (function () {
       const regex = compiled.regex;
       regex.lastIndex = 0;
       let match;
-      while ((match = regex.exec(source)) !== null) {
+      while ((match = execWithinStack(regex, source)) !== null) {
         if (match[0].length === 0) {
           // Zero-length regex matches (e.g. `a*`) would loop forever and
           // highlight nothing useful — skip and advance.
@@ -4590,10 +4609,9 @@ const _NetworkPlus = (function () {
       signal?.removeEventListener('abort', close);
     };
     signal?.addEventListener('abort', close, { once: true });
-    const scanWithStatus = (text, regexes, after = null, webSocketAliases = false) => {
+    const describeRules = (regexes) => regexes.map(({ source, flags }) => ({ source, flags }));
+    const ask = (message) => {
       if (signal?.aborted) return Promise.resolve({ results: null, reason: 'queued' });
-      if (typeof text !== 'string') return Promise.resolve({ results: null, reason: 'missing' });
-      if (text.length > PAYLOAD_SEARCH_MAX_CHARS) return Promise.resolve({ results: null, reason: 'overBudget' });
       return new Promise((resolve) => {
         const finish = (value, reason) => {
           clearTimeout(timeout);
@@ -4617,14 +4635,47 @@ const _NetworkPlus = (function () {
             event.preventDefault();
             finish(null, 'failed');
           };
-          worker.postMessage({ text, after, webSocketAliases, rules: regexes.map(({ source, flags }) => ({ source, flags })) });
+          worker.postMessage(message);
         } catch (_error) {
           finish(null, 'failed');
         }
       });
     };
+    const scanWithStatus = (text, regexes, after = null, webSocketAliases = false) => {
+      if (signal?.aborted) return Promise.resolve({ results: null, reason: 'queued' });
+      if (typeof text !== 'string') return Promise.resolve({ results: null, reason: 'missing' });
+      if (text.length > PAYLOAD_SEARCH_MAX_CHARS) return Promise.resolve({ results: null, reason: 'overBudget' });
+      return ask({ text, after, webSocketAliases, rules: describeRules(regexes) });
+    };
+    // One answer per HAR entry range, or null when the batch has to be read
+    // row by row: see scanArchive in payload-search.js.
+    const scanArchive = async (file, ranges, regexes) =>
+      (await ask({ file, ranges, rules: describeRules(regexes) })).results;
     const scan = async (...args) => (await scanWithStatus(...args)).results;
-    return { scan, scanWithStatus, close };
+    return { scan, scanWithStatus, scanArchive, close };
+  }
+
+  const ARCHIVE_SEARCH_BATCH_BYTES = 4 * 1024 * 1024;
+  const ARCHIVE_SEARCH_MAX_GAP_BYTES = 64 * 1024;
+
+  // Groups rows whose HAR entries lie close together, so each group is read
+  // from the file once. An entry too large to share a read is its own group.
+  function planArchiveSearchBatches(rows) {
+    const items = rows
+      .map((row) => ({ row, range: row._responseSearchSource.byteRange() }))
+      .sort((a, b) => a.range[0] - b.range[0]);
+    const batches = [];
+    let batch = null;
+    for (const item of items) {
+      const last = batch && batch[batch.length - 1];
+      if (!last || item.range[0] - last.range[1] > ARCHIVE_SEARCH_MAX_GAP_BYTES ||
+          item.range[1] - batch[0].range[0] > ARCHIVE_SEARCH_BATCH_BYTES) {
+        batch = [];
+        batches.push(batch);
+      }
+      batch.push(item);
+    }
+    return batches;
   }
 
   function isPayloadSearchHit(hit) {
@@ -4699,6 +4750,68 @@ const _NetworkPlus = (function () {
     if (!matchesOnly || !hasActiveSearch) return rows;
     if (!matchedRows || typeof matchedRows.has !== 'function') return rows;
     return rows.filter((row) => matchedRows.has(row));
+  }
+
+  // ---- Windowed request list ----
+  // A list of up to GRID_WINDOW_MIN_ROWS paints every row. A longer one paints
+  // the rows near the viewport and the pinned rows (the tab stop, a row holding
+  // focus); spacer rows stand in for the others.
+  const GRID_WINDOW_MIN_ROWS = 1000;
+  const GRID_WINDOW_OVERSCAN = 20;
+  const GRID_DEFAULT_ROW_HEIGHT = 24;
+  // Chromium keeps layout lengths in 1/64 device px in 32 bits, so nothing is
+  // taller than about 33.5 million device px. A taller list is scrolled in
+  // proportion instead of pixel by pixel.
+  const GRID_MAX_DEVICE_HEIGHT = 32000000;
+
+  function getGridScroll({ total, rowHeight, viewportHeight, maxHeight }) {
+    const fullHeight = total * rowHeight;
+    const height = Math.min(fullHeight, maxHeight);
+    const fullRange = Math.max(0, fullHeight - viewportHeight);
+    const range = Math.max(0, height - viewportHeight);
+    const ratio = range > 0 ? fullRange / range : 1;
+    return {
+      height,
+      scaled: fullHeight > height,
+      toPosition: (scrollTop) => Math.min(fullRange, Math.max(0, scrollTop) * ratio),
+      toScrollTop: (position) => Math.min(fullRange, Math.max(0, position)) / ratio,
+      clampScrollTop: (scrollTop) => Math.min(range, Math.max(0, scrollTop)),
+    };
+  }
+
+  // Which rows to paint, and how far from the top of the list each run starts.
+  function planGridWindow(metrics, scrollTop, pinnedIndexes = []) {
+    const { total, rowHeight, viewportHeight } = metrics;
+    const scroll = getGridScroll(metrics);
+    const top = scroll.clampScrollTop(scrollTop);
+    const position = scroll.toPosition(top);
+    const shift = top - position;
+    const firstVisible = Math.min(total, Math.floor(position / rowHeight));
+    const lastVisible = Math.min(total, Math.ceil((position + viewportHeight) / rowHeight));
+    // A scaled list has less room above and below the viewport than rows.
+    const start = Math.max(0, firstVisible - GRID_WINDOW_OVERSCAN, Math.floor(-shift / rowHeight));
+    const runTop = Math.max(0, start * rowHeight + shift);
+    const end = Math.max(start, Math.min(
+      total,
+      lastVisible + GRID_WINDOW_OVERSCAN,
+      start + Math.ceil((scroll.height - runTop) / rowHeight),
+    ));
+    const runs = [{ start, end, top: runTop }];
+    for (const index of new Set(pinnedIndexes)) {
+      if (!(index >= 0 && index < total) || (index >= start && index < end)) continue;
+      // Where the row sits once scrolling has centred it.
+      const centred = Math.min(
+        Math.max(0, total * rowHeight - viewportHeight),
+        Math.max(0, index * rowHeight - (viewportHeight - rowHeight) / 2),
+      );
+      const rowTop = scroll.toScrollTop(centred) + index * rowHeight - centred;
+      const [low, high] = index < start
+        ? [0, runTop - rowHeight]
+        : [runTop + (end - start) * rowHeight, scroll.height - rowHeight];
+      runs.push({ start: index, end: index + 1, top: Math.max(low, Math.min(high, rowTop)) });
+    }
+    runs.sort((a, b) => a.start - b.start);
+    return { start, end, firstVisible, lastVisible, height: scroll.height, scaled: scroll.scaled, runs };
   }
 
   // Wrap-around navigation index for a flat match list (detail-pane search).
@@ -4802,6 +4915,14 @@ const _NetworkPlus = (function () {
     const combined = held.concat(active, incoming);
     const normalizedLimit = Number.isInteger(requestLimit) && requestLimit >= 0 ? requestLimit : 0;
     const evictionCount = unlimited ? 0 : Math.max(0, combined.length - normalizedLimit);
+    if (evictionCount === 0) {
+      return {
+        retainedHeldRows: held.slice(),
+        retainedActiveRows: active.concat(incoming),
+        retainedIncomingRows: incoming.slice(),
+        evictedRows: [],
+      };
+    }
     const evictedRows = combined.slice(0, evictionCount);
     const retainedSet = new Set(combined.slice(evictionCount));
     return {
@@ -5008,14 +5129,89 @@ const _NetworkPlus = (function () {
       : fallback;
   }
 
-  function normalizeHarHeaders(headers) {
+  // Requests of one capture repeat most of their headers, hosts and types.
+  // The pool hands out one copy of each, so a large import keeps them once.
+  // Headers are shared frozen: no row can change another row's. A full pool
+  // stops growing, and later new values are kept by their own rows.
+  function createImportPool() {
+    const strings = new Map();
+    const headers = new Map();
+    let chars = 0;
+    let ownBytes = 0;
+    const admit = (map, key, value) => {
+      if (map.size >= IMPORT_POOL_MAX_ENTRIES || key.length > IMPORT_POOL_MAX_STRING_CHARS ||
+          chars + key.length > IMPORT_POOL_MAX_CHARS) return false;
+      map.set(key, value);
+      chars += key.length;
+      return true;
+    };
+    return {
+      string(value) {
+        if (typeof value !== 'string' || !value) return value;
+        const known = strings.get(value);
+        if (known !== undefined) return known;
+        // Short ones are part of HAR_ROW_BASE_BYTES.
+        if (!admit(strings, value, value) && value.length > 64) ownBytes += 2 * value.length;
+        return value;
+      },
+      header(name, value) {
+        const key = name + '\u0000' + value;
+        const known = headers.get(key);
+        if (known) return known;
+        const header = Object.freeze({ name, value });
+        if (!admit(headers, key, header)) ownBytes += 80 + 2 * key.length;
+        return header;
+      },
+      // Bytes of the pool itself, including its keys.
+      sharedBytes: () => 6 * chars + 160 * (strings.size + headers.size),
+      // Bytes of what was handed out since the last call and is not shared.
+      takeOwnBytes() {
+        const bytes = ownBytes;
+        ownBytes = 0;
+        return bytes;
+      },
+    };
+  }
+
+  // An upper estimate of what an imported row keeps once its entry is released,
+  // without its response body, which has its own cache limit.
+  function estimateImportedRowBytes(row, unsharedBytes) {
+    const post = row.requestPostData;
+    let chars = 0;
+    for (const field of ['url', 'path', 'operation', 'startedDateTime']) chars += (row[field] || '').length;
+    let nodes = (row.requestHeaders || []).length + (row.responseHeaders || []).length;
+    if (post) {
+      chars += (post.text || '').length + (post.mimeType || '').length;
+      for (const param of post.params || []) {
+        nodes += 16;
+        for (const value of Object.values(param || {})) chars += String(value).length;
+      }
+    }
+    return HAR_ROW_BASE_BYTES + unsharedBytes + 2 * chars + 8 * nodes;
+  }
+
+  // Leaves room for the capture an import replaces, which stays until the
+  // import has succeeded, and for rendering and searching the new one. The
+  // browser refreshes usedJSHeapSize rarely, so the rows are counted as well.
+  function getImportMemoryBudget(memory, currentRows = []) {
+    const limit = memory?.jsHeapSizeLimit;
+    let rowBytes = 0;
+    for (const row of currentRows) rowBytes += estimateImportedRowBytes(row, 0);
+    const used = Math.max(memory?.usedJSHeapSize || 0, rowBytes);
+    if (!(limit > 0)) return HAR_MAX_RETAINED_METADATA_BYTES / 2;
+    return Math.max(
+      HAR_MIN_RETAINED_METADATA_BYTES,
+      Math.min(HAR_MAX_RETAINED_METADATA_BYTES, (limit - used) * 0.65),
+    );
+  }
+
+  function normalizeHarHeaders(headers, pool) {
     if (!Array.isArray(headers)) return [];
     return headers.map((header) => {
       const source = isRecord(header) ? header : {};
-      return {
-        name: normalizeImportString(source.name),
-        value: normalizeImportString(source.value),
-      };
+      const name = normalizeImportString(source.name);
+      const value = normalizeImportString(source.value);
+      return pool ? pool.header(name, value) : { name, value };
     });
   }
 
@@ -5345,6 +5541,33 @@ const _NetworkPlus = (function () {
     return count;
   }
 
+  // Lets input and painting run between slices of long work. Unlike a timer,
+  // a message is not held back while the panel is hidden.
+  function yieldToEventLoop() {
+    return new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        port1.close();
+        resolve();
+      };
+      port2.postMessage(null);
+    });
+  }
+
+  const IMPORT_SLICE_MS = 40;
+
+  // A file that is already in memory arrives without a pause between chunks.
+  async function* readFileInSlices(file) {
+    let deadline = performance.now() + IMPORT_SLICE_MS;
+    for await (const chunk of file.stream()) {
+      if (performance.now() >= deadline) {
+        await yieldToEventLoop();
+        deadline = performance.now() + IMPORT_SLICE_MS;
+      }
+      yield chunk;
+    }
+  }
+
   const HAR_SLICE_PREFIX = new TextEncoder().encode('{"log":{"entries":[');
   const HAR_SLICE_SUFFIX = new TextEncoder().encode(']}}');
 
@@ -5413,7 +5636,7 @@ const _NetworkPlus = (function () {
     return normalized;
   }
 
-  function normalizeHarEntry(entry) {
+  function normalizeHarEntry(entry, pool) {
     if (!isRecord(entry) || !isRecord(entry.request) || !isRecord(entry.response)) {
       throw createImportError('HAR entries must contain request and response objects.');
     }
@@ -5443,7 +5666,7 @@ const _NetworkPlus = (function () {
       status: normalizeImportNumber(response.status, 0),
       statusText: normalizeImportString(response.statusText),
       httpVersion: normalizeImportString(response.httpVersion),
-      headers: normalizeHarHeaders(response.headers),
+      headers: normalizeHarHeaders(response.headers, pool),
       content: normalizedContent,
     };
     const redirectURL = normalizeImportString(response.redirectURL);
@@ -5455,7 +5678,7 @@ const _NetworkPlus = (function () {
       method: normalizeImportString(request.method),
       url: normalizeImportString(request.url),
       httpVersion: normalizeImportString(request.httpVersion),
-      headers: normalizeHarHeaders(request.headers),
+      headers: normalizeHarHeaders(request.headers, pool),
       postData,
     };
     const requestBodySize = normalizeImportNumber(request.bodySize, null);
@@ -6251,6 +6474,21 @@ const _NetworkPlus = (function () {
     return fragment;
   }
 
+  // Rules a value out without lowercasing a copy of it. Only U+0130 and U+212A
+  // lowercase to text with an ASCII letter, so a value without them can match
+  // an ASCII query only where the query itself appears in either case.
+  let literalFilterQuery = null;
+  let literalFilter = null;
+  function getLiteralQueryFilter(query) {
+    if (literalFilterQuery !== query) {
+      literalFilterQuery = query;
+      literalFilter = /^\p{ASCII}+$/u.test(query)
+        ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '|[\\u0130\\u212a]', 'i')
+        : null;
+    }
+    return literalFilter;
+  }
+
   /**
    * Deep search: check if a row matches query in deep content fields.
    * Pure function (no DOM/state dependency) — testable.
@@ -6273,7 +6511,8 @@ const _NetworkPlus = (function () {
       };
     } else {
       const lcq = query.toLowerCase();
-      matchesValue = (value) => value.toLowerCase().indexOf(lcq) > -1;
+      const mayMatch = getLiteralQueryFilter(query);
+      matchesValue = (value) => (!mayMatch || mayMatch.test(value)) && value.toLowerCase().indexOf(lcq) > -1;
     }
 
     // URL / Domain / Path search
@@ -6326,12 +6565,17 @@ const _NetworkPlus = (function () {
   }
 
   function hasSameSearchedRowFields(fields, row) {
-    const current = readSearchedRowFields(row);
-    for (let i = 0; i < current.length; i++) {
-      if (fields[i] !== current[i]) return false;
-    }
-    return true;
+    const post = row.requestPostData;
+    return fields[0] === row.url && fields[1] === row.domain && fields[2] === row.path &&
+      fields[3] === row.method && fields[4] === row.status && fields[5] === row.type &&
+      fields[6] === row.failureReason && fields[7] === post && fields[8] === (post && post.text) &&
+      fields[9] === row.requestHeaders && fields[10] === row.responseHeaders &&
+      fields[11] === row.responseContentState && fields[12] === row.responseContentEncoding &&
+      fields[13] === row.responseContent && fields[14] === row.responseContentText;
   }
+
+  // Answers are kept as one bit per query, for this many queries.
+  const SEARCH_MEMO_MAX_QUERIES = 30;
 
   // Answers deepSearchMatch for one search refresh, reusing the previous
   // refresh's answer for a row whose searched fields did not change. While
@@ -6344,7 +6588,20 @@ const _NetworkPlus = (function () {
   function createSearchMatcher(previousMemo, scope, options, queries) {
     const contextKey = JSON.stringify([scope, options]);
     const reusable = previousMemo && previousMemo.contextKey === contextKey ? previousMemo.rows : null;
-    const wanted = new Set(queries);
+    const wanted = Array.from(new Set(queries)).slice(0, SEARCH_MEMO_MAX_QUERIES);
+    const previousBits = wanted.map((query) => reusable ? previousMemo.queries.indexOf(query) : -1);
+    const sameQueries = reusable && previousMemo.queries.length === wanted.length &&
+      previousBits.every((bit, index) => bit === index);
+    // Another refresh may still be reading the previous entry, so it stays as it is.
+    const carryAnswers = (entry) => {
+      const carried = { fields: entry.fields, known: 0, hits: 0 };
+      previousBits.forEach((bit, index) => {
+        if (bit < 0) return;
+        carried.known |= ((entry.known >> bit) & 1) << index;
+        carried.hits |= ((entry.hits >> bit) & 1) << index;
+      });
+      return carried;
+    };
     const rows = new Map();
     const changedRows = [];
     const entryFor = (row) => {
@@ -6352,29 +6609,27 @@ const _NetworkPlus = (function () {
       if (entry) return entry;
       entry = reusable && reusable.get(row);
       if (entry && hasSameSearchedRowFields(entry.fields, row)) {
-        if (entry.results.size > wanted.size) {
-          for (const query of entry.results.keys()) {
-            if (!wanted.has(query)) entry.results.delete(query);
-          }
-        }
+        if (!sameQueries) entry = carryAnswers(entry);
       } else {
         if (entry) changedRows.push(row);
-        entry = { fields: readSearchedRowFields(row), results: new Map() };
+        entry = { fields: readSearchedRowFields(row), known: 0, hits: 0 };
       }
       rows.set(row, entry);
       return entry;
     };
     return {
-      memo: { contextKey, rows },
+      memo: { contextKey, queries: wanted, rows },
       changedRows,
       matches(row, query) {
-        const results = entryFor(row).results;
-        let result = results.get(query);
-        if (result === undefined) {
-          result = deepSearchMatch(row, query, scope, options);
-          results.set(query, result);
+        const bit = wanted.indexOf(query);
+        if (bit < 0) return deepSearchMatch(row, query, scope, options);
+        const entry = entryFor(row);
+        const mask = 1 << bit;
+        if (!(entry.known & mask)) {
+          entry.known |= mask;
+          if (deepSearchMatch(row, query, scope, options)) entry.hits |= mask;
         }
-        return result;
+        return (entry.hits & mask) !== 0;
       },
     };
   }
@@ -7169,6 +7424,13 @@ const _NetworkPlus = (function () {
       perKeyword: new Map(),
       // The last refresh's per-row answers (createSearchMatcher).
       matchMemo: null,
+      // True while prepareSearchAnswers works on an edited search, and the
+      // number that tells its run from later ones.
+      preparing: false,
+      run: 0,
+      // getSearchRenderKey of a search the regex engine gave up on. It matches
+      // nothing until it is edited, so renders do not run into it again.
+      failedKey: null,
       // Rows whose matches may differ from what their element shows, checked
       // by the next incremental append or late-body refresh.
       repaintCandidates: new Set(),
@@ -7711,6 +7973,7 @@ const _NetworkPlus = (function () {
     for (const renderedRow of renderedRows) {
       if (evictedRowIds.has(renderedRow.dataset.rowId)) renderedRow.remove();
     }
+    evictGridWindowRows(evictedSet);
 
     let detailsWereCleared = false;
     for (const row of evictedRows) {
@@ -7888,6 +8151,7 @@ const _NetworkPlus = (function () {
   function clearStoredRows() {
     state.search.fullResponses?.controller.abort();
     state.search.fullResponses = null;
+    state.search.failedKey = null;
     removeRowsFromState(state.rows.slice(), false);
     state.filteredRows = [];
     state.requestScopeRows = null;
@@ -8217,6 +8481,7 @@ const _NetworkPlus = (function () {
     } else {
       document.documentElement.removeAttribute('data-density');
     }
+    syncGridWindow(true);
   }
 
   function applyDensity(pref) {
@@ -11881,6 +12146,10 @@ const _NetworkPlus = (function () {
       en: 'Could not load the WebSocket preference. Capture is off.',
       ja: 'WebSocketの記録設定を読み込めなかったため、記録はオフです。',
     },
+    statusSearchFailed: {
+      en: 'The search failed. Try a simpler pattern.',
+      ja: '検索に失敗しました。より単純なパターンで試してください。',
+    },
     statusWsCapturePrefNotSaved: {
       en: 'Could not save the WebSocket preference for the next session.',
       ja: '次回のためのWebSocket記録設定を保存できませんでした。',
@@ -12591,6 +12860,10 @@ const _NetworkPlus = (function () {
     const sorted = rows.slice();
     if (!state.sort.colId || !state.sort.direction) return sorted;
     const dir = state.sort.direction === 'asc' ? 1 : -1;
+    // Rows are kept in ID order, so the default order needs a check, not a sort.
+    if (state.sort.colId === 'id' && sorted.every((row, index) => index === 0 || sorted[index - 1].id < row.id)) {
+      return dir > 0 ? sorted : sorted.reverse();
+    }
     sorted.sort((a, b) => compareRowValues(a, b, state.sort.colId) * dir);
     return sorted;
   }
@@ -12601,14 +12874,22 @@ const _NetworkPlus = (function () {
       const colId = col.id;
       if (isVisualOnlyColumn(colId)) continue;
       const rule = getApplicableFilterRule(state.columnFilterRules[colId]);
-      if (rule) filters.push({ colId, rule, isNumeric: NUMERIC_COLUMNS.indexOf(colId) > -1 });
+      if (!rule) continue;
+      // A capture has few methods and statuses, so each is judged once.
+      const answers = rule.mode === 'methodSet' || rule.mode === 'statusSet' ? new Map() : null;
+      filters.push({ colId, rule, isNumeric: NUMERIC_COLUMNS.indexOf(colId) > -1, answers });
     }
     const scopeRows = state.rows.filter((r) => {
       if (!matchesRequestTypeFilter(r)) return false;
       // Per-column advanced filters
       for (const filter of filters) {
         const rowValue = getRowFilterValue(r, filter.colId);
-        if (!evaluateFilterRule(rowValue, filter.rule, filter.isNumeric)) return false;
+        let accepted = filter.answers?.get(rowValue);
+        if (accepted === undefined) {
+          accepted = evaluateFilterRule(rowValue, filter.rule, filter.isNumeric);
+          filter.answers?.set(rowValue, accepted);
+        }
+        if (!accepted) return false;
       }
       return true;
     });
@@ -16919,6 +17200,301 @@ const _NetworkPlus = (function () {
   // Tracking the current stop makes focus O(1); the render paths seed it.
   let currentRowTabStop = null;
 
+  // The windowed list on screen, or null while every row is painted:
+  // rows in display order, the elements painted for some of them, the row
+  // holding the tab stop, and lazily built sets of the listed rows.
+  let gridWindow = null;
+  let gridRowHeight = GRID_DEFAULT_ROW_HEIGHT;
+
+  function getGridMetrics(tableWrap) {
+    const header = $('#thead');
+    return {
+      total: gridWindow.rows.length,
+      rowHeight: gridRowHeight,
+      viewportHeight: Math.max(0, tableWrap.clientHeight - (header ? header.offsetHeight : 0)),
+      maxHeight: GRID_MAX_DEVICE_HEIGHT / Math.max(1, window.devicePixelRatio || 1),
+    };
+  }
+
+  function createGridSpacer(height) {
+    const spacer = document.createElement('tr');
+    spacer.className = 'grid-spacer';
+    spacer.setAttribute('aria-hidden', 'true');
+    const cell = document.createElement('td');
+    cell.style.height = height + 'px';
+    spacer.appendChild(cell);
+    return spacer;
+  }
+
+  // Paints the rows the scroll position needs. Rows that stay painted keep
+  // their element, and with it focus and any text selection.
+  function syncGridWindow(force = false) {
+    const view = gridWindow;
+    const tbody = $('#tbody');
+    const tableWrap = $('#tableWrap');
+    if (!view || !tbody || !tableWrap) return;
+    const scrollTop = tableWrap.scrollTop;
+    const metrics = getGridMetrics(tableWrap);
+    const painted = view.painted;
+    const wasAtEnd = !!painted && scrollTop > 0 &&
+      scrollTop + tableWrap.clientHeight >= tableWrap.scrollHeight - 1;
+    if (!force && painted && !painted.scaled && painted.viewportHeight === metrics.viewportHeight) {
+      const position = getGridScroll(metrics).toPosition(scrollTop);
+      const margin = GRID_WINDOW_OVERSCAN / 2;
+      const first = Math.max(0, Math.floor(position / gridRowHeight) - margin);
+      const last = Math.min(metrics.total, Math.ceil((position + metrics.viewportHeight) / gridRowHeight) + margin);
+      if (painted.start <= first && painted.end >= last) return;
+    }
+    const active = document.activeElement;
+    const activeElement = active && tbody.contains(active) ? active.closest('tr[data-row-id]') : null;
+    const pinned = view.tabStopRow ? [view.rows.indexOf(view.tabStopRow)] : [];
+    if (activeElement) {
+      for (const [row, element] of view.elements) {
+        if (element === activeElement && row !== view.tabStopRow) pinned.push(view.rows.indexOf(row));
+      }
+    }
+    const plan = planGridWindow(metrics, scrollTop, pinned);
+    const nodes = [];
+    const elements = new Map();
+    let nextIndex = 0;
+    let nextTop = 0;
+    const addGap = (rowCount, height) => {
+      if (rowCount <= 0) return;
+      nodes.push(createGridSpacer(Math.max(0, height)));
+      // The stripes count children, so a gap keeps the parity of its rows.
+      if (rowCount % 2 === 0) nodes.push(createGridSpacer(0));
+    };
+    for (const run of plan.runs) {
+      addGap(run.start - nextIndex, run.top - nextTop);
+      for (let index = run.start; index < run.end; index += 1) {
+        const row = view.rows[index];
+        const element = view.elements.get(row) ||
+          createTableRow(row, (event) => selectRow(row, event), row === view.tabStopRow);
+        const rowIndex = String(index + 2);
+        if (element.getAttribute('aria-rowindex') !== rowIndex) element.setAttribute('aria-rowindex', rowIndex);
+        elements.set(row, element);
+        nodes.push(element);
+      }
+      nextIndex = run.end;
+      nextTop = run.top + (run.end - run.start) * metrics.rowHeight;
+    }
+    addGap(metrics.total - nextIndex, plan.height - nextTop);
+    const kept = new Set(nodes);
+    for (const child of Array.from(tbody.children)) {
+      if (!kept.has(child)) child.remove();
+    }
+    let place = tbody.firstElementChild;
+    for (const node of nodes) {
+      if (node === place) place = place.nextElementSibling;
+      else tbody.insertBefore(node, place);
+    }
+    view.elements = elements;
+    view.painted = { start: plan.start, end: plan.end, scaled: plan.scaled, viewportHeight: metrics.viewportHeight };
+    const grid = $('#grid');
+    if (grid) grid.setAttribute('aria-rowcount', String(metrics.total + 1));
+    tableWrap.classList.add('is-windowed');
+    const count = plan.end - plan.start;
+    const firstElement = count > 0 ? elements.get(view.rows[plan.start]) : null;
+    const lastElement = count > 0 ? elements.get(view.rows[plan.end - 1]) : null;
+    const measured = firstElement
+      ? (lastElement.getBoundingClientRect().bottom - firstElement.getBoundingClientRect().top) / count
+      : 0;
+    // Density, zoom and font changes keep the same rows in view.
+    if (measured > 0 && Math.abs(measured - gridRowHeight) > 0.01 && !view.measuring) {
+      const position = getGridScroll(metrics).toPosition(scrollTop) / gridRowHeight * measured;
+      gridRowHeight = measured;
+      view.measuring = true;
+      syncGridWindow(true);
+      tableWrap.scrollTop = wasAtEnd
+        ? tableWrap.scrollHeight
+        : getGridScroll(getGridMetrics(tableWrap)).toScrollTop(position);
+      syncGridWindow(true);
+      view.measuring = false;
+    }
+  }
+
+  function setGridWindowTabStop(row) {
+    gridWindow.tabStopRow = row;
+    for (const [paintedRow, element] of gridWindow.elements) {
+      element.tabIndex = paintedRow === row ? 0 : -1;
+      if (paintedRow === row) currentRowTabStop = element;
+    }
+  }
+
+  function pickGridTabStop(rows) {
+    return rows.includes(state.focusedRow)
+      ? state.focusedRow
+      : rows.includes(state.selectedRow)
+        ? state.selectedRow
+        : rows[0];
+  }
+
+  function findGridRowById(rows, rowId) {
+    const id = Number(rowId);
+    return rowId ? rows.find((row) => row.id === id) : undefined;
+  }
+
+  function renderGridWindow(rows, focusRowId) {
+    const focusRow = focusRowId ? findGridRowById(rows, focusRowId) || pickGridTabStop(rows) : null;
+    // A list painted in full until now gives the real row height, which the
+    // current scroll position has to be read with.
+    const tbody = $('#tbody');
+    if (tbody.childElementCount > 0 && !tbody.querySelector('.grid-spacer')) {
+      const height = tbody.getBoundingClientRect().height / tbody.childElementCount;
+      if (height > 0) gridRowHeight = height;
+    }
+    gridWindow = {
+      rows,
+      elements: new Map(),
+      tabStopRow: focusRow || pickGridTabStop(rows),
+      painted: null,
+      measuring: false,
+      listed: null,
+      scoped: null,
+    };
+    syncGridWindow(true);
+    if (focusRow) gridWindow.elements.get(focusRow).focus({ preventScroll: true });
+  }
+
+  function leaveGridWindow() {
+    gridWindow = null;
+    const grid = $('#grid');
+    if (grid) grid.removeAttribute('aria-rowcount');
+    $('#tableWrap')?.classList?.remove('is-windowed');
+  }
+
+  // The element of a row, painting it first when it is outside the window.
+  function paintGridRow(row) {
+    if (!gridWindow || !row) return null;
+    if (!gridWindow.elements.has(row) && gridWindow.rows.includes(row)) {
+      setGridWindowTabStop(row);
+      syncGridWindow(true);
+    }
+    return gridWindow.elements.get(row) || null;
+  }
+
+  // scrollIntoView({ block: 'nearest' }) for a row that may not be painted.
+  function revealGridRow(row) {
+    const tableWrap = $('#tableWrap');
+    if (!gridWindow || !tableWrap) return;
+    const index = gridWindow.rows.indexOf(row);
+    if (index < 0) return;
+    const metrics = getGridMetrics(tableWrap);
+    const scroll = getGridScroll(metrics);
+    const position = scroll.toPosition(tableWrap.scrollTop);
+    const top = index * metrics.rowHeight;
+    const bottom = top + metrics.rowHeight - metrics.viewportHeight;
+    if (top < position) tableWrap.scrollTop = scroll.toScrollTop(top);
+    else if (bottom > position) tableWrap.scrollTop = Math.ceil(scroll.toScrollTop(bottom));
+    syncGridWindow();
+  }
+
+  // replaceRenderedRowStates for a windowed list. The row states change
+  // nothing that is counted over the list, so only the selection is recounted.
+  function replaceGridWindowRowStates(rows) {
+    const view = gridWindow;
+    const activeRow =
+      document.activeElement && document.activeElement.closest
+        ? document.activeElement.closest('tr[data-row-id]')
+        : null;
+    const focusRowId = state.pendingRowFocusId || (activeRow ? activeRow.dataset.rowId : null);
+    state.pendingRowFocusId = null;
+    const affectedRows = new Set(rows);
+    const tabStopRow = pickGridTabStop(view.rows);
+    const focusRow = focusRowId
+      ? tabStopRow && String(tabStopRow.id) === focusRowId ? tabStopRow : findGridRowById(view.rows, focusRowId)
+      : null;
+    view.tabStopRow = focusRow || tabStopRow;
+    for (const [row, element] of view.elements) {
+      if (!affectedRows.has(row)) continue;
+      const replacement = createTableRow(row, (event) => selectRow(row, event), row === view.tabStopRow);
+      element.replaceWith(replacement);
+      view.elements.set(row, replacement);
+    }
+    syncGridWindow(true);
+    setGridWindowTabStop(view.tabStopRow);
+    if (focusRow) view.elements.get(focusRow).focus({ preventScroll: true });
+    updateSelectedSize();
+    renderAnalysisSelection();
+  }
+
+  // Showing or hiding a column changes the painted cells, not which rows are
+  // listed, so opening the details pane does not filter a long list again.
+  function repaintGridWindowColumns() {
+    const waterfallCol = state.columns.find((c) => c.id === 'waterfall');
+    state.waterfallRange = isColumnEffectivelyVisible(waterfallCol) ? computeWaterfallRange(gridWindow.rows) : null;
+    renderHeader();
+    replaceRenderedRowStates(Array.from(gridWindow.elements.keys()));
+  }
+
+  // appendIncrementalRows for a windowed list. The sets of listed rows are the
+  // duplicate guard that a list painted in full reads from its elements.
+  function appendGridWindowRows(liveRows) {
+    const view = gridWindow;
+    if (refreshSearchAndRepaintStaleRows([]) < 0) return false;
+    if (!view.listed) view.listed = new Set(state.filteredRows);
+    if (state.requestScopeRows && !view.scoped) view.scoped = new Set(state.requestScopeRows);
+    const known = state.requestScopeRows ? view.scoped : view.listed;
+    const rowsToAppend = [];
+    for (const row of liveRows) {
+      if (!row || row.id == null || known.has(row) || !matchesRequestTypeFilter(row)) continue;
+      known.add(row);
+      if (state.requestScopeRows) {
+        state.requestScopeRows.push(row);
+        if (!matchesRequestFacets(row)) continue;
+        view.listed.add(row);
+      }
+      state.filteredRows.push(row);
+      rowsToAppend.push(row);
+    }
+    const rowsToShow = planVisibleSearchRows(
+      rowsToAppend,
+      state.search.rowColors,
+      state.search.matchesOnly,
+      hasActiveSearchKeywords(state.search.keywords, state.search.options),
+    );
+    for (const row of rowsToShow) {
+      view.rows.push(row);
+      state.visibleBytes += getTransferredBytes(row);
+    }
+    if (rowsToShow.length > 0) syncGridWindow(true);
+    updateEmptyState(view.rows.length);
+    updateTableSummary(view.rows.length);
+    return true;
+  }
+
+  // Drops evicted rows from a windowed list and keeps the rows in view where
+  // they are, as scroll anchoring does for a list painted in full.
+  function evictGridWindowRows(evictedSet) {
+    const view = gridWindow;
+    const tableWrap = $('#tableWrap');
+    if (!view || !tableWrap) return;
+    const rows = view.rows.filter((row) => !evictedSet.has(row));
+    if (rows.length === view.rows.length) return;
+    if (rows.length === 0) {
+      leaveGridWindow();
+      const tbody = $('#tbody');
+      if (tbody) tbody.textContent = '';
+      return;
+    }
+    const metrics = getGridMetrics(tableWrap);
+    const position = getGridScroll(metrics).toPosition(tableWrap.scrollTop);
+    const firstVisible = Math.min(view.rows.length, Math.floor(position / metrics.rowHeight));
+    let removedAbove = 0;
+    for (let index = 0; index < firstVisible; index += 1) removedAbove += Number(evictedSet.has(view.rows[index]));
+    view.rows = rows;
+    view.listed = null;
+    view.scoped = null;
+    for (const row of evictedSet) view.elements.delete(row);
+    if (evictedSet.has(view.tabStopRow)) setGridWindowTabStop(pickGridTabStop(rows));
+    syncGridWindow(true);
+    if (removedAbove > 0 && !state.autoScroll) {
+      const scroll = getGridScroll(getGridMetrics(tableWrap));
+      tableWrap.scrollTop = scroll.toScrollTop(position - removedAbove * metrics.rowHeight);
+      syncGridWindow(true);
+    }
+  }
+
   // rowState is the seam a test seeds to prove the row-state classes are
   // wired in: the selection, highlight and search state createTableRow reads
   // for this row, defaulting to the live module state.
@@ -16966,6 +17542,7 @@ const _NetworkPlus = (function () {
       if (previous && previous !== tr && previous.isConnected) previous.tabIndex = -1;
       tr.tabIndex = 0;
       currentRowTabStop = tr;
+      if (gridWindow) gridWindow.tabStopRow = row;
     });
     tr.dataset.rowId = row.id;
     tr.id = 'request-row-' + row.id;
@@ -19034,7 +19611,7 @@ const _NetworkPlus = (function () {
   }
 
   function updateSampleCaptureExitAvailability() {
-    const available = getSampleCaptureExitPlan().available;
+    const available = state.sampleCaptureActive && getSampleCaptureExitPlan().available;
     for (const id of ['sampleExitBtn', 'sampleGuideExitBtn']) {
       const button = $('#' + id);
       if (!button) continue;
@@ -19537,9 +20114,21 @@ const _NetworkPlus = (function () {
                 await scan(row, { content: entry.response.content?.text, encoding: entry.response.content?.encoding });
               }
             } else if (group.every((row) => isHarByteRange(row._responseSearchSource.byteRange?.(), file.size))) {
-              for (const row of group) {
+              for (const batch of planArchiveSearchBatches(group)) {
                 if (!current()) return;
-                await scan(row);
+                const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
+                const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
+                  ? await search.scanArchive(file, batch.map((item) => item.range), rules)
+                  : null;
+                for (let i = 0; i < batch.length; i++) {
+                  if (!current()) return;
+                  const { row } = batch[i];
+                  const answer = answers?.[i];
+                  if (Array.isArray(answer)) applyResult(row, answer);
+                  // An encoded body needs the row's charset, so it comes back
+                  // to be decoded here. Without an answer the row is read alone.
+                  else await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined);
+                }
               }
             } else {
               const wanted = new Map(group.map(row => [row._responseSearchSource.index, row]));
@@ -19584,13 +20173,66 @@ const _NetworkPlus = (function () {
     setTimeout(run, 0);
   }
 
+  const SEARCH_SLICE_MIN_ROWS = 20000;
+  const SEARCH_SLICE_MS = 24;
+
+  function needsSlicedSearch() {
+    return state.rows.length > SEARCH_SLICE_MIN_ROWS &&
+      hasActiveSearchKeywords(state.search.keywords, state.search.options);
+  }
+
+  // Works out the answers of an edited search in slices, so typing, scrolling
+  // and cancelling keep working over a large capture. The answers only fill
+  // the memo: refreshSearchMatches still decides, and recomputes any row that
+  // changed since. Returns false when a later search replaced this one.
+  async function prepareSearchAnswers(isCurrent) {
+    const srch = state.search;
+    const queries = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options)).map((kw) => kw.query);
+    const matcher = createSearchMatcher(srch.matchMemo, { ...srch.scope }, { ...srch.options }, queries);
+    const rows = state.rows;
+    let deadline = 0;
+    for (let index = 0; index < rows.length; index += 1) {
+      if (index % 128 === 0 && performance.now() >= deadline) {
+        await yieldToEventLoop();
+        if (!isCurrent()) return false;
+        deadline = performance.now() + SEARCH_SLICE_MS;
+      }
+      for (const query of queries) matcher.matches(rows[index], query);
+    }
+    for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
+    srch.matchMemo = matcher.memo;
+    return true;
+  }
+
+  // A pattern can exhaust the regex engine's stack on a large body.
+  function markSearchFailed(error) {
+    if (!(error instanceof RangeError)) throw error;
+    console.warn('Network+ search failed', error);
+    state.search.failedKey = getSearchRenderKey(state.search);
+    setStatus(uiText('statusSearchFailed'));
+  }
+
+  function hasSearchFailed() {
+    const { failedKey } = state.search;
+    return failedKey !== null && failedKey === getSearchRenderKey(state.search);
+  }
+
   function refreshSearchMatches() {
+    try {
+      computeSearchMatches();
+    } catch (error) {
+      markSearchFailed(error);
+      computeSearchMatches();
+    }
+  }
+
+  function computeSearchMatches() {
     const srch = state.search;
     syncFullResponseSearch(srch);
     const activeKws = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options));
     const previousMatches = srch.matches;
     const previousIndex = srch.currentIndex;
-    if (activeKws.length === 0) {
+    if (activeKws.length === 0 || hasSearchFailed()) {
       srch.rowColors.clear();
       srch.rowKeywords.clear();
       srch.matches = [];
@@ -19929,6 +20571,7 @@ const _NetworkPlus = (function () {
   // Rendering, keyboard navigation, and range selection share the same rows
   // and order, including the optional Matches only search restriction.
   function getVisibleSortedRows() {
+    if (gridWindow) return gridWindow.rows;
     return planVisibleSearchRows(
       getSortedRows(state.filteredRows),
       state.search.rowColors,
@@ -20483,6 +21126,17 @@ const _NetworkPlus = (function () {
     };
   }
 
+  function renderAnalysisSelection() {
+    const hasSearchRestriction = state.search.matchesOnly && hasActiveSearchKeywords(state.search.keywords, state.search.options);
+    const compare = $('#analysisCompareBtn');
+    const isVisible = (row) => state.filteredRows.includes(row) && (!hasSearchRestriction || state.search.rowColors.has(row));
+    compare.hidden = state.selectedRows.size !== 2 || ![...state.selectedRows].every((row) =>
+      isVisible(row),
+    );
+    const outsideView = $('#analysisOutsideView');
+    outsideView.hidden = !state.selectedRow || !!state.comparedRows || isVisible(state.selectedRow);
+  }
+
   function renderAnalysisBar() {
     const bar = $('#analysisBar');
     if (!bar) return;
@@ -20516,13 +21170,7 @@ const _NetworkPlus = (function () {
       if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
     }
 
-    const compare = $('#analysisCompareBtn');
-    const isVisible = (row) => state.filteredRows.includes(row) && (!hasSearchRestriction || state.search.rowColors.has(row));
-    compare.hidden = state.selectedRows.size !== 2 || ![...state.selectedRows].every((row) =>
-      isVisible(row),
-    );
-    const outsideView = $('#analysisOutsideView');
-    outsideView.hidden = !state.selectedRow || !!state.comparedRows || isVisible(state.selectedRow);
+    renderAnalysisSelection();
 
     const filters = [];
     if (!hasSample && state.requestTimeFacet) {
@@ -20613,6 +21261,18 @@ const _NetworkPlus = (function () {
     return state.filteredRows.reduce((count, row) => count + Number(matches.has(row)), 0);
   }
 
+  function updateSelectedSize() {
+    const selectedSizeEl = $('#selectedSize');
+    if (!selectedSizeEl) return;
+    if (state.selectedRows.size > 0) {
+      let selectedBytes = 0;
+      for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);
+      selectedSizeEl.textContent = state.selectedRows.size + ' selected / ' + fmtBytes(selectedBytes);
+    } else {
+      selectedSizeEl.textContent = '';
+    }
+  }
+
   function updateTableSummary(visibleRowCount, visibleBytes) {
     if (Number.isFinite(visibleBytes)) state.visibleBytes = visibleBytes;
     const activeFilterCount = countActiveColumnFilters(state.columnFilterRules);
@@ -20652,16 +21312,7 @@ const _NetworkPlus = (function () {
       totalSizeEl.title =
         state.visibleBytes > 0 ? fmtBytes(state.visibleBytes) + ' transferred across visible requests' : '';
     }
-    const selectedSizeEl = $('#selectedSize');
-    if (selectedSizeEl) {
-      if (state.selectedRows.size > 0) {
-        let selectedBytes = 0;
-        for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);
-        selectedSizeEl.textContent = state.selectedRows.size + ' selected / ' + fmtBytes(selectedBytes);
-      } else {
-        selectedSizeEl.textContent = '';
-      }
-    }
+    updateSelectedSize();
     updateListSearchStatus();
     const statsEl = $('#statsSummary');
     if (statsEl) {
@@ -20683,9 +21334,10 @@ const _NetworkPlus = (function () {
   function updateListSearchStatus() {
     const srch = state.search;
     const active = srch.keywords.some((keyword) => isApplicableSearchKeyword(keyword, srch.options));
-    const running = active && srch.fullResponses?.running;
-    const noMatches = active && !srch.matches.length;
-    const countText = !active ? '' : noMatches ? (running ? '…' : 'No matches') :
+    const failed = active && !srch.preparing && hasSearchFailed();
+    const running = active && !failed && (srch.preparing || srch.fullResponses?.running);
+    const noMatches = active && (srch.preparing || !srch.matches.length);
+    const countText = !active || failed ? '' : noMatches ? (running ? '…' : 'No matches') :
       srch.matches.length + (srch.matches.length === 1 ? ' match' : ' matches');
     const count = $('#searchCount');
     if (count) {
@@ -20694,6 +21346,7 @@ const _NetworkPlus = (function () {
     }
     // Keep progress and incomplete-search notes out of the fixed-width count.
     const noticeParts = [];
+    if (failed) noticeParts.push(uiText('statusSearchFailed'));
     if (srch.matchesOnly && active) noticeParts.push(uiText('searchShowingMatchesOnly'));
     if (active) {
       const outsideCount = srch.matches.length - countSearchMatchesInList();
@@ -20702,7 +21355,7 @@ const _NetworkPlus = (function () {
       }
     }
     if (running) noticeParts.push(uiText('payloadSearchRunning'));
-    if (active && srch.scope.resBody) {
+    if (active && !failed && srch.scope.resBody) {
       const reasons = getUnsearchedResponseBodyReasons(state.rows, srch.fullResponses);
       const unsearchedBodies = Object.values(reasons).reduce((total, count) => total + count, 0);
       if (unsearchedBodies > 0) noticeParts.push(uiTextCount('payloadSearchCoverageTotal', unsearchedBodies));
@@ -20743,6 +21396,7 @@ const _NetworkPlus = (function () {
     ) {
       return false;
     }
+    if (gridWindow) return appendGridWindowRows(liveRows);
     // This runs once per animation frame while traffic streams; a direct
     // sibling walk skips the selector engine and the intermediate array
     // that a 20k-row query would otherwise pay every frame. The full walk
@@ -20788,6 +21442,8 @@ const _NetworkPlus = (function () {
       state.search.matchesOnly,
       hasActiveSearchKeywords(state.search.keywords, state.search.options),
     );
+    // The list outgrew painting every row; a full render windows it.
+    if (renderedRowIds.length + rowsToShow.length > GRID_WINDOW_MIN_ROWS) return false;
     const fragment = document.createDocumentFragment();
     const currentTabStop = tbody.querySelector(`tr[tabindex="0"]`);
     const tabStopRow = currentTabStop
@@ -20812,6 +21468,10 @@ const _NetworkPlus = (function () {
   function replaceRenderedRowStates(rows) {
     const tbody = $('#tbody');
     if (!tbody) return false;
+    if (gridWindow) {
+      replaceGridWindowRowStates(rows);
+      return true;
+    }
     const previousTabStop = tbody.querySelector('tr[tabindex="0"]');
     const activeRow =
       document.activeElement && document.activeElement.closest
@@ -20867,9 +21527,19 @@ const _NetworkPlus = (function () {
     filterRows();
     state.renderedActiveFilterCount = countActiveColumnFilters(state.columnFilterRules);
     state.renderedSearchKey = getSearchRenderKey(state.search);
+    // This render answers the whole search itself, so a sliced one under way
+    // (which may hold the rows of a replaced capture) has nothing left to do.
+    if (state.search.preparing) {
+      state.search.preparing = false;
+      state.search.run += 1;
+      if (recomputeAutoHiddenColumns()) renderHeader();
+      state.resumeLiveRender?.();
+    }
     refreshSearchMatches();
     // Every row shown below is painted from the matches just computed.
     state.search.repaintCandidates.clear();
+    // Also makes getVisibleSortedRows plan the rows again.
+    leaveGridWindow();
     const rows = getVisibleSortedRows();
     const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);
     updateEmptyState(rows.length);
@@ -20885,6 +21555,12 @@ const _NetworkPlus = (function () {
     const focusRowId = state.pendingRowFocusId || (activeRow ? activeRow.dataset.rowId : null);
     state.pendingRowFocusId = null;
     if (!tbody) {
+      updateTableSummary(rows.length, visibleBytes);
+      restoreFocusAfterEmptyStateChange(restoreEmptyStateFocus);
+      return;
+    }
+    if (rows.length > GRID_WINDOW_MIN_ROWS) {
+      renderGridWindow(rows, focusRowId);
       updateTableSummary(rows.length, visibleBytes);
       restoreFocusAfterEmptyStateChange(restoreEmptyStateFocus);
       return;
@@ -20914,6 +21590,10 @@ const _NetworkPlus = (function () {
     if (!state.selectedRow) return;
     const tableWrap = $('#tableWrap');
     if (!tableWrap) return;
+    if (gridWindow) {
+      revealGridRow(state.selectedRow);
+      return;
+    }
     const selectedTr = tableWrap.querySelector(
       'tr[data-row-id="' + state.selectedRow.id + '"]',
     );
@@ -20945,18 +21625,29 @@ const _NetworkPlus = (function () {
   function refreshSearchAndRepaintStaleRows(changedRows) {
     const search = state.search;
     const previousCurrentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
+    const hadFailed = hasSearchFailed();
     refreshSearchMatches();
+    // Every painted match is out of date once the search gives up.
+    if (!hadFailed && hasSearchFailed()) return -1;
     const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
     const candidates = new Set([...changedRows, ...search.repaintCandidates]);
     search.repaintCandidates.clear();
     const restricted = search.matchesOnly && hasActiveSearchKeywords(search.keywords, search.options);
     const listed = restricted ? new Set(state.filteredRows) : null;
     const isShown = (row) => !!document.getElementById('request-row-' + row.id);
+    const windowedRows = listed && gridWindow && candidates.size > 0 ? new Set(gridWindow.rows) : null;
+    // Only a painted row can be out of date, and a windowed list paints few.
+    if (gridWindow && !listed) {
+      for (const row of Array.from(candidates)) {
+        if (!gridWindow.elements.has(row)) candidates.delete(row);
+      }
+    }
     const repaint = new Set();
     for (const row of candidates) {
-      const shown = isShown(row);
+      const painted = isShown(row);
+      const shown = windowedRows ? windowedRows.has(row) : painted;
       if (listed && listed.has(row) && shown !== search.rowColors.has(row)) return -1;
-      if (shown && paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)) repaint.add(row);
+      if (painted && paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)) repaint.add(row);
     }
     if (currentMatch !== previousCurrentMatch) {
       for (const row of [previousCurrentMatch, currentMatch]) {
@@ -20973,6 +21664,8 @@ const _NetworkPlus = (function () {
   // column depends on the keywords alone, so the header stays. Every exit
   // refreshes the list and per-keyword counts through updateListSearchStatus.
   function refreshSearchForChangedRows(changedRows) {
+    // The render that ends the sliced search covers these rows.
+    if (state.search.preparing) return;
     if (getSearchRenderKey(state.search) !== state.renderedSearchKey) {
       renderGridAfterSearchChange();
       return;
@@ -20980,6 +21673,7 @@ const _NetworkPlus = (function () {
     const repainted = refreshSearchAndRepaintStaleRows(changedRows);
     if (repainted < 0) renderBody();
     else if (repainted === 0) updateListSearchStatus();
+    else if (gridWindow) updateListSearchStatus();
   }
 
   // ============================================================
@@ -21054,6 +21748,7 @@ const _NetworkPlus = (function () {
     setDetailsPanelCollapsed(true);
     if (wsMessagesView) resetWsMessagesView();
     syncDetailsKeywordHits();
+    paintGridRow(state.selectedRow);
     const tbody = $('#tbody');
     const selectedRow = state.selectedRow
       ? tbody && tbody.querySelector('tr[data-row-id="' + state.selectedRow.id + '"]')
@@ -21061,7 +21756,8 @@ const _NetworkPlus = (function () {
     const rowFocusTarget = selectedRow || (tbody && tbody.querySelector('tr[tabindex="0"]'));
     const focusTarget = rowFocusTarget || $('#filterBtn');
     if (focusTarget) focusTarget.focus({ preventScroll: true });
-    if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
+    if (gridWindow) revealGridRow(selectedRow ? state.selectedRow : gridWindow.tabStopRow);
+    else if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
     const statusText = $('#statusText');
     statusBeforeDetailsClose = statusText ? statusText.textContent : '';
     setStatus(uiText('statusDetailsClosed'));
@@ -21082,6 +21778,10 @@ const _NetworkPlus = (function () {
     if (!empty) {
       // Side by side the list keeps its height, so the row stays where it was.
       if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
+      if (gridWindow) {
+        revealGridRow(state.selectedRow);
+        return;
+      }
       const selectedRow = state.selectedRow
         ? $('#tbody tr[data-row-id="' + state.selectedRow.id + '"]')
         : null;
@@ -21102,7 +21802,8 @@ const _NetworkPlus = (function () {
         : null;
       const focusTarget = rowFocusTarget || $('#filterBtn');
       if (focusTarget) focusTarget.focus({ preventScroll: true });
-      if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
+      if (gridWindow) revealGridRow(gridWindow.tabStopRow);
+      else if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
     }, 0);
   }
 
@@ -24054,7 +24755,8 @@ const _NetworkPlus = (function () {
       if (lastIdx !== -1 && currentIdx !== -1) {
         const [start, end] = lastIdx < currentIdx ? [lastIdx, currentIdx] : [currentIdx, lastIdx];
         for (let i = start; i <= end; i++) state.selectedRows.add(filtered[i]);
-        renderBody();
+        if (gridWindow) replaceRenderedRowStates(Array.from(gridWindow.elements.keys()));
+        else renderBody();
         return; // Do not update the detail panel for a range selection.
       }
     }
@@ -26316,7 +27018,10 @@ const _NetworkPlus = (function () {
     scrollGridToNewest = () => {
       tableWrap.scrollTop = tableWrap.scrollHeight;
       previousTableScrollTop = tableWrap.scrollTop;
+      syncGridWindow();
     };
+    // Scroll events run before the frame paints, so the rows are there in time.
+    tableWrap.addEventListener('scroll', () => syncGridWindow());
     tableWrap.addEventListener('scroll', () => {
       const currentScrollTop = tableWrap.scrollTop;
       // Shrinking the grid can clamp its scroll position upward without user input.
@@ -26868,6 +27573,12 @@ const _NetworkPlus = (function () {
           // The re-plan reads the same wrap width the write below would, and
           // is idempotent for it, so the observer cannot ping-pong between a
           // hidden and a restored column across frames.
+          if (gridWindow) {
+            if (recomputeAutoHiddenColumns()) repaintGridWindowColumns();
+            else applyElasticColumnWidth();
+            syncGridWindow();
+            return;
+          }
           if (recomputeAutoHiddenColumns()) render();
           else applyElasticColumnWidth();
         });
@@ -27617,6 +28328,37 @@ const _NetworkPlus = (function () {
 
     function executeSearch() {
       const srch = state.search;
+      srch.run += 1;
+      srch.failedKey = null;
+      const run = srch.run;
+      const key = getSearchRenderKey(srch);
+      if (!srch.preparing && !needsSlicedSearch()) {
+        applySearch();
+        return;
+      }
+      srch.preparing = true;
+      updateListSearchStatus();
+      prepareSearchAnswers(() => run === srch.run).catch((error) => {
+        if (run !== srch.run) return false;
+        srch.preparing = false;
+        // Typing or adding a keyword changes the search before a new one
+        // starts; the failure belongs to the search that ran.
+        if (key !== getSearchRenderKey(srch)) {
+          executeSearch();
+          return false;
+        }
+        markSearchFailed(error);
+        return true;
+      }).then((ready) => {
+        if (!ready) return;
+        srch.preparing = false;
+        applySearch();
+        state.resumeLiveRender?.();
+      });
+    }
+
+    function applySearch() {
+      const srch = state.search;
       // refreshSearchMatches() is called inside renderBody()
       srch.currentIndex = -1; // reset navigation to recalculate after render
       renderGridAfterSearchChange();
@@ -27649,6 +28391,10 @@ const _NetworkPlus = (function () {
 
     function scrollToSearchMatch(matchRow) {
       if (!matchRow) return;
+      if (gridWindow) {
+        revealGridRow(matchRow);
+        return;
+      }
       const matchTr = $('#tableWrap').querySelector('tr[data-row-id="' + matchRow.id + '"]');
       if (matchTr) matchTr.scrollIntoView({ block: 'nearest' });
     }
@@ -27656,7 +28402,7 @@ const _NetworkPlus = (function () {
     function navigateKeywordSearch(kwIndex, direction) {
       const srch = state.search;
       const kwData = srch.perKeyword.get(kwIndex);
-      if (!kwData) return;
+      if (!kwData || srch.preparing) return;
       const previousCurrentRow =
         srch.currentIndex >= 0 && srch.currentIndex < srch.matches.length
           ? srch.matches[srch.currentIndex]
@@ -27753,7 +28499,11 @@ const _NetworkPlus = (function () {
         const rows = [];
         const byteIndex = retainSource || sourceToken ? { usable: true } : null;
         const bodies = new Map();
-        const metadataCosts = new Map();
+        // Oldest first; it follows the bodies added after it was created.
+        const oldestBodies = bodies.keys();
+        const pool = createImportPool();
+        const memoryBudget = getImportMemoryBudget(window.performance?.memory, state.rows);
+        const metadataCosts = [];
         let stagedMetadataBytes = 0;
         let stagedBytes = 0;
         let omittedBodies = 0;
@@ -27767,8 +28517,8 @@ const _NetworkPlus = (function () {
           row.responseContentReason = reason;
         };
         let index = 0;
-        const totalCount = await readHarEntries(file.stream(), (rawEntry, metadataChars, metadataNodes, byteRange) => {
-          const entry = normalizeHarEntry(rawEntry);
+        const totalCount = await readHarEntries(readFileInSlices(file), (rawEntry, metadataChars, metadataNodes, byteRange) => {
+          const entry = normalizeHarEntry(rawEntry, pool);
           const row = buildRowFromRequest(entry, 0);
           row._reqObj = null;
           // The file picker owns the original File. A viewer import only
@@ -27795,25 +28545,31 @@ const _NetworkPlus = (function () {
             row.responseContentReason = availability.reason;
             if (parserOmitted) omittedBodies += 1;
           }
+          for (const field of ['method', 'statusText', 'type', 'protocol', 'domain', 'clientStartFilter',
+            'serverDoneFilter', 'failureReason', 'responseContentReason']) {
+            row[field] = pool.string(row[field]);
+          }
           applyHarWebSocketMessages(row, rawEntry._webSocketMessages);
           const omitted = rawEntry._networkPlus?.webSocketFramesOmitted;
           if (Number.isSafeInteger(omitted) && omitted > 0) row._wsArchiveOmitted = omitted;
           if (isWebSocketRow(row)) row._wsArchive = true;
           if (index >= rowLimit) {
             const displaced = rows[index % rowLimit];
-            stagedMetadataBytes -= metadataCosts.get(displaced);
-            metadataCosts.delete(displaced);
+            stagedMetadataBytes -= metadataCosts[index % rowLimit];
             stagedBytes -= bodies.get(displaced) || 0;
             bodies.delete(displaced);
             if (displaced.responseContentState === 'omitted') omittedBodies -= 1;
             if (displaced.responseContentState === 'evicted') evictedBodies -= 1;
           }
-          const metadataBytes = 1024 + 2 * metadataChars + 80 * metadataNodes;
+          // Frame history keeps most of its entry, so it is counted by its source.
+          const metadataBytes = Array.isArray(rawEntry._webSocketMessages)
+            ? HAR_ROW_BASE_BYTES + 2 * metadataChars + 80 * metadataNodes
+            : estimateImportedRowBytes(row, pool.takeOwnBytes());
           stagedMetadataBytes += metadataBytes;
-          if (stagedMetadataBytes > HAR_MAX_RETAINED_METADATA_BYTES) {
+          if (stagedMetadataBytes + pool.sharedBytes() > memoryBudget) {
             throw createImportError('Retained HAR request data exceeds the import memory budget. Set a request retention limit and retry.');
           }
-          metadataCosts.set(row, metadataBytes);
+          metadataCosts[index % rowLimit] = metadataBytes;
           rows[index % rowLimit] = row;
           index += 1;
           if (typeof row.responseContent !== 'string') return;
@@ -27828,7 +28584,7 @@ const _NetworkPlus = (function () {
             return;
           }
           while (stagedBytes + payload.bytes > MAX_RESPONSE_CACHE_BYTES) {
-            dropBody(bodies.keys().next().value, 'evicted', BODY_EVICTED_REASON);
+            dropBody(oldestBodies.next().value, 'evicted', BODY_EVICTED_REASON);
             evictedBodies += 1;
           }
           if (payload.bytes > 0) {
@@ -28123,6 +28879,9 @@ const _NetworkPlus = (function () {
       scheduleCaptureRender(() => {
         pendingLiveFrame = false;
         commitPendingLiveRows();
+        // The render that ends a sliced search shows the new rows too, and
+        // resumeLiveRender then follows them.
+        if (state.search.preparing) return;
         const liveRows = state.liveRowsAwaitingRender
           .splice(0, state.liveRowsAwaitingRender.length)
           .filter((row) => isActiveRetainedRow(row, state.retainedRows, state.activeRows));
@@ -28141,8 +28900,13 @@ const _NetworkPlus = (function () {
         if (state.autoScroll) {
           tableWrap.scrollTop = tableWrap.scrollHeight;
           previousTableScrollTop = tableWrap.scrollTop;
+          syncGridWindow();
         }
       });
+    };
+
+    state.resumeLiveRender = () => {
+      if (state.liveRowsAwaitingRender.length > 0) scheduleLiveRows();
     };
 
     if (chrome && chrome.devtools && chrome.devtools.network && chrome.devtools.network.onRequestFinished && !offlineView) {
@@ -28316,6 +29080,7 @@ const _NetworkPlus = (function () {
         // search then checks whether a new status or header changed its matches.
         else if (refreshed.length > 0) {
           replaceRenderedRowStates(refreshed);
+          if (gridWindow) updateTableSummary(gridWindow.rows.length);
           for (const row of refreshed) scheduleResponseSearchRefresh(row);
         }
       };
@@ -30638,6 +31403,12 @@ const _NetworkPlus = (function () {
     extractHtmlMetaCharset,
     isHtmlLikeMime,
     planVisibleSearchRows,
+    getGridScroll,
+    planGridWindow,
+    planArchiveSearchBatches,
+    createImportPool,
+    estimateImportedRowBytes,
+    getImportMemoryBudget,
     getWrappedMatchIndex,
     findHttpHeaderBodySplit,
     preserveMatchingRowIndex,
