@@ -18,6 +18,7 @@ const {
   removeProfileDirectory,
 } = require('./helpers/browser-harness');
 const { serveWebSite } = require('./helpers/web-site');
+const { FLAGS, SECRETS, buildSaz } = require('./helpers/saz-fixture');
 
 const browserExecutable = findBrowserExecutable();
 const runningInCi =
@@ -399,6 +400,62 @@ describe('Network+ Web in a real browser', () => {
       await waitUntil(gridShows('from-playwright-trace'), 'the trace request in the grid');
       await drop('capture.saz', SAZ, 'application/octet-stream');
       await waitUntil(gridShows('from-saz-archive'), 'the SAZ request in the grid');
+      expect(await pageProblems()).toBe('{"csp":[],"errors":[]}');
+    },
+    90000,
+  );
+
+  browserTest(
+    'shows the times Fiddler recorded and keeps one-sided SAZ sessions',
+    async () => {
+      await open();
+      await drop('fiddler.saz', buildSaz(), 'application/octet-stream');
+      await waitUntil(gridShows('/v1/untimed'), 'the Fiddler sessions in the grid');
+      const rows = await evaluate(
+        browser.cdp,
+        `Array.from(document.querySelectorAll('#tbody tr[data-row-id]'), (row) =>
+          ['method', 'status', 'duration'].map((id) => row.querySelector('td[data-col-id="' + id + '"]').textContent))`,
+      );
+      expect(rows).toEqual([
+        ['GET', '200', '250 ms'],
+        ['POST', '', '—'],
+        ['', '502', '40 ms'],
+        ['GET', '204', '—'],
+      ]);
+
+      // The aborted request says why it has no body instead of looking empty.
+      await evaluate(browser.cdp, "document.querySelectorAll('#tbody tr[data-row-id]')[1].click()");
+      await waitUntil(
+        "document.getElementById('res-body').textContent.includes('The SAZ capture has no response for this request.')",
+        'the missing-response reason',
+      );
+      await shot('saz-one-sided');
+      await evaluate(browser.cdp, "document.querySelectorAll('#tbody tr[data-row-id]')[0].click()");
+      await waitUntil("document.getElementById('res-timing').textContent.includes('120 ms')", 'the recorded wait');
+
+      await evaluate(browser.cdp, "document.getElementById('exportHarBtn').click()");
+      await waitUntil("document.getElementById('dataSafetyDialog').open", 'the export dialog');
+      await evaluate(browser.cdp, "document.getElementById('dataSafetySanitizedBtn').click()");
+      const exported = await waitUntil(
+        `(async () => {
+          const blob = window.__web.blobs.filter((candidate) => candidate.type === 'application/json').pop();
+          return blob ? blob.text() : '';
+        })()`,
+        'the sanitized HAR blob',
+      );
+      const { entries } = JSON.parse(exported).log;
+      expect(entries).toHaveLength(4);
+      expect(entries[0].startedDateTime).toBe('2026-12-24T01:00:00.123Z');
+      expect(entries[0].timings).toEqual({
+        blocked: -1,
+        dns: 12,
+        connect: 75,
+        ssl: 45,
+        send: 0.5,
+        wait: 120,
+        receive: 30,
+      });
+      for (const kept of [...Object.values(SECRETS), ...Object.values(FLAGS)]) expect(exported).not.toContain(kept);
       expect(await pageProblems()).toBe('{"csp":[],"errors":[]}');
     },
     90000,
