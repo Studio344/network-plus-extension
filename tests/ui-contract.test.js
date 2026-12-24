@@ -2344,9 +2344,10 @@ describe('outbound data-safety static contracts', () => {
     expect(html).toMatch(/id="dataSafetySanitizedBtn"[^>]*>Export sanitized HAR</);
     expect(html).toMatch(/id="dataSafetyFullBtn"[^>]*>Review full HAR warning</);
     expect(html).toMatch(/id="dataSafetyConfirmBtn"[^>]*hidden>Confirm full output</);
-    expect(html).toContain('every URL query and form-like fragment value');
-    expect(html).toContain('every header value outside a small structural allowlist');
-    expect(html).toContain('Authorization, proxy authorization, custom, security, trace, request-ID, and client-certificate headers');
+    expect(html).toContain('secret-shaped values wherever they appear');
+    expect(html).toContain('URL query values other than request settings such as api-version, form-like fragment values');
+    expect(html).toContain('every header value outside a small structural and diagnostic allowlist');
+    expect(html).toContain('Authorization, proxy authorization, custom, security, and client-certificate headers');
     expect(html).toContain('Cookie and Set-Cookie values');
     expect(html).toContain('URL usernames, passwords, query values, and fragment values');
     expect(html).toContain('Request and response bodies, including base64 content');
