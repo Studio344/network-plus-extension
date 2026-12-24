@@ -1477,6 +1477,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'Find goes to the Body/Raw pane the pointer last pressed, and to request search otherwise',
+    },
+    {
+      skipped: true,
       title: 'Japanese operational messages describe sample exit Clear Undo and sanitized export',
     },
   ]);

@@ -20607,6 +20607,144 @@ browserTest(
 );
 
 browserTest(
+  'Find goes to the Body/Raw pane the pointer last pressed, and to request search otherwise',
+  async () => {
+    const page = await launchPanelPage({ executable: browserExecutable, width: 1280, height: 800 });
+    const cdp = page.cdp;
+    // Real input throughout: a synthetic click() moves no focus and fires no
+    // pointerdown, which is the whole of what this routing reads.
+    const press = async (selector, where) => {
+      const point = await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const element = document.querySelector(${JSON.stringify(selector)});
+        await waitFor(() => element.getClientRects().length > 0, 1000);
+        const rect = element.getBoundingClientRect();
+        // A pane can be taller than the scrollport that shows it.
+        const scrollport = element.closest('.tab-content-area');
+        const bottom = scrollport ? Math.min(rect.bottom, scrollport.getBoundingClientRect().bottom) : rect.bottom;
+        const x = rect.left + rect.width / 2;
+        const y = ${where === 'low' ? 'bottom - 6' : 'rect.top + rect.height / 2'};
+        const hit = document.elementFromPoint(x, y);
+        return { x, y, inside: !!hit && element.contains(hit), control: !!hit && !!hit.closest('button,input,a,summary') };
+      })()`, true);
+      expect({ selector, inside: point.inside }).toEqual({ selector, inside: true });
+      if (where === 'low') expect({ selector, control: point.control }).toEqual({ selector, control: false });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+    };
+    const find = async (modifiers) => {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70, modifiers });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70, modifiers });
+    };
+    const escape = () => pressKey(cdp, 'Escape', 'Escape', 27);
+    const where = () => evaluate(cdp, `(() => {
+      const active = document.activeElement;
+      const pane = active.closest('.tab-pane');
+      return {
+        focus: active.classList.contains('pane-search-input')
+          ? 'pane:' + pane.id
+          : active.classList.contains('search-keyword-input') ? 'requests' : active.id || active.tagName,
+        open: ['req-body', 'req-raw', 'res-body', 'res-raw'].filter(
+          (id) => !document.querySelector('#' + id + ' .pane-search-controls').hidden,
+        ),
+        requestSearch: getComputedStyle(document.querySelector('#searchPanel')).display !== 'none',
+      };
+    })()`);
+    const closeRequestSearch = () => evaluate(cdp, `(() => {
+      const panel = document.querySelector('#searchPanel');
+      if (getComputedStyle(panel).display !== 'none') document.querySelector('#searchToggleBtn').click();
+      document.activeElement.blur();
+    })()`);
+    try {
+      await waitForSampleCaptureAction(cdp);
+      await activateSampleCapture(cdp);
+      await press('#tableWrap tbody tr[data-row-id]');
+      await press('#res-tab-body');
+      await press('#req-tab-body');
+
+      // The report: reading a body, clicking into it, then Find. The click
+      // leaves focus on the document body, and Find opened request search.
+      await press('#res-body', 'low');
+      expect(await evaluate(cdp, 'document.activeElement.tagName')).toBe('BODY');
+      await find(2);
+      expect(await where()).toEqual({ focus: 'pane:res-body', open: ['res-body'], requestSearch: false });
+
+      // Closing has no control to return to, so the pane's tab takes focus.
+      await escape();
+      expect(await where()).toEqual({ focus: 'res-tab-body', open: [], requestSearch: false });
+
+      // The last pane pressed wins, with either modifier.
+      await press('#req-body', 'low');
+      await find(4);
+      expect(await where()).toEqual({ focus: 'pane:req-body', open: ['req-body'], requestSearch: false });
+      await escape();
+
+      // A search opened from a control returns there, and the next one,
+      // opened from a click on the text, does not inherit that control.
+      await evaluate(cdp, "document.querySelector('#res-body .copy-btn').focus()");
+      await find(2);
+      await escape();
+      expect(await evaluate(cdp, "document.activeElement.classList.contains('copy-btn')")).toBe(true);
+      await press('#res-body', 'low');
+      await find(2);
+      await escape();
+      expect(await where()).toEqual({ focus: 'res-tab-body', open: [], requestSearch: false });
+
+      // Dragging the scrollbar is a press on the scrollport, not in the pane.
+      // Dispatched, because an overlay scrollbar has no pixel to aim at.
+      await press('#tableWrap tbody tr[data-row-id]');
+      await evaluate(cdp, `(() => {
+        document.querySelector('#inspector-response-content').dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, cancelable: true }),
+        );
+        document.activeElement.blur();
+      })()`);
+      await find(2);
+      expect(await where()).toEqual({ focus: 'pane:res-body', open: ['res-body'], requestSearch: false });
+      await escape();
+
+      // A press in the request list is a press outside every pane.
+      await press('#res-body', 'low');
+      await press('#tableWrap tbody tr[data-row-id]');
+      await find(2);
+      expect(await where()).toEqual({ focus: 'requests', open: [], requestSearch: true });
+      await closeRequestSearch();
+
+      // A pane with no search of its own does not borrow its neighbour's.
+      await press('#res-tab-headers');
+      await press('#res-headers', 'low');
+      await find(2);
+      expect(await where()).toEqual({ focus: 'requests', open: [], requestSearch: true });
+      await closeRequestSearch();
+
+      // Focus that has moved on since the press outranks the press.
+      await press('#res-tab-body');
+      await press('#res-body', 'low');
+      await evaluate(cdp, "document.querySelector('#filterBtn').focus()");
+      await find(2);
+      expect(await where()).toEqual({ focus: 'requests', open: [], requestSearch: true });
+      await closeRequestSearch();
+
+      // A remembered pane that is no longer showing is not a destination.
+      await press('#res-body', 'low');
+      await evaluate(cdp, "document.querySelector('#detailsCloseBtn').click(); document.activeElement.blur()");
+      expect(await evaluate(cdp, "document.querySelector('#res-body').getClientRects().length")).toBe(0);
+      await find(2);
+      expect(await where()).toEqual({ focus: 'requests', open: [], requestSearch: true });
+      await closeRequestSearch();
+
+      // The toolbar button reaches request search whatever was pressed last.
+      await press('#tableWrap tbody tr[data-row-id]');
+      await press('#res-body', 'low');
+      await press('#searchToggleBtn');
+      expect(await where()).toEqual({ focus: 'requests', open: [], requestSearch: true });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'Japanese operational messages describe sample exit Clear Undo and sanitized export',
   async () => {
     const page = await launchPanelPage({ executable: browserExecutable });

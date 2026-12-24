@@ -21662,7 +21662,10 @@ const _NetworkPlus = (function () {
     };
     const openSearchMode = (focusTarget) => {
       searchState.open = true;
-      returnFocus = focusTarget && focusTarget !== input ? focusTarget : returnFocus;
+      // Reopening from the input keeps the first target. Opening with no
+      // target forgets an earlier one: closing must not hand focus to a
+      // control the reader left before this search began.
+      if (focusTarget !== input) returnFocus = focusTarget || null;
       searchControls.hidden = false;
       syncPaneSearchCopyLabels(bar);
       syncScrollportBarInset(pane.parentElement);
@@ -27050,8 +27053,22 @@ const _NetworkPlus = (function () {
 
     searchToggleBtn.addEventListener('click', () => toggleSearchPanel());
 
+    // The pane the pointer last went down in. A click on body text focuses
+    // nothing — no pane is focusable — so focus alone cannot say which pane
+    // the reader is working in; a press anywhere else forgets it. A press on
+    // the scrollbar lands on the scrollport around the pane, and scrolling a
+    // body is still working in it.
+    let lastPointerPane = null;
+    document.addEventListener('pointerdown', (e) => {
+      const target = e.target && e.target.closest ? e.target : null;
+      const pressedPane = target ? target.closest('.tab-pane, .ws-messages-panel') : null;
+      const scrollport = target && !pressedPane ? target.closest('.tab-content-area') : null;
+      lastPointerPane = pressedPane || (scrollport ? scrollport.querySelector(':scope > .tab-pane.active') : null);
+    }, true);
+
     // Ctrl+F opens request search unless focus is in an inspector search
-    // pane or on its selected tab.
+    // pane or on its selected tab, or the last press was in one that is still
+    // showing and focus has not since moved elsewhere.
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
         if (document.querySelector('dialog[open]')) {
@@ -27065,8 +27082,19 @@ const _NetworkPlus = (function () {
           focused && focused.matches && focused.matches('.tab-btn[aria-selected="true"]')
             ? focused
             : null;
-        const activePane =
+        const focusedTarget =
           focusedPane || (selectedTab ? document.getElementById(selectedTab.getAttribute('aria-controls')) : null);
+        // Focus that names a pane or a tab wins. The remembered pane only
+        // answers when focus names nothing: it rests on the body, or on a
+        // scroller around that pane.
+        const pointerPane =
+          !focusedTarget &&
+          lastPointerPane &&
+          lastPointerPane.getClientRects().length > 0 &&
+          (!focused || focused === document.body || focused.contains(lastPointerPane))
+            ? lastPointerPane
+            : null;
+        const activePane = focusedTarget || pointerPane;
         const openPaneSearch =
           activePane && typeof activePane._paneSearchOpen === 'function'
             ? activePane._paneSearchOpen
@@ -27074,7 +27102,9 @@ const _NetworkPlus = (function () {
         e.preventDefault();
         e.stopPropagation();
         if (openPaneSearch) {
-          openPaneSearch(focused);
+          // With nothing focused there is nowhere to return to, and closing
+          // falls back to the pane's selected tab.
+          openPaneSearch(pointerPane ? null : focused);
           return;
         }
         toggleSearchPanel(true);
