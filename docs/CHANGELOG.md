@@ -4,7 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.21.0.
+- 🔒 **Sanitized output** — Redacts tokens, API keys, card numbers and random secrets by shape in URL paths, JSON bodies and every copy; keeps error codes, request IDs and api-version.
 
 ## v1.21.0 - 2026-12-08
 

@@ -5181,7 +5181,7 @@ describe('outbound sensitive-data policy', () => {
     expect(sanitized.log.entries[0].response.cookies[0].value).toBe(np.REDACTION_MARKER);
     expect(metadata).toEqual(expect.objectContaining({
       sanitized: true,
-      policyVersion: 1,
+      policyVersion: 2,
       failedClosed: false,
       redactionMarker: np.REDACTION_MARKER,
       omissionMarker: np.OMISSION_MARKER,
@@ -5290,8 +5290,6 @@ describe('outbound sensitive-data policy', () => {
       { name: 'X-Forwarded-Authorization', value: 'forwarded-secret' },
       { name: 'private-token', value: 'private-secret' },
       { name: 'x-secret', value: 'custom-secret' },
-      { name: 'traceparent', value: 'trace-secret' },
-      { name: 'x-request-id', value: 'request-secret' },
       { name: 'x-client-cert', value: 'certificate-secret' },
       { name: 'Link', value: '<https://example.com/?token=secret>; rel=next' },
       { name: 'Refresh', value: '0; url=https://example.com/?code=secret' },
@@ -5315,8 +5313,6 @@ describe('outbound sensitive-data policy', () => {
       'X-Forwarded-Authorization',
       'private-token',
       'x-secret',
-      'traceparent',
-      'x-request-id',
       'x-client-cert',
       'Link',
       'Refresh',
@@ -5331,8 +5327,6 @@ describe('outbound sensitive-data policy', () => {
       'forwarded-secret',
       'private-secret',
       'custom-secret',
-      'trace-secret',
-      'request-secret',
       'certificate-secret',
     ]) {
       expect(serialized).not.toContain(secret);

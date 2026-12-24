@@ -63,7 +63,7 @@ const _NetworkPlus = (function () {
   const AUTOMATIC_RESPONSE_PREFETCH_FAILURE_DEBOUNCE_MS = 750;
   const AUTOMATIC_RESPONSE_PREFETCH_FAILURE_MAX_WAIT_MS = 5000;
   const AUTOMATIC_RESPONSE_PREFETCH_QUEUE_COMPACT_THRESHOLD = 512;
-  const DATA_SAFETY_POLICY_VERSION = 1;
+  const DATA_SAFETY_POLICY_VERSION = 2;
   const REDACTION_MARKER = '[REDACTED]';
   const OMISSION_MARKER = '[OMITTED BY NETWORK+]';
   const MAX_SANITIZED_BODY_BYTES = 256 * 1024;
@@ -225,6 +225,7 @@ const _NetworkPlus = (function () {
     'authorization',
     'proxyauthorization',
     'cookie',
+    'cookies',
     'setcookie',
     'password',
     'passwd',
@@ -301,6 +302,44 @@ const _NetworkPlus = (function () {
   // everywhere, and the body agrees with the copies instead of contradicting
   // them. Keep this set to keys that carry no payload value at all.
   const NON_SENSITIVE_KEY_NAMES = new Set(['operationname']);
+  // Credential names the suffix rules in isCredentialKey do not reach.
+  const CREDENTIAL_KEY_NAMES = new Set([
+    'pin',
+    'otp',
+    'totp',
+    'cvv',
+    'cvv2',
+    'cvc',
+    'pass',
+    'bearer',
+    'pan',
+    'iban',
+    'accountnumber',
+    'routingnumber',
+    'creditcard',
+    'creditcardnumber',
+    'sas',
+    'pw',
+    'psw',
+  ]);
+  // パスワード, 暗証番号, 密码, 비밀번호: the same names in other scripts.
+  // The name has to end the key: トークン数 is a count and パスワード変更 a status.
+  const LOCALIZED_CREDENTIAL_NAMES =
+    'パスワード|パスコード|パスフレーズ|暗証番号|暗証コード|秘密鍵|シークレット|トークン|認証コード|確認コード|合言葉|合い言葉|密码|密碼|口令|令牌|비밀번호|암호|토큰';
+  const LOCALIZED_CREDENTIAL_NAME_PATTERN = new RegExp('(?:' + LOCALIZED_CREDENTIAL_NAMES + ')$');
+  const TOKEN_COUNT_KEY_PATTERN =
+    /^(?:max|min|num|total|input|output|prompt|completion|cached|reasoning|used|remaining|available|audio|text|image)[a-z]*tokens$/;
+  // パスワード: hunter2, 密码="two words", 暗証番号：「…」. A quoted value runs to its closing quote.
+  const LOCALIZED_CREDENTIAL_ASSIGNMENT_PATTERN = new RegExp(
+    '((?:' + LOCALIZED_CREDENTIAL_NAMES + ')[^\\S\\r\\n]{0,4}[:=：＝][^\\S\\r\\n]{0,4})' +
+      '(?:(["\'])([^"\'\\r\\n]{1,256})\\2|([「“])([^」”\\r\\n]{1,256})[」”]|([^\\s"\'<>「“、。,;]{1,256}))',
+    'g',
+  );
+  // Keys that name a person or how to reach one. Their value is redacted in
+  // structured data; in free text only the shapes that can be recognised
+  // (an e-mail address, a card number) are.
+  const PII_KEY_PATTERN =
+    /(?:birth|birthdate|dateofbirth|dob|ssn|email|phone|mobile|address|socialsecurity|taxid|taxidentifier|nationalid|nationalidentifier|name)$/;
   const SAFE_OUTBOUND_HEADER_NAMES = new Set([
     'accept',
     'accept-encoding',
@@ -2275,22 +2314,620 @@ const _NetworkPlus = (function () {
     return String(name == null ? '' : name).toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
-  function isSensitiveKey(name) {
+  // A key that names a credential: the value is secret whatever it looks like.
+  function isCredentialKey(name) {
+    // A name in another script has no letter left once it is normalised.
+    if (LOCALIZED_CREDENTIAL_NAME_PATTERN.test(String(name == null ? '' : name))) return true;
     const key = normalizeSensitiveKey(name);
-    if (!key) return false;
-    if (SENSITIVE_KEY_NAMES.has(key)) return true;
-    if (NON_SENSITIVE_KEY_NAMES.has(key)) return false;
+    if (!key || NON_SENSITIVE_KEY_NAMES.has(key)) return false;
+    if (CREDENTIAL_KEY_NAMES.has(key)) return true;
+    if (SENSITIVE_KEY_NAMES.has(key)) return !PII_KEY_PATTERN.test(key);
+    if (/(?:password|passwd|pswd|passwort|kennwort|motdepasse|contrase|senha|passphrase|secret|mnemonic|seedphrase|recoveryphrase|securityanswer|secretanswer)/.test(key)) {
+      return true;
+    }
+    // maxTokens, promptTokens: a count of tokens, not a list of them.
+    if (TOKEN_COUNT_KEY_PATTERN.test(key)) return false;
+    // db_pw, userPw: pw as a word of its own, not the end of another one.
+    if (/(?:[^A-Za-z0-9]|[a-z0-9](?=P))[Pp][Ww]$/.test(String(name).trim())) return true;
     return (
-      /(?:password|passwd|passphrase)/.test(key) ||
-      /(?:token|secret|credential|authorization|authentication|signature|assertion|ticket|nonce|state|session|sid|samlresponse|jwt)$/.test(
-        key,
-      ) ||
-      /(?:birth|birthdate|dateofbirth|dob|ssn|email|phone|mobile|address|socialsecurity|taxid|taxidentifier|nationalid|nationalidentifier|name)$/.test(
+      /(?:tokens?|tokenvalue|tokenstring|credentials?|authorization|authentication|signature|assertion|ticket|nonce|state|session|sessionid|sessid|sid|samlresponse|jwt)$/.test(
         key,
       ) ||
       /^(?:x)?(?:api|client)?(?:auth|authorization|authentication)/.test(key) ||
-      /(?:api|secret|private|access|client|encryption|signing)key$/.test(key)
+      /(?:api|secret|private|access|client|encryption|signing|account|primary|secondary|master|license|subscription|shared|webhook|session|auth|sas|consumer|app|deploy|ssh|hmac|storage|admin)keys?$/.test(
+        key,
+      ) ||
+      /(?:pass|pwd|otp|totp|cvv|cvc|passcode|pincode|hmac|connectionstring|cardnumber|ccnumber)$/.test(key) ||
+      /(?:verification|security|auth|authorization|mfa|sms|otp|totp|recovery|backup|invite|invitation|access|pass|pin|reset|activation|confirmation|user|device|onetime|login|pairing)code$/.test(
+        key,
+      )
     );
+  }
+
+  function isSensitiveKey(name) {
+    const key = normalizeSensitiveKey(name);
+    if (!key) return isCredentialKey(name);
+    if (SENSITIVE_KEY_NAMES.has(key)) return true;
+    if (NON_SENSITIVE_KEY_NAMES.has(key)) return false;
+    return isCredentialKey(name) || PII_KEY_PATTERN.test(key);
+  }
+
+  // ---- Value-based detection -------------------------------------------
+  // A key name says where a secret is expected; these say what one looks
+  // like, so a token in a URL path, under a neutral key or inside a sentence
+  // is caught too. The shapes are the published ones (prefix, alphabet,
+  // length) that public secret scanners match.
+  const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const PEM_PRIVATE_KEY_PATTERN =
+    /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g;
+  const JWT_PATTERN = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g;
+  const VENDOR_SECRET_PATTERN = new RegExp(
+    '(?<![A-Za-z0-9_-])(?:' + [
+      'A(?:KIA|SIA|GPA|IDA|ROA|NPA)[A-Z2-7]{16}', // AWS access key ID
+      'gh[pousr]_[A-Za-z0-9]{30,}', // GitHub token
+      'github_pat_[A-Za-z0-9_]{40,}', // GitHub fine-grained token
+      'glpat-[A-Za-z0-9_-]{20,}', // GitLab token
+      'xox[abeoprs]-[A-Za-z0-9-]{10,}', // Slack token
+      'xapp-[A-Za-z0-9-]{10,}', // Slack app token
+      '(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}', // Stripe key
+      'whsec_[A-Za-z0-9]{24,}', // Stripe webhook secret
+      'AIza[A-Za-z0-9_-]{35}', // Google API key
+      'ya29\\.[A-Za-z0-9_.-]{20,}', // Google OAuth token
+      'sk-(?:proj-|svcacct-|admin-|ant-[a-z0-9]+-)?[A-Za-z0-9_-]{20,}', // OpenAI, Anthropic
+      'SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}', // SendGrid key
+      '(?:SK|AC)[0-9a-f]{32}', // Twilio key or account
+      'npm_[A-Za-z0-9]{36,}', // npm token
+      'pypi-[A-Za-z0-9_-]{40,}', // PyPI token
+      'hf_[A-Za-z0-9]{30,}', // Hugging Face token
+      'do[opr]_v1_[a-f0-9]{64}', // DigitalOcean token
+      'shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}', // Shopify token
+      'key-[0-9a-f]{32}', // Mailgun key
+      '[MNO][A-Za-z0-9]{23,25}\\.[A-Za-z0-9_-]{6}\\.[A-Za-z0-9_-]{27,}', // Discord bot token
+      '[A-Za-z0-9_~.-]{3}8Q~[A-Za-z0-9_~.-]{31,}', // Microsoft Entra client secret
+    ].join('|') + ')',
+    'g',
+  );
+  // Telegram writes its bot token straight after the word bot in a URL path.
+  const TELEGRAM_BOT_TOKEN_PATTERN = /(?<![0-9])\d{8,10}:[A-Za-z0-9_-]{35}/g;
+  const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic|Digest|Negotiate|NTLM)(\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
+  const URL_USERINFO_PATTERN = /\b([a-z][a-z0-9+.-]{1,15}:\/\/)[^\s/:@"'<>]{0,128}:[^\s/@"'<>]{1,256}@/gi;
+  const EMAIL_PATTERN =
+    /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}(?![A-Za-z0-9-])/g;
+  const CARD_CANDIDATE_PATTERN = /(?<![A-Za-z0-9.,:-])\d(?:[ -]?\d){12,18}(?![ -]?\d|\.\d|-?[A-Za-z])/g;
+  const BASE64_TOKEN_PATTERN = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}/g;
+  const URLSAFE_TOKEN_PATTERN = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{16,}/g;
+  // A random-looking token right after one of these labels is a checksum of
+  // public content (sha256:<hex>) or an identifier to quote to an operator
+  // (RequestId, trace id), not a secret.
+  const DIAGNOSTIC_LABEL_PATTERN =
+    /(?:(?:sha(?:1|224|256|384|512)|md5|crc32c?)[:=-]|(?:request|trace|correlation|span|activity|operation)[ _-]?id["']?\s{0,2}[:=>]\s{0,2}["']?)$/i;
+  // A Git revision or a build's content hash: hex, and only where the
+  // text, the key or the route says that is what it is. The same 40 hex
+  // digits with nothing to name them could be an API key and are redacted.
+  const REVISION_HASH_PATTERN = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
+  const REVISION_LABEL_PATTERN = /(?<![A-Za-z0-9_-])(?:commit|revision|build)["']?\s{0,2}[:=@ ]\s{0,2}["']?$/i;
+  // pod web-7d9f8c6b5d-x2k9p, pods "web-..." is forbidden.
+  const POD_LABEL_PATTERN = /(?<![A-Za-z0-9_-])pods?["']?\s{0,2}[:=/ ]\s{0,2}["']?$/i;
+  const ASSIGNMENT_PATTERN =
+    /([A-Za-z][A-Za-z0-9_.-]{1,48})((?:\\?["'])?\]?[ \t]{0,8}(?:=>\s{0,8}|:=|[:=])[ \t]{0,8}(?:(?:string|str)(?:\(\d{1,6}\))?[ \t]{1,3})?\\?)(?:"([^"\r\n]{1,4096})"|'([^'\r\n]{1,4096})'|([^\s"'<>;]{1,4096}))/g;
+  const WHOLE_LINE_CREDENTIAL_NAMES = /^(?:set-?cookie|cookie|authorization|proxy-authorization)$/i;
+  const AUTH_SCHEME_WORD = /^(?:bearer|basic|digest|negotiate|ntlm)$/i;
+  const MIN_RANDOM_TOKEN_LENGTH = 16;
+  const MIN_RANDOM_SEGMENT_LENGTH = 12;
+
+  function isLuhnValid(digits) {
+    let sum = 0;
+    let double = false;
+    for (let index = digits.length - 1; index >= 0; index -= 1) {
+      let digit = digits.charCodeAt(index) - 48;
+      if (digit < 0 || digit > 9) return false;
+      if (double) {
+        digit *= 2;
+        if (digit > 9) digit -= 9;
+      }
+      sum += digit;
+      double = !double;
+    }
+    return digits.length > 0 && sum % 10 === 0;
+  }
+
+  // A payment card number: 13 to 19 digits, a known issuer range and a valid
+  // Luhn check digit. The range check keeps timestamps and counters out.
+  function isCardNumber(value) {
+    const text = String(value == null ? '' : value);
+    const digits = text.replace(/[ -]/g, '');
+    if (!/^\d{13,19}$/.test(digits)) return false;
+    // Written with separators, a card number is in groups of four or so.
+    // The digits of a UUID or a dated identifier are not.
+    const groups = text.split(/[ -]/);
+    if (groups.length > 1 && (groups[0].length !== 4 || groups.some((group) => group.length < 2 || group.length > 7))) {
+      return false;
+    }
+    if (!/^(?:4|5[1-5]|2[2-7]|3[4-9]|30|6(?:011|2|4[4-9]|5))/.test(digits)) return false;
+    return isLuhnValid(digits);
+  }
+
+  // Random text and written identifiers differ in texture. A generated token
+  // switches between lower case, upper case and digits every second or third
+  // character, scatters digits, is short of vowels, runs consonants together
+  // and uses j, k, q, v, w, x and z as often as any other letter;
+  // ResourceNotFound, rg-prod-12 or x-ms-request-id do none of that. Two
+  // signals are required, so a single odd word stays readable.
+  function looksRandomToken(value) {
+    const text = String(value == null ? '' : value);
+    const length = text.length;
+    if (length < MIN_RANDOM_SEGMENT_LENGTH || !/^[A-Za-z0-9]+$/.test(text)) return false;
+    let digits = 0;
+    let letters = 0;
+    let lowers = 0;
+    let vowels = 0;
+    let rareLetters = 0;
+    let digitRuns = 0;
+    let switches = 0;
+    let consonantRun = 0;
+    let longestConsonantRun = 0;
+    let previous = '';
+    for (let index = 0; index < length; index += 1) {
+      const code = text.charCodeAt(index);
+      const kind = code < 58 ? 'digit' : code < 91 ? 'upper' : 'lower';
+      // A new word (fooBar) starts a new run: its consonants do not join
+      // those that ended the word before it.
+      if (previous === 'lower' && kind === 'upper') consonantRun = 0;
+      if (kind === 'digit') {
+        digits += 1;
+        if (previous !== 'digit') digitRuns += 1;
+        consonantRun = 0;
+      } else {
+        const letter = text[index].toLowerCase();
+        letters += 1;
+        if (kind === 'lower') lowers += 1;
+        if ('jkqvwxz'.includes(letter)) rareLetters += 1;
+        if ('aeiou'.includes(letter)) vowels += 1;
+        if ('aeiouy'.includes(letter)) {
+          consonantRun = 0;
+        } else {
+          consonantRun += 1;
+          if (consonantRun > longestConsonantRun) longestConsonantRun = consonantRun;
+        }
+      }
+      // Upper to lower is how every capitalised word starts; it says nothing.
+      if (previous && previous !== kind && !(previous === 'upper' && kind === 'lower')) switches += 1;
+      previous = kind;
+    }
+    if (letters === 0) return false;
+    const singleCaseHex = /^[0-9a-f]+$/.test(text) || /^[0-9A-F]+$/.test(text);
+    if (singleCaseHex && length >= 32 && digits >= 4 && letters >= 4) return true;
+    const switchRate = switches / (length - 1);
+    let signals = 0;
+    if (switchRate >= 0.28) signals += 2;
+    else if (switchRate >= 0.18) signals += 1;
+    if (digitRuns >= 3) signals += 1;
+    if (letters >= 8 && vowels / letters < 0.25) signals += 1;
+    if (longestConsonantRun >= 5) signals += 1;
+    if (letters >= 12 && rareLetters / letters >= 0.15) signals += 1;
+    // Upper case and digits with no separator: a base32 secret, not a constant.
+    if (lowers === 0 && digits >= 2 && letters >= 6 && length >= 16) signals += 1;
+    return signals >= 2;
+  }
+
+  // A token written with - or _ is judged by its unbroken pieces: random
+  // text rarely carries a separator, a slug carries one every few letters.
+  function looksRandomUrlSafeToken(value) {
+    if (UUID_PATTERN.test(value)) return false;
+    const pieces = value.split(/[-_]+/).filter(Boolean);
+    if (pieces.some((piece) => piece.length >= MIN_RANDOM_SEGMENT_LENGTH && looksRandomToken(piece))) return true;
+    const joined = pieces.join('');
+    if (joined.length < MIN_RANDOM_TOKEN_LENGTH || pieces.length < 2) return false;
+    // Short pieces only: random base64url that happens to hold several
+    // separators. A slug of words and numbers must not qualify, so the
+    // pieces themselves have to be mixed, not merely the whole.
+    const mixedPieces = pieces.filter((piece) => /\d/.test(piece) && /[A-Za-z]/.test(piece)).length;
+    return mixedPieces >= Math.ceil(pieces.length / 2) && looksRandomToken(joined);
+  }
+
+  function looksRandomBase64Token(value) {
+    const body = value.replace(/=+$/, '');
+    if (!/[+/]/.test(body)) return false;
+    return looksRandomToken(body.replace(/[+/]/g, ''));
+  }
+
+  // Replaces every secret-shaped span of `value` with the redaction marker.
+  // 'strict' keeps to shapes that are unmistakable (a vendor prefix, a JWT, a
+  // card number, an e-mail address) and is for values that are otherwise
+  // meant to be kept, such as a request ID. 'standard' adds name=value pairs
+  // with a credential name and tokens that only look random.
+  function redactSecretText(value, level) {
+    let text = String(value == null ? '' : value);
+    let count = 0;
+    if (text.length < 6) return { text, count };
+    const mark = () => {
+      count += 1;
+      return REDACTION_MARKER;
+    };
+    text = text
+      .replace(PEM_PRIVATE_KEY_PATTERN, mark)
+      .replace(JWT_PATTERN, mark)
+      .replace(TELEGRAM_BOT_TOKEN_PATTERN, mark)
+      .replace(VENDOR_SECRET_PATTERN, (match) => (match.startsWith('sk-') && !/\d/.test(match) ? match : mark()))
+      .replace(AUTH_SCHEME_PATTERN, (match, scheme, gap, credential) =>
+        (credential.length >= 16 || /\d/.test(credential) ? scheme + gap + mark() : match))
+      .replace(URL_USERINFO_PATTERN, (_match, scheme) => scheme + mark() + '@');
+    if (level !== 'strict') {
+      text = redactCredentialAssignments(text, mark).replace(
+        LOCALIZED_CREDENTIAL_ASSIGNMENT_PATTERN,
+        (match, head, quote, quoted, bracket, bracketed, bare) => {
+          const assigned = quoted !== undefined ? quoted : bracketed !== undefined ? bracketed : bare;
+          // パスワード=Bearer [REDACTED]: the scheme pass has already taken the credential.
+          if (assigned === REDACTION_MARKER || AUTH_SCHEME_WORD.test(assigned)) return match;
+          if (quote) return head + quote + mark() + quote;
+          return bracket ? head + bracket + mark() + match.slice(-1) : head + mark();
+        },
+      );
+    }
+    text = text
+      .replace(EMAIL_PATTERN, mark)
+      .replace(CARD_CANDIDATE_PATTERN, (match) => (isCardNumber(match) ? mark() : match));
+    if (level !== 'strict') {
+      text = text
+        .replace(BASE64_TOKEN_PATTERN, (match) => (looksRandomBase64Token(match) ? mark() : match))
+        .replace(URLSAFE_TOKEN_PATTERN, (match, offset, whole) => {
+          const before = whole.slice(Math.max(0, offset - 24), offset);
+          if (DIAGNOSTIC_LABEL_PATTERN.test(before)) return match;
+          if (REVISION_HASH_PATTERN.test(match) && REVISION_LABEL_PATTERN.test(before)) return match;
+          if (POD_LABEL_PATTERN.test(before) && isPodName(match)) return match;
+          return looksRandomUrlSafeToken(match) ? mark() : match;
+        });
+    }
+    return { text, count };
+  }
+
+  // password=..., "client_secret":"...", X-API-Key: ... inside free text. The
+  // scan resumes right after a name that is not a credential, so a later
+  // pair on the same line (the sig= of a URL after its https:) is still seen.
+  function redactCredentialAssignments(text, mark) {
+    const pattern = new RegExp(ASSIGNMENT_PATTERN.source, 'g');
+    let output = '';
+    let cursor = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const [whole, name, separator, doubleQuoted, singleQuoted, bare] = match;
+      const key = normalizeSensitiveKey(name);
+      const assigned = doubleQuoted !== undefined ? doubleQuoted : singleQuoted !== undefined ? singleQuoted : bare;
+      if (!isCredentialKey(name) || (isAmbiguousBodyKey(key) && isAmbiguousLabel(key, assigned.replace(/[.,)]+$/, '')))) {
+        pattern.lastIndex = match.index + name.length;
+        continue;
+      }
+      let end = match.index + whole.length;
+      if (WHOLE_LINE_CREDENTIAL_NAMES.test(name) && separator.includes(':')) {
+        // A closing tag ends the line too, so markup quoted in a message keeps what follows a dumped header.
+        const lineEnd = text.slice(end).search(/[\r\n]|<\//);
+        end = lineEnd < 0 ? text.length : end + lineEnd;
+      } else if (assigned === REDACTION_MARKER || AUTH_SCHEME_WORD.test(assigned)) {
+        pattern.lastIndex = match.index + name.length;
+        continue;
+      }
+      const quote = doubleQuoted !== undefined ? '"' : singleQuoted !== undefined ? "'" : '';
+      // \"password\":\"...\" inside escaped JSON: the value ends at its own \".
+      if (quote && separator.endsWith('\\') && assigned.endsWith('\\')) end -= 2;
+      output += text.slice(cursor, match.index) + name + separator + quote + mark() + (end === match.index + whole.length ? quote : '');
+      cursor = end;
+      pattern.lastIndex = end;
+    }
+    return output + text.slice(cursor);
+  }
+
+  // An API label: Succeeded, invalid_grant, PowerState/running. Words
+  // only, and words that can be said: every piece has a vowel, no piece is a
+  // long run of consonants, and a two-letter piece is a known one. Random
+  // letters rarely pass all three.
+  const LABEL_ACRONYMS = new Set([
+    'http', 'https', 'html', 'grpc', 'csrf', 'xsrf', 'smtp', 'sql', 'tls', 'ssl', 'ssh', 'dns', 'tcp', 'ttl', 'xml',
+    'jwt', 'pdf', 'csv', 'vpn', 'cdn', 'cpu', 'gpu', 'vms', 'nsg', 'rbac', 'mfa', 'ms',
+  ]);
+  const LABEL_SHORT_WORDS = new Set([
+    'id', 'ok', 'no', 'on', 'of', 'to', 'in', 'is', 'vm', 'db', 'ip', 'os', 'io', 'ui', 'at', 'by', 'or', 'up',
+    'be', 'do', 'go', 'if', 'it',
+  ]);
+
+  function isLabelWord(piece) {
+    if (!/^(?:[a-z]{2,24}|[A-Z]{2,24}|[A-Z][a-z]{1,23})$/.test(piece)) return false;
+    const lowered = piece.toLowerCase();
+    if (LABEL_ACRONYMS.has(lowered)) return true;
+    if (piece.length === 2) return LABEL_SHORT_WORDS.has(lowered);
+    const vowels = lowered.replace(/[^aeiouy]/g, '').length;
+    return vowels > 0 && vowels / piece.length >= 0.2 && !/[^aeiouy]{5}/.test(lowered);
+  }
+
+  function splitLabel(value) {
+    return value.split(/[._:/ -]|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/);
+  }
+
+  // web-7d9f8c6b5d-x2k9p: the name Kubernetes gives a pod of a Deployment.
+  // A readable workload name, then two groups in the alphabet its
+  // generator draws from. Kept only where a label, a key or a route says
+  // it is a pod: the shape alone could be a token.
+  const POD_NAME_PATTERN =
+    /^([a-z][a-z0-9]{0,24}(?:-[a-z0-9]{1,24}){0,4})-[bcdfghjklmnpqrstvwxz2456789]{8,10}-[bcdfghjklmnpqrstvwxz2456789]{5}$/;
+
+  function isPodName(value) {
+    const match = POD_NAME_PATTERN.exec(value);
+    return Boolean(match) && match[1].split('-').every(
+      (piece) => isLabelWord(piece) || /^(?:\d{1,4}|[a-z]\d{1,3})$/.test(piece) ||
+        (/^[a-z]{2,12}\d{1,3}$/.test(piece) && isLabelWord(piece.replace(/\d+$/, ''))),
+    );
+  }
+
+  function isStateLabel(value) {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 48) return false;
+    return splitLabel(value).every(isLabelWord) && redactSecretText(value, 'standard').count === 0;
+  }
+
+  // What a bare `state` field says when it is a status and not the state
+  // parameter of a sign-in. The key is too often a credential to trust any
+  // other word.
+  const STATE_WORDS = new Set([
+    'accepted', 'active', 'approved', 'archived', 'attached', 'available', 'bound', 'busy', 'canceled',
+    'cancelled', 'closed', 'complete', 'completed', 'connected', 'created', 'creating', 'deallocated',
+    'deallocating', 'degraded', 'deleted', 'deleting', 'detached', 'disabled', 'disconnected', 'done', 'draft',
+    'enabled', 'error', 'expired', 'failed', 'failure', 'healthy', 'hidden', 'idle', 'inactive', 'inprogress',
+    'invalid', 'locked', 'merged', 'new', 'notready', 'off', 'offline', 'ok', 'on', 'online', 'open', 'opened',
+    'paused', 'pending', 'processing', 'provisioning', 'published', 'queued', 'ready', 'rejected', 'released',
+    'resumed', 'running', 'scheduled', 'started', 'starting', 'stopped', 'stopping', 'succeeded', 'success',
+    'suspended', 'terminated', 'terminating', 'unavailable', 'unhealthy', 'unknown', 'unlocked', 'updated',
+    'updating', 'valid', 'visible', 'waiting', 'warning',
+  ]);
+
+  function isStateWord(value) {
+    return typeof value === 'string' && value.length <= 24 && STATE_WORDS.has(value.toLowerCase().replace(/[ _-]/g, ''));
+  }
+
+  // An error code: a label, or a label with a number such as E1001,
+  // AADSTS50076, ORA-00942 or HTTP_404.
+  function isErrorCodeLabel(value) {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 64 || /^\d+$/.test(value)) return false;
+    // WDJB-MJHT: the layout of a device or backup code, not of an error code.
+    if (/^[A-Z]{3,6}(?:-[A-Z]{3,6}){1,3}$/.test(value)) return false;
+    const pieces = splitLabel(value);
+    if (!pieces.some((piece) => /[A-Za-z]{2}/.test(piece))) return false;
+    return pieces.every((piece) => isLabelWord(piece) || /^\d{1,5}$/.test(piece) || /^[A-Z]{1,12}\d{1,8}$/.test(piece)) &&
+      redactSecretText(value, 'standard').count === 0;
+  }
+
+  // `code` and `...State` inside free text, where there are no sibling
+  // fields to consult: the value alone decides.
+  function isAmbiguousLabel(normalizedKey, value) {
+    if (normalizedKey === 'code') return /^(?:0|[1-9]\d{0,2})$/.test(value) || isErrorCodeLabel(value);
+    if (normalizedKey === 'state') return isStateWord(value);
+    return /^\d{1,2}$/.test(value) || isStateLabel(value);
+  }
+
+  // main.8f3a9c2e.chunk.js: a build's content hash in a static file's name.
+  const HASHED_ASSET_SEGMENT_PATTERN =
+    /^(?:[A-Za-z0-9_~@]{1,40}[.-]){1,3}[0-9a-f]{8,40}(?:\.[a-z]{2,8}){0,2}\.(?:m?js|css|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|wasm)$/;
+  // login, magic-link, resetPassword, oauth2, step2: words of the route.
+  // Up to three runs of plain words; only a few words take a number.
+  const ROUTE_WORD_RUN = '(?:[a-z]{2,15}|[A-Z][a-z]{1,14})(?:[A-Z][a-z]{1,14}){0,2}';
+  const ROUTE_WORD_SEGMENT_PATTERN = new RegExp(
+    '^(?:' + ROUTE_WORD_RUN + '(?:[-_.]' + ROUTE_WORD_RUN + '){0,2}|(?:oauth|saml|oidc|step|page|part|phase|http|v)\\d{1,2})$',
+  );
+
+  function isRouteWordSegment(segment) {
+    if (!ROUTE_WORD_SEGMENT_PATTERN.test(segment)) return false;
+    return segment.split(/[-_.]|(?<=[a-z])(?=[A-Z])/).every((piece) => piece.length < 4 || /[aeiouy]/i.test(piece));
+  }
+
+  // The segment after one of these words is often a credential:
+  // /reset/<token>, /invite/<code>, /token/<value>, /hooks/<secret>.
+  // Three kinds, from strict to lenient:
+  //   one-time  a step a one-time code completes; even a short code is one.
+  //   secret    the word names the secret itself; only a route word follows it.
+  //   named     a resource that also has public names: a key ID, a shared
+  //             document's slug, an identity provider's callback.
+  const ONE_TIME_PATH_WORDS = new Set([
+    'accept', 'activate', 'activation', 'claim', 'confirm', 'confirmation', 'forgot', 'invitation', 'invite', 'invites',
+    'join', 'magic', 'magiclink', 'otp', 'password', 'recover', 'recovery', 'redeem', 'reset', 'unsubscribe', 'verify',
+    'verification',
+  ]);
+  const SECRET_PATH_WORDS = new Set([
+    'apikey', 'apikeys', 'auth', 'oauth', 'secret', 'secrets', 'signed', 'sso', 'token', 'tokens',
+  ]);
+  const NAMED_RESOURCE_PATH_WORDS = new Set([
+    'callback', 'hook', 'hooks', 'key', 'keys', 'session', 'sessions', 'share', 'shared', 'webhook', 'webhooks',
+  ]);
+  // /sessions/12345, /hooks/7: a collection, where a number is a record.
+  // After the singular (/token/482913, /key/12345678) it may be a code, and
+  // after tokens or secrets a longer number may be one too.
+  const RECORD_NUMBER_DIGITS_BY_COLLECTION = new Map([
+    ['hooks', 9], ['keys', 9], ['sessions', 9], ['webhooks', 9], ['secrets', 3], ['tokens', 3],
+  ]);
+  // reset-password, verify_email, magic-link: a one-time word with these
+  // around it is the same step. confirm-order or join-requests is not.
+  const ONE_TIME_PATH_COMPANIONS = new Set([
+    'account', 'change', 'code', 'device', 'email', 'link', 'login', 'mail', 'mobile', 'new', 'phone', 'registration',
+    'set', 'signin', 'signup', 'token', 'user',
+  ]);
+  // api-keys, access_tokens: the same resources under a compound name.
+  const RESOURCE_PATH_COMPANIONS = new Set(['access', 'api', 'client', 'personal', 'refresh', 'service', 'user']);
+  // Three characters after a named resource hold too little to be a credential: /key/F12, /hooks/a1.
+  const MAX_PLAIN_SEGMENT_LENGTH = 3;
+  const MAX_SLUG_DIGITS = 6;
+  const STATIC_FILE_EXTENSION_PATTERN =
+    /\.(?:m?js|css|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|wasm|html?|json|txt|xml|pdf)$/;
+  // /commits/<sha>, /tree/<sha>: a revision of a repository.
+  const REVISION_PATH_WORDS = new Set(['blame', 'blob', 'commit', 'commits', 'revision', 'revisions', 'tree']);
+  // /_next/static/<build id>/, /_next/data/<build id>/: the identifier Next.js gives a build.
+  const NEXT_BUILD_PATH_WORDS = new Set(['static', 'data']);
+  const NEXT_BUILD_ID_PATTERN = /^[A-Za-z0-9_-]{6,40}$/;
+
+  function credentialPathWordKind(word) {
+    const lowered = word.toLowerCase();
+    const pieces = word.split(/[-_.]|(?<=[a-z])(?=[A-Z])/).map((piece) => piece.toLowerCase());
+    // The whole word first: UnSubscribe splits into pieces that say nothing.
+    if (ONE_TIME_PATH_WORDS.has(lowered)) return 'one-time';
+    if (pieces.some((piece) => ONE_TIME_PATH_WORDS.has(piece)) &&
+        pieces.every((piece) => ONE_TIME_PATH_WORDS.has(piece) || ONE_TIME_PATH_COMPANIONS.has(piece))) {
+      return 'one-time';
+    }
+    if (SECRET_PATH_WORDS.has(lowered)) return 'secret';
+    if (NAMED_RESOURCE_PATH_WORDS.has(lowered)) return 'named';
+    const isResource = (piece) => SECRET_PATH_WORDS.has(piece) || NAMED_RESOURCE_PATH_WORDS.has(piece);
+    return pieces.length > 1 && pieces.some(isResource) &&
+      pieces.every((piece) => isResource(piece) || RESOURCE_PATH_COMPANIONS.has(piece))
+      ? 'secret'
+      : '';
+  }
+
+  // kid-2024-01, q4-report-2026, google-oauth2, logo-2x.png: lower-case
+  // words a person chose, with a number or two. At least one piece has to be
+  // a word; at most two more may be a small number or a one- or two-letter
+  // tag. A single piece is not enough (hunter2), nor is a capital
+  // (Winter-2026) or a run of number groups (user-1234-5678-9012).
+  function isReadableSlugSegment(segment) {
+    const stem = segment.replace(STATIC_FILE_EXTENSION_PATTERN, '');
+    if (!/^[a-z0-9]{1,24}(?:[-_.][a-z0-9]{1,24}){1,5}$/.test(stem)) return false;
+    let words = 0;
+    let tags = 0;
+    for (const piece of stem.split(/[-_.]/)) {
+      if (piece.length >= 3 && isLabelWord(piece)) words += 1;
+      else if (/^[a-z]{3,12}\d{1,2}$/.test(piece) && isLabelWord(piece.replace(/\d+$/, ''))) words += 1;
+      else if (/^(?:\d{1,4}|[a-z]{1,2}\d{0,2}|\d[a-z])$/.test(piece)) tags += 1;
+      else return false;
+    }
+    return words > 0 && tags <= 2 && stem.replace(/\D/g, '').length <= MAX_SLUG_DIGITS;
+  }
+
+  // /oauth/v2.0/token, /auth/oauth2/authorize, /shared/app.css,
+  // /sessions/12345, /key/F12: part of the route or a plain identifier.
+  function isPlainSegmentAfterCredentialWord(segment, kind, previousWord) {
+    if (credentialPathWordKind(segment) || /^v\d+(?:\.\d+)*$/i.test(segment)) return true;
+    if (isRouteWordSegment(segment)) return true;
+    // After a one-time step only a step number is kept: a readable slug or
+    // a few digits there is as likely the code itself.
+    if (kind === 'one-time') return /^(?:step|page|part|phase|stage)[-_.]?\d{1,2}$/i.test(segment);
+    if (/^\d+$/.test(segment)) {
+      const maxDigits = RECORD_NUMBER_DIGITS_BY_COLLECTION.get(previousWord.split(/[-_.]/).pop());
+      if (maxDigits !== undefined) return segment.length <= maxDigits;
+    }
+    if (kind === 'secret') return false;
+    if (segment.length <= MAX_PLAIN_SEGMENT_LENGTH || isReadableSlugSegment(segment)) return true;
+    // /shared/main.8f3a9c2e.chunk.js: a named file with a short build hash.
+    // A longer run of hex in a file's name could be the credential.
+    return HASHED_ASSET_SEGMENT_PATTERN.test(segment) && !/[0-9a-f]{13}/.test(segment) &&
+      isLabelWord(segment.split(/[.-]/)[0]);
+  }
+
+  function isIdentifierPathSegment(segment, ancestors) {
+    const previousWord = ancestors[ancestors.length - 1] || '';
+    const beforePreviousWord = ancestors[ancestors.length - 2] || '';
+    // /tokens/commit/<hex>, /secrets/_next/static/<id>: under a credential word the route says nothing.
+    if (ancestors.slice(-3).some((word) => credentialPathWordKind(word))) return false;
+    if (REVISION_PATH_WORDS.has(previousWord) && REVISION_HASH_PATTERN.test(segment)) return true;
+    // /graphql/<sha256>: the hash a persisted query is requested by.
+    if (previousWord === 'graphql' && /^[0-9a-f]{64}$/.test(segment)) return true;
+    if ((previousWord === 'pods' || previousWord === 'pod') && isPodName(segment)) return true;
+    return beforePreviousWord === '_next' && NEXT_BUILD_PATH_WORDS.has(previousWord) && NEXT_BUILD_ID_PATTERN.test(segment);
+  }
+
+  // `ancestors` are the segments before this one, without matrix parameters.
+  function sanitizeUrlPathSegment(rawSegment, ancestors) {
+    let segment;
+    try {
+      segment = decodeURIComponent(rawSegment);
+    } catch (_error) {
+      return { value: REDACTION_MARKER, redacted: 1 };
+    }
+    if (!segment) return { value: rawSegment, redacted: 0 };
+    const previousName = ancestors[ancestors.length - 1] || '';
+    const previousWord = previousName.toLowerCase();
+    const kind = credentialPathWordKind(previousName);
+    if (kind && !isPlainSegmentAfterCredentialWord(segment, kind, previousWord)) {
+      return { value: REDACTION_MARKER, redacted: 1 };
+    }
+    const identifier = HASHED_ASSET_SEGMENT_PATTERN.test(segment) ||
+      isIdentifierPathSegment(segment, ancestors.map((word) => word.toLowerCase()));
+    const result = redactSecretText(segment, identifier ? 'strict' : 'standard');
+    if (result.count === 0) return { value: rawSegment, redacted: 0 };
+    try {
+      return {
+        value: result.text.split(REDACTION_MARKER).map(encodeURIComponent).join(REDACTION_MARKER),
+        redacted: result.count,
+      };
+    } catch (_error) {
+      return { value: REDACTION_MARKER, redacted: 1 };
+    }
+  }
+
+  function sanitizeUrlPath(pathname) {
+    const segments = String(pathname || '').split('/');
+    let redacted = 0;
+    const ancestors = [];
+    const value = segments.map((segment) => {
+      const result = sanitizeUrlPathSegment(segment, ancestors.slice(-3));
+      redacted += result.redacted;
+      // /reset;v=1/<token>: a matrix parameter does not change what the word is.
+      if (segment) ancestors.push(segment.split(';')[0]);
+      return result.value;
+    }).join('/');
+    return { value, redacted };
+  }
+
+  // Query parameters that describe the request and not its subject. Each
+  // is kept only when its value has the form that setting takes (a version,
+  // a small number, a sort direction); every other query value is redacted
+  // as before.
+  const QUERY_VERSION_PATTERN =
+    /^(?:\d{4}-\d{2}-\d{2}(?:-[a-z]{1,12})?|v?\d{1,4}(?:\.\d{1,4}){0,3}(?:-[a-z]{1,12}(?:\.\d{1,3})?)?)$/i;
+  const QUERY_SMALL_NUMBER_PATTERN = /^\d{1,6}$/;
+  const QUERY_SORT_PATTERN = /^-?[A-Za-z_]{1,32}(?:[ :.,](?:asc|desc))?$/i;
+  const QUERY_DIRECTION_PATTERN = /^(?:asc|desc|ascending|descending)$/i;
+  const QUERY_FORMAT_PATTERN =
+    /^(?:json|jsonl|ndjson|xml|csv|tsv|html|text|txt|yaml|pdf|atom|rss|protobuf|msgpack|binary|raw|full|compact|minimal|short|long)$/;
+  const QUERY_LOCALE_PATTERN = /^[A-Za-z]{2,3}(?:[-_](?:[A-Za-z]{2,4}|\d{3}))?$/;
+  const DIAGNOSTIC_QUERY_VALUE_PATTERNS = new Map([
+    ...['api-version', 'api_version', 'apiversion', 'version'].map((name) => [name, QUERY_VERSION_PATTERN]),
+    ...['page', 'pagesize', 'page_size', 'page-size', 'perpage', 'per_page', 'per-page', 'limit', 'offset', 'skip',
+      'top', '$top', '$skip', 'maxresults', 'max_results', 'max-results', 'timeout',
+    ].map((name) => [name, QUERY_SMALL_NUMBER_PATTERN]),
+    ...['sort', 'sortby', 'sort_by', 'orderby', 'order_by', '$orderby'].map((name) => [name, QUERY_SORT_PATTERN]),
+    ...['order', 'direction', 'sortorder', 'sort_order'].map((name) => [name, QUERY_DIRECTION_PATTERN]),
+    ...['format', '$format'].map((name) => [name, QUERY_FORMAT_PATTERN]),
+    ...['locale', 'lang'].map((name) => [name, QUERY_LOCALE_PATTERN]),
+  ]);
+
+  function isDiagnosticQueryValue(name, value) {
+    const pattern = DIAGNOSTIC_QUERY_VALUE_PATTERNS.get(String(name == null ? '' : name).toLowerCase());
+    return Boolean(pattern) && pattern.test(String(value == null ? '' : value));
+  }
+
+  // Headers that identify or pace a request. They are kept so a report can be
+  // matched against server logs, after a strict pass over the value.
+  const DIAGNOSTIC_HEADER_NAMES = new Set([
+    'retry-after', 'request-id', 'x-request-id', 'correlation-id', 'x-correlation-id', 'x-ms-request-id',
+    'x-ms-correlation-request-id', 'x-ms-client-request-id', 'client-request-id', 'x-ms-routing-request-id',
+    'x-amzn-requestid', 'x-amz-request-id', 'x-amz-id-2', 'x-amzn-trace-id', 'x-amz-cf-id', 'cf-ray',
+    'traceparent', 'x-trace-id', 'x-b3-traceid', 'x-b3-spanid', 'x-cloud-trace-context', 'x-github-request-id',
+    'x-vercel-id', 'x-azure-ref', 'x-envoy-upstream-service-time',
+  ]);
+  const DIAGNOSTIC_HEADER_PATTERN =
+    /^(?:(?:x-)?(?:ms-)?rate-?limit(?:-(?:limit|remaining|reset|used|policy|resource|scope|retry-after)(?:-[a-z0-9-]{1,40})?)?|access-control-(?:allow-(?:methods|headers|credentials|origin)|expose-headers|max-age|request-(?:method|headers)))$/;
+  const PACING_HEADER_NAME_PATTERN = /^(?:retry-after|(?:x-)?(?:ms-)?rate-?limit.*)$/;
+  // 120, 6m0s, "100;w=60", "limit=100, remaining=4, reset=30", an HTTP date:
+  // numbers, and no word but the ones such a header is written with.
+  const PACING_HEADER_VALUE_PATTERN = /^[A-Za-z0-9 .,;:="_-]{0,128}$/;
+  const PACING_HEADER_WORDS = new Set([
+    'limit', 'remaining', 'reset', 'policy', 'burst', 'window', 'comment', 'w', 'q', 's', 'ms', 'm', 'h', 'd',
+    'sec', 'min', 'hour', 'day', 'requests', 'tokens', 'gmt', 'utc', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat',
+    'sun', 'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+  ]);
+
+  function isPacingHeaderValue(value) {
+    if (!PACING_HEADER_VALUE_PATTERN.test(value)) return false;
+    return (value.match(/[A-Za-z]+/g) || []).every((word) => PACING_HEADER_WORDS.has(word.toLowerCase()));
+  }
+  const MAX_DIAGNOSTIC_HEADER_VALUE_LENGTH = 256;
+
+  function isDiagnosticHeaderName(normalizedName) {
+    return DIAGNOSTIC_HEADER_NAMES.has(normalizedName) || DIAGNOSTIC_HEADER_PATTERN.test(normalizedName);
   }
 
   function sanitizeUrlHeaderValue(rawValue) {
@@ -2340,6 +2977,25 @@ const _NetworkPlus = (function () {
         if (SAFE_OUTBOUND_HEADER_NAMES.has(normalizedName) && !COMPLEX_URL_HEADER_NAMES.has(normalizedName)) {
           return { name, value: String(source.value == null ? '' : source.value) };
         }
+        if (isDiagnosticHeaderName(normalizedName)) {
+          const raw = String(source.value == null ? '' : source.value);
+          let checked = { text: REDACTION_MARKER, count: 1 };
+          if (raw.length <= MAX_DIAGNOSTIC_HEADER_VALUE_LENGTH &&
+              (!PACING_HEADER_NAME_PATTERN.test(normalizedName) || isPacingHeaderValue(raw))) {
+            // An identifier is opaque by design, so only unmistakable shapes
+            // and a named credential (user=..., password=...) are removed.
+            checked = redactSecretText(raw, 'strict');
+            const text = redactCredentialAssignments(checked.text, () => {
+              checked.count += 1;
+              return REDACTION_MARKER;
+            });
+            checked = { text, count: checked.count };
+          }
+          if (checked.count > 0) {
+            summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedHeaders: 1 });
+          }
+          return { name, value: checked.text };
+        }
         summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedHeaders: 1 });
         return { name, value: REDACTION_MARKER };
       })
@@ -2364,11 +3020,17 @@ const _NetworkPlus = (function () {
     return { value, summary };
   }
 
-  function sanitizeNamedValues(items) {
+  // Every value is redacted. `keepDiagnostic` is for URL query strings only:
+  // it leaves the few parameters that describe the request (api-version,
+  // page, limit) readable when their value is plain.
+  function sanitizeNamedValues(items, keepDiagnostic) {
     let summary = createSanitizationSummary();
     const value = Array.isArray(items)
       ? items.map((item) => {
         const source = item && typeof item === 'object' ? item : {};
+        if (keepDiagnostic === true && isDiagnosticQueryValue(source.name, source.value)) {
+          return { name: String(source.name || ''), value: String(source.value == null ? '' : source.value) };
+        }
         summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedQueryValues: 1 });
         return { name: String(source.name || ''), value: REDACTION_MARKER };
       })
@@ -2397,8 +3059,12 @@ const _NetworkPlus = (function () {
     const route = queryIndex >= 0 ? fragment.slice(0, queryIndex) : fragment;
     const isRoute = /^\/[a-z0-9._~!$'()*+,;:@%/-]*$/i.test(route) &&
       !/[=&?#%]/.test(decodeURIComponent(route));
+    const routePath = isRoute ? sanitizeUrlPath(route) : { value: route, redacted: 0 };
+    const routeSummary = mergeSanitizationSummaries(createSanitizationSummary(), {
+      redactedValues: routePath.redacted,
+    });
     if (queryIndex < 0 && isRoute) {
-      return { value: fragment, summary: createSanitizationSummary() };
+      return { value: routePath.value, summary: routeSummary };
     }
     const querySource = queryIndex >= 0 && isRoute ? fragment.slice(queryIndex + 1) : fragment;
     // URLSearchParams also accepts bare tokens as names. Preserve only actual
@@ -2413,8 +3079,8 @@ const _NetworkPlus = (function () {
       const sanitized = sanitizeNamedValues(Array.from(params.entries(), ([name, value]) => ({ name, value })));
       const next = createUrlSearchParams('');
       for (const item of sanitized.value) next.append(item.name, item.value);
-      const prefix = queryIndex >= 0 && isRoute ? route + '?' : '';
-      return { value: prefix + next.toString(), summary: sanitized.summary };
+      const prefix = queryIndex >= 0 && isRoute ? routePath.value + '?' : '';
+      return { value: prefix + next.toString(), summary: mergeSanitizationSummaries(routeSummary, sanitized.summary) };
     }
     return {
       value: REDACTION_MARKER,
@@ -2442,8 +3108,15 @@ const _NetworkPlus = (function () {
         summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedUrlPasswords: 1 });
         changed = true;
       }
+      const path = sanitizeUrlPath(parsed.pathname);
+      if (path.redacted > 0) {
+        parsed.pathname = path.value;
+        summary = mergeSanitizationSummaries(summary, { redactedValues: path.redacted });
+        changed = true;
+      }
       const query = sanitizeNamedValues(
         Array.from(parsed.searchParams.entries(), ([name, value]) => ({ name, value })),
+        true,
       );
       parsed.search = '';
       for (const item of query.value) parsed.searchParams.append(item.name, item.value);
@@ -2453,7 +3126,7 @@ const _NetworkPlus = (function () {
       if (parsed.hash) {
         const fragment = sanitizeUrlFragment(parsed.hash.substring(1));
         parsed.hash = fragment.value;
-        if (fragment.summary.redactedQueryValues > 0) changed = true;
+        if (fragment.summary.redactedValues > 0) changed = true;
         summary = mergeSanitizationSummaries(summary, fragment.summary);
       }
       if (changed) summary = mergeSanitizationSummaries(summary, { sanitizedUrls: 1 });
@@ -2497,6 +3170,194 @@ const _NetworkPlus = (function () {
     };
   }
 
+  // Trace and request identifiers, checksums and revisions: long and random
+  // by design, and what a report is matched against. Only unmistakable
+  // secret shapes are removed from them.
+  const DIAGNOSTIC_ID_KEY_PATTERN =
+    /^(?:(?:trace|span|request|correlation|activity|operation|invocation|transaction)id|traceparent|etag|checksum|digest|sha1|sha256|sha512|md5|commit|revision)$/;
+  // sha, head_sha, commitId, sha256Hash: kept when the value is a revision or content hash.
+  const REVISION_KEY_PATTERN =
+    /^(?:(?:head|base|commit|mergecommit|tree|blob|parent|after|before|git|latest|source|target)?sha|commit(?:id|sha|hash)|sha256hash|(?:content|query|file|tree|blob|image|bundle|chunk|asset|document)hash)$/;
+
+  function isNamedIdentifierValue(normalizedKey, value) {
+    if (REVISION_KEY_PATTERN.test(normalizedKey)) return REVISION_HASH_PATTERN.test(value);
+    if (normalizedKey === 'buildid') return NEXT_BUILD_ID_PATTERN.test(value);
+    return normalizedKey === 'pod' && isPodName(value);
+  }
+
+  const ERROR_SIBLING_KEYS = new Set([
+    'message', 'msg', 'errordescription', 'detail', 'details', 'target', 'innererror', 'errors', 'extensions',
+  ]);
+  // oauthState, csrfState, sessionState: a credential whatever it reads like.
+  const CREDENTIAL_STATE_KEY_PATTERN =
+    /(?:oauth|oidc|csrf|xsrf|auth|session|relay|saml|sso|login|signin|nonce|password|token|secret|key)/;
+  const OAUTH_FLOW_SIBLING_KEYS = new Set([
+    'redirecturi', 'clientid', 'responsetype', 'responsemode', 'codechallenge', 'codechallengemethod', 'scope',
+    'granttype',
+  ]);
+  const ERROR_PARENT_KEY_PATTERN = /^(?:error|errors|fault|problem|details|innererror|extensions|failure|failures)$/;
+
+  // A MongoDB ObjectId under an id key: 24 hex digits that open with the
+  // second it was created. A record identifier, kept like a UUID is.
+  const OBJECT_ID_EPOCH_START = Date.UTC(2009, 0, 1) / 1000;
+
+  function isDatabaseObjectId(normalizedKey, value) {
+    if (!normalizedKey.endsWith('id') || !/^[0-9a-f]{24}$/.test(value)) return false;
+    const createdAt = parseInt(value.slice(0, 8), 16);
+    return createdAt >= OBJECT_ID_EPOCH_START && createdAt <= Date.now() / 1000 + 86400;
+  }
+
+  // `code` and `...State` name both a credential (an OAuth code or state)
+  // and a diagnostic (error.code, provisioningState). The value settles it:
+  // a label such as ResourceNotFound or Succeeded is kept, anything else is
+  // redacted, and so is a list or an object. `code` is only a label inside
+  // an error object or next to an error's other fields.
+  function isAmbiguousBodyKey(normalizedKey) {
+    if (normalizedKey === 'code') return true;
+    return normalizedKey.endsWith('state') && !CREDENTIAL_STATE_KEY_PATTERN.test(normalizedKey.slice(0, -5));
+  }
+
+  function keepsDiagnosticBodyValue(normalizedKey, value, siblings, parentKey) {
+    if (normalizedKey === 'code') {
+      const inErrorObject = ERROR_PARENT_KEY_PATTERN.test(normalizeSensitiveKey(parentKey));
+      if (!inErrorObject &&
+          !Object.keys(siblings).some((sibling) => ERROR_SIBLING_KEYS.has(normalizeSensitiveKey(sibling)))) {
+        return false;
+      }
+      // A status-sized number anywhere; a vendor's longer number only
+      // inside an error object, where a one-time code has no business.
+      // A number written as a string counts as one, unless it is zero-padded
+      // the way a one-time code is.
+      const numeric = typeof value === 'number' ? value : /^(?:0|[1-9]\d{0,8})$/.test(value) ? Number(value) : null;
+      if (numeric !== null) return Number.isInteger(numeric) && numeric >= 0 && numeric < (inErrorObject ? 100000 : 600);
+      return isErrorCodeLabel(value);
+    }
+    // A bare `state` among the fields of a sign-in flow (nonce, session,
+    // redirect_uri) is the OAuth state, whatever it reads like.
+    if (normalizedKey === 'state' && Object.keys(siblings).some((sibling) => {
+      const siblingKey = normalizeSensitiveKey(sibling);
+      if (isAmbiguousBodyKey(siblingKey) && siblingKey !== 'code') return false;
+      return isCredentialKey(sibling) || OAUTH_FLOW_SIBLING_KEYS.has(siblingKey);
+    })) {
+      return false;
+    }
+    if (value === null || typeof value === 'boolean') return true;
+    if (typeof value === 'number') return Number.isInteger(value) && Math.abs(value) < 100;
+    return normalizedKey === 'state' ? isStateWord(value) : isStateLabel(value);
+  }
+
+  // A field that holds the name of its sibling value field:
+  // {"name":"DB_PASSWORD","value":"..."}, {"key":"password","value":"..."}.
+  const NAMING_FIELD_KEYS = new Set([
+    'name', 'key', 'field', 'fieldname', 'param', 'paramname', 'parameter', 'parametername', 'variable', 'varname',
+    'header', 'headername', 'attribute', 'property',
+  ]);
+  const NAMED_VALUE_KEY_PATTERN = /^(?:[a-z]{0,16}values?|val|content|data|text|string)$/;
+  const MAX_NAMING_FIELD_VALUE_LENGTH = 64;
+
+  // The normalized credential name an object's naming field carries, or ''.
+  function findNamedCredentialKey(object) {
+    for (const [key, value] of Object.entries(object)) {
+      if (typeof value !== 'string' || value.length === 0 || value.length > MAX_NAMING_FIELD_VALUE_LENGTH) continue;
+      const normalizedKey = normalizeSensitiveKey(key);
+      // {"type":"password","value":"..."}: a form field described by its input type.
+      if (normalizedKey === 'type' && value.toLowerCase() === 'password') return 'password';
+      if (!NAMING_FIELD_KEYS.has(normalizedKey) || !isCredentialKey(value)) continue;
+      return normalizeSensitiveKey(value) || 'credential';
+    }
+    return '';
+  }
+
+  // Walks a parsed JSON body. Key names decide first, as before; every
+  // remaining string is then checked for secret-shaped content, including a
+  // JSON document or a URL carried inside a string.
+  function sanitizeJsonValue(parsed, limits) {
+    let nodeCount = 0;
+    let redactedCount = 0;
+    const visitString = (value, key, parentKey, depth) => {
+      const trimmed = value.trim();
+      if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+        let inner;
+        try {
+          inner = JSON.parse(trimmed);
+        } catch (_error) {
+          inner = undefined;
+        }
+        if (inner && typeof inner === 'object') return JSON.stringify(visit(inner, depth + 1, key, parentKey));
+      }
+      if (/^(?:https?|wss?):\/\/\S+$/i.test(value)) {
+        const url = sanitizeUrl(value);
+        if (url.value !== OMISSION_MARKER) {
+          redactedCount += url.summary.redactedValues;
+          return url.summary.redactedValues > 0 ? url.value : value;
+        }
+      }
+      const normalizedKey = normalizeSensitiveKey(key);
+      const level = DIAGNOSTIC_ID_KEY_PATTERN.test(normalizedKey) || isDatabaseObjectId(normalizedKey, value) ||
+          isNamedIdentifierValue(normalizedKey, value)
+        ? 'strict'
+        : 'standard';
+      const result = redactSecretText(value, level);
+      redactedCount += result.count;
+      return result.text;
+    };
+    const visit = (value, depth, key, parentKey) => {
+      nodeCount += 1;
+      if (nodeCount > limits.maxNodes) throw new Error('node-limit');
+      if (depth > limits.maxDepth) throw new Error('depth-limit');
+      // An array's items answer to the array's own key.
+      if (Array.isArray(value)) return value.map((item) => visit(item, depth + 1, key, parentKey));
+      if (value && typeof value === 'object') {
+        const output = {};
+        // defineProperty, so a key named __proto__ stays an ordinary key.
+        const assign = (name, item) =>
+          Object.defineProperty(output, name, { value: item, enumerable: true, writable: true, configurable: true });
+        const namedCredential = findNamedCredentialKey(value);
+        for (const [childKey, child] of Object.entries(value)) {
+          const checkedKey = redactSecretText(childKey, 'standard');
+          let outputKey = checkedKey.text;
+          if (checkedKey.count > 0) {
+            redactedCount += 1;
+            for (let copy = 2; Object.prototype.hasOwnProperty.call(output, outputKey); copy += 1) {
+              outputKey = checkedKey.text + ' #' + copy;
+            }
+          }
+          const normalizedKey = normalizeSensitiveKey(childKey);
+          const nested = child !== null && typeof child === 'object';
+          let redact = isSensitiveKey(childKey);
+          if (isAmbiguousBodyKey(normalizedKey) && !NON_SENSITIVE_KEY_NAMES.has(normalizedKey)) {
+            redact = nested || !keepsDiagnosticBodyValue(normalizedKey, child, value, key);
+            if (!redact) {
+              nodeCount += 1;
+              if (nodeCount > limits.maxNodes) throw new Error('node-limit');
+              assign(outputKey, child);
+              continue;
+            }
+          }
+          // {"name":"DB_PASSWORD","value":"..."}: the name is in a sibling field.
+          if (!redact && namedCredential && NAMED_VALUE_KEY_PATTERN.test(normalizedKey) &&
+              child !== null && child !== '' && typeof child !== 'boolean') {
+            redact = nested || !isAmbiguousBodyKey(namedCredential) || !isAmbiguousLabel(namedCredential, String(child));
+          }
+          if (redact) {
+            redactedCount += 1;
+            assign(outputKey, REDACTION_MARKER);
+          } else {
+            assign(outputKey, visit(child, depth + 1, childKey, key));
+          }
+        }
+        return output;
+      }
+      if (typeof value === 'string') return visitString(value, key, parentKey, depth);
+      if (typeof value === 'number' && Number.isInteger(value) && isCardNumber(String(value))) {
+        redactedCount += 1;
+        return REDACTION_MARKER;
+      }
+      return value;
+    };
+    return { value: visit(parsed, 0, '', ''), redactedCount };
+  }
+
   function sanitizeBody(text, mimeType, encoding, options) {
     const source = typeof text === 'string' ? text : '';
     if (source === '') {
@@ -2512,35 +3373,19 @@ const _NetworkPlus = (function () {
     }
     const normalizedMime = String(mimeType || '').toLowerCase().split(';')[0].trim();
     try {
+      // Text, HTML and XML bodies are omitted whatever the status: a name,
+      // an address or a short code in running text has no shape to
+      // recognise it by.
       if (normalizedMime === 'application/json' || normalizedMime.endsWith('+json')) {
-        const parsed = JSON.parse(source);
-        let nodeCount = 0;
-        let redactedCount = 0;
-        const visit = (value, depth) => {
-          nodeCount += 1;
-          if (nodeCount > limits.maxNodes) throw new Error('node-limit');
-          if (depth > limits.maxDepth) throw new Error('depth-limit');
-          if (Array.isArray(value)) return value.map((item) => visit(item, depth + 1));
-          if (value && typeof value === 'object') {
-            return Object.fromEntries(Object.entries(value).map(([key, child]) => {
-              if (isSensitiveKey(key)) {
-                redactedCount += 1;
-                return [key, REDACTION_MARKER];
-              }
-              return [key, visit(child, depth + 1)];
-            }));
-          }
-          return value;
-        };
-        const sanitized = visit(parsed, 0);
+        const sanitized = sanitizeJsonValue(JSON.parse(source), limits);
         return {
-          text: JSON.stringify(sanitized),
+          text: JSON.stringify(sanitized.value),
           encoding: '',
           omitted: false,
           reason: '',
           summary: mergeSanitizationSummaries(createSanitizationSummary(), {
-            redactedValues: redactedCount,
-            redactedBodyValues: redactedCount,
+            redactedValues: sanitized.redactedCount,
+            redactedBodyValues: sanitized.redactedCount,
           }),
         };
       }
@@ -2701,7 +3546,7 @@ const _NetworkPlus = (function () {
       method: String(source.method || ''),
       url: '',
       status: Number.isFinite(source.status) ? source.status : 0,
-      statusText: String(source.statusText || ''),
+      statusText: redactSecretText(source.statusText || '', 'standard').text,
       failureReason: isFailedRequestRow(source) && NET_ERROR_CODE_PATTERN.test(source.failureReason)
         ? source.failureReason : '',
       servedFrom: normalizeServedFrom(source.servedFrom),
@@ -2977,7 +3822,7 @@ const _NetworkPlus = (function () {
         const responseHeaders = sanitizeHeaders(response.headers);
         const requestCookies = sanitizeCookies(request.cookies);
         const responseCookies = sanitizeCookies(response.cookies);
-        const queryString = sanitizeNamedValues(request.queryString);
+        const queryString = sanitizeNamedValues(request.queryString, true);
         const webSocketFramesOmitted = Array.isArray(entry._webSocketMessages)
           ? entry._webSocketMessages.length
           : entry._networkPlus?.webSocketFramesOmitted;
@@ -3019,6 +3864,8 @@ const _NetworkPlus = (function () {
           redirectURL = redirect.value;
           summary = mergeSanitizationSummaries(summary, redirect.summary);
         }
+        const statusText = redactSecretText(response.statusText || '', 'standard');
+        summary = mergeSanitizationSummaries(summary, { redactedValues: statusText.count });
         // Where a response came from is an enum and a flag, never captured data.
         const sanitizedEntry = {
           pageref: String(entry.pageref || ''),
@@ -3028,7 +3875,7 @@ const _NetworkPlus = (function () {
           request: sanitizedRequest,
           response: {
             status: Number.isFinite(response.status) ? response.status : 0,
-            statusText: String(response.statusText || ''),
+            statusText: statusText.text,
             ...(typeof response._error === 'string' && NET_ERROR_CODE_PATTERN.test(response._error)
               ? { _error: response._error } : {}),
             ...(response._fetchedViaServiceWorker === true ? { _fetchedViaServiceWorker: true } : {}),
@@ -7890,16 +8737,16 @@ const _NetworkPlus = (function () {
       ja: 'ブラウザから結果を確認できませんでした。再試行する前に送信先を確認してください',
     },
     dataSafetyWarnRedacts: {
-      en: 'Sanitized output redacts every URL query and form-like fragment value, both URL userinfo components, Cookie values, and every header value outside a small structural allowlist.',
-      ja: 'サニタイズ済み出力では、URL クエリとフォーム形式のフラグメント値、URL のユーザー情報 2 要素、Cookie 値、そして小さな構造的許可リスト外のすべてのヘッダー値が伏せ字化されます。',
+      en: 'Sanitized output redacts secret-shaped values wherever they appear, URL query values other than request settings such as api-version, form-like fragment values, both URL userinfo components, Cookie values, and every header value outside a small structural and diagnostic allowlist.',
+      ja: 'サニタイズ済み出力では、場所を問わず秘密らしい形の値、api-version などのリクエスト設定を除く URL クエリ値、フォーム形式のフラグメント値、URL のユーザー情報 2 要素、Cookie 値、そして構造・診断用の小さな許可リスト外のすべてのヘッダー値が伏せ字化されます。',
     },
     dataSafetyWarnExposeTitle: {
       en: 'Full output bypasses those protections and can expose:',
       ja: '完全出力はこれらの保護を通らず、次を露出させる可能性があります:',
     },
     dataSafetyWarnExposeHeaders: {
-      en: 'Authorization, proxy authorization, custom, security, trace, request-ID, and client-certificate headers',
-      ja: 'Authorization・プロキシ認証・カスタム・セキュリティ・トレース・リクエスト ID・クライアント証明書の各ヘッダー',
+      en: 'Authorization, proxy authorization, custom, security, and client-certificate headers',
+      ja: 'Authorization・プロキシ認証・カスタム・セキュリティ・クライアント証明書の各ヘッダー',
     },
     dataSafetyWarnExposeCookies: {
       en: 'Cookie and Set-Cookie values',
@@ -12840,7 +13687,7 @@ const _NetworkPlus = (function () {
         // Exclude secrets from the snapshot transport itself as well.
         entry.request.url = sanitizeUrl(entry.request.url).value;
         entry.request.headers = sanitizeHeaders(entry.request.headers).value;
-        entry.request.queryString = sanitizeNamedValues(entry.request.queryString).value;
+        entry.request.queryString = sanitizeNamedValues(entry.request.queryString, true).value;
         entry.response.headers = sanitizeHeaders(entry.response.headers).value;
       }
       const snapshot = JSON.stringify(entry);
@@ -29248,6 +30095,11 @@ const _NetworkPlus = (function () {
     sanitizeNetworkPlusMetadata,
     createOutboundRowView,
     sanitizeClipboardRow,
+    isCredentialKey,
+    isCardNumber,
+    looksRandomToken,
+    redactSecretText,
+    sanitizeUrlPath,
     generateCurl,
     generateFetch,
     generatePowerShell,
@@ -29380,6 +30232,7 @@ const _NetworkPlus = (function () {
     escapeCsvField,
     formatRowsCsv,
     buildCsvPayload,
+    buildMarkdownTablePayload,
     HAR_WS_MESSAGE_IMPORT_LIMIT,
     applyHarWebSocketMessages,
     MIRROR_PROTOCOL_VERSION,

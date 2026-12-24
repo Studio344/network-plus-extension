@@ -21,7 +21,8 @@
     "store:screenshots": "node scripts/render-store-screenshots.js",
     "store:setup": "node scripts/setup-store-secrets.js",
     "audit:strict": "npm audit --audit-level=high",
-    "contract:check": "node scripts/check-coordinator-contract.js"
+    "contract:check": "node scripts/check-coordinator-contract.js",
+    "redaction:benchmark": "node scripts/redaction-benchmark.js"
   },
   "keywords": [
     "network debugging",
