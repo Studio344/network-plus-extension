@@ -104,4 +104,5 @@ The trade-off is permissions. This route needs `contents: write` in the one publ
 `pages: write` and `id-token: write` instead and cannot write to the repository. Switching is an owner choice: pin
 those two actions, replace the publish step, and set the Pages source to **GitHub Actions**.
 
-After the site is live, add its address to the README and the store listings, and add a changelog entry.
+After the site is live, add its address to the README and the store listings, and reword the changelog entry, which
+currently says the site is not published.
