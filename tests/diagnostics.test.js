@@ -217,12 +217,12 @@ describe('SAZ session timers', () => {
       ' />\r\n  <SessionFlags>\r\n    <SessionFlag N="x-processinfo" V="private.exe:4242" />\r\n' +
       '    <SessionFlag N="x-clientip" V="192.0.2.77" />\r\n  </SessionFlags>\r\n</Session>';
   };
-  const parse = (text) => np.parseSazSessionMetadata(encode(text));
+  const parse = (text) => np.parseSazSessionTimers(encode(text));
 
   test('gives the start, the duration and the phases', () => {
     const metadata = parse(timers());
     expect(metadata.startedDateTime).toBe('2026-03-02T09:00:00.100Z');
-    expect(metadata.time).toBeCloseTo(1860, 3);
+    expect(metadata.duration).toBeCloseTo(1860, 3);
     expect(metadata.timings).toEqual({ blocked: -1, dns: 1200, connect: 100, ssl: 60, send: 2, wait: 500, receive: 50 });
   });
 
@@ -238,9 +238,13 @@ describe('SAZ session timers', () => {
   test('unset and reversed timers stay unknown', () => {
     const unset = '0001-01-01T00:00:00';
     const metadata = parse(timers({ ClientDoneResponse: unset, ServerDoneResponse: unset, ServerBeginResponse: '2026-03-02T17:00:00+09:00' }));
-    expect(metadata.time).toBeNull();
+    expect(metadata.duration).toBe(-1);
     expect(metadata.timings).toMatchObject({ wait: -1, receive: -1 });
-    expect(parse(timers({ ClientBeginRequest: unset }))).toBeNull();
+    expect(parse(timers({ ClientBeginRequest: unset }))).toMatchObject({ startedDateTime: '', duration: -1 });
+  });
+
+  test('a client that left early gets the duration the server recorded', () => {
+    expect(parse(timers({ ClientDoneResponse: '0001-01-01T00:00:00' })).duration).toBeCloseTo(1853, 3);
   });
 
   test.each([
@@ -248,13 +252,13 @@ describe('SAZ session timers', () => {
     ['no XML', 'not xml at all'],
     ['an empty file', ''],
     ['an impossible date', timers({ ClientBeginRequest: '2026-99-99T00:00:00' })],
-  ])('%s gives no metadata', (_label, text) => {
-    expect(parse(text)).toBeNull();
+  ])('%s gives no start and no duration', (_label, text) => {
+    expect(parse(text)).toMatchObject({ startedDateTime: '', duration: -1 });
   });
 
   test('an entry takes its times from the metadata and stays as before without it', () => {
     const importTime = '2026-12-01T00:00:00.000Z';
-    const timed = np.createSazHarEntry(encode(CLIENT), encode(SERVER), importTime, parse(timers()));
+    const timed = np.createSazHarEntry(encode(CLIENT), encode(SERVER), importTime, encode(timers()));
     expect(timed).toMatchObject({ startedDateTime: '2026-03-02T09:00:00.100Z', timings: { dns: 1200, wait: 500 } });
     expect(timed.time).toBeCloseTo(1860, 3);
     expect(timed.overviewUnknownStart).toBeUndefined();
@@ -262,8 +266,35 @@ describe('SAZ session timers', () => {
     expect(idsOf([np.buildRowFromRequest(timed, 1)])).toEqual([['slow-dns']]);
     const untimed = np.createSazHarEntry(encode(CLIENT), encode(SERVER), importTime);
     expect(untimed).toMatchObject({
-      startedDateTime: importTime, time: 0, timings: {}, overviewUnknownStart: true, overviewUnknownDuration: true,
+      startedDateTime: importTime, time: 0, overviewUnknownStart: true, overviewUnknownDuration: true,
+      timings: { blocked: -1, dns: -1, connect: -1, ssl: -1, send: -1, wait: -1, receive: -1 },
     });
+  });
+
+  test('a one-sided session gets a cause only from the half that was recorded', () => {
+    const bad = encode('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    const entries = new Map([
+      ['raw/1_c.txt', encode(CLIENT)], ['raw/1_s.txt', new Uint8Array(0)],
+      ['raw/2_s.txt', bad],
+      ['raw/3_c.txt', encode(CLIENT)], ['raw/3_m.xml', encode(timers())],
+    ]);
+    const rows = np.listSazSessionIds(entries).map((id) => np.createSazRow(entries, id, '2026-12-01T00:00:00.000Z'));
+    expect(idsOf(rows)).toEqual([[], ['server-bad-gateway'], ['slow-dns']]);
+  });
+
+  test('a long wait names the server only when the duration is known', () => {
+    const unset = '0001-01-01T00:00:00';
+    const slow = {
+      DNSTime: '0',
+      ServerBeginResponse: '2026-03-02T18:00:07.4030000+09:00',
+      ServerDoneResponse: '2026-03-02T18:00:07.4530000+09:00',
+      ClientDoneResponse: '2026-03-02T18:00:07.4600000+09:00',
+    };
+    const diagnose = (overrides) => idsOf([np.buildRowFromRequest(
+      np.createSazHarEntry(encode(CLIENT), encode(SERVER), '2026-12-01T00:00:00.000Z', encode(timers({ ...slow, ...overrides }))), 1)])[0];
+    expect(diagnose({})).toEqual(['slow-server']);
+    expect(diagnose({ ClientBeginRequest: unset })).toEqual([]);
+    expect(diagnose({ ClientDoneResponse: unset, ServerDoneResponse: unset })).toEqual([]);
   });
 
   // Without timers every session has the import time, so nothing about their
@@ -282,17 +313,18 @@ describe('SAZ session timers', () => {
 
   const pair = { 'raw/1_c.txt': encode(CLIENT), 'raw/1_s.txt': encode(SERVER) };
 
-  test('metadata is extracted only on request', async () => {
+  test('metadata is left out when only the bodies are reread', async () => {
     const archive = fflate.zipSync({ ...pair, 'raw/1_m.xml': encode(timers()) });
-    expect([...(await np.extractBoundedSazEntries(fflate, archive)).keys()].sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
-    const extracted = await np.extractBoundedSazEntries(fflate, archive, { includeMetadata: true });
+    const bodies = await np.extractBoundedSazEntries(fflate, archive, { includeMetadata: false });
+    expect([...bodies.keys()].sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
+    const extracted = await np.extractBoundedSazEntries(fflate, archive);
     expect([...extracted.keys()].sort()).toEqual(['raw/1_c.txt', 'raw/1_m.xml', 'raw/1_s.txt']);
-    expect(np.parseSazSessionMetadata(extracted.get('raw/1_m.xml')).timings.dns).toBe(1200);
+    expect(np.parseSazSessionTimers(extracted.get('raw/1_m.xml')).timings.dns).toBe(1200);
   });
 
   test('oversized metadata is dropped and the sessions still import', async () => {
     const archive = fflate.zipSync({ 'raw/1_m.xml': encode(timers() + ' '.repeat(80 * 1024)), ...pair });
-    const extracted = await np.extractBoundedSazEntries(fflate, archive, { includeMetadata: true });
+    const extracted = await np.extractBoundedSazEntries(fflate, archive);
     expect([...extracted.keys()].sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
   });
 
@@ -301,7 +333,7 @@ describe('SAZ session timers', () => {
     const nameLength = 'raw/1_m.xml'.length;
     // 0xff opens a reserved deflate block type, which no decoder accepts.
     archive.fill(0xff, 30 + nameLength, 30 + nameLength + 24);
-    const extracted = await np.extractBoundedSazEntries(fflate, archive, { includeMetadata: true });
+    const extracted = await np.extractBoundedSazEntries(fflate, archive);
     expect([...extracted.keys()].sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
   });
 });

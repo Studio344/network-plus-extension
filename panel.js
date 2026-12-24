@@ -5542,6 +5542,7 @@ const _NetworkPlus = (function () {
     return String(left).localeCompare(String(right));
   }
 
+  // Pass { includeMetadata: false } to reread bodies alone.
   function extractBoundedSazEntries(fflate, sourceBytes, options) {
     return new Promise((resolve, reject) => {
       if (!fflate || !fflate.Unzip || !fflate.UnzipInflate) {
@@ -5623,21 +5624,14 @@ const _NetworkPlus = (function () {
           activeFileCount += 1;
           startedCount += 1;
           entry.ondata = (error, chunk, final) => {
-            if (settled || dropped) return;
+            if (settled) return;
             if (error) {
-              if (isMetadata) dropMetadata();
-              else fail('SAZ extraction failed.');
+              if (!isMetadata) fail('SAZ extraction failed.');
+              else if (!dropped) dropMetadata();
               return;
             }
-            if (isMetadata && chunk && chunk.length > 0) {
-              entryBytes += chunk.length;
-              metadataBytes += chunk.length;
-              if (entryBytes > MAX_SAZ_METADATA_BYTES || metadataBytes > MAX_SAZ_TOTAL_METADATA_BYTES) {
-                dropMetadata();
-                return;
-              }
-              chunks.push(chunk);
-            } else if (chunk && chunk.length > 0) {
+            // A dropped file may go on inflating, so it still counts below.
+            if (chunk && chunk.length > 0) {
               entryBytes += chunk.length;
               producedBytes += chunk.length;
               if (entryBytes > MAX_SAZ_ENTRY_BYTES) {
@@ -5648,9 +5642,17 @@ const _NetworkPlus = (function () {
                 fail('SAZ archive exceeds the 64 MiB total uncompressed limit.');
                 return;
               }
+              if (dropped) return;
+              if (isMetadata) {
+                metadataBytes += chunk.length;
+                if (entryBytes > MAX_SAZ_METADATA_BYTES || metadataBytes > MAX_SAZ_TOTAL_METADATA_BYTES) {
+                  dropMetadata();
+                  return;
+                }
+              }
               chunks.push(chunk);
             }
-            if (!final) return;
+            if (!final || dropped) return;
             const content = new Uint8Array(entryBytes);
             let offset = 0;
             for (const chunkPart of chunks) {
@@ -5708,7 +5710,7 @@ const _NetworkPlus = (function () {
 
         const parsedPath = parseSazEntryPath(entry.name);
         const isMetadata = parsedPath?.kind === 'm';
-        if (!parsedPath || (isMetadata && options?.includeMetadata !== true) ||
+        if (!parsedPath || (isMetadata && options?.includeMetadata === false) ||
             parsedPath.extension !== (isMetadata ? 'xml' : 'txt')) {
           terminateFile(entry);
           return;
@@ -5793,96 +5795,152 @@ const _NetworkPlus = (function () {
     return header ? header.value : '';
   }
 
-  // Fiddler writes up to seven fraction digits, and year 1 for a moment that
-  // never came. Returns epoch milliseconds, or NaN when the time is unknown.
-  function parseSazTimer(value) {
-    const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})?$/.exec(value);
-    if (!match || match[1].startsWith('0001-')) return NaN;
-    return Date.parse(match[1] + (match[3] || '')) + Number('0' + (match[2] || '')) * 1000;
+  // Fiddler writes a zero-byte file for the half of a session it never saw.
+  function hasSazPayload(bytes) {
+    return bytes instanceof Uint8Array && bytes.length > 0;
   }
 
-  // Reads the SessionTimers element of a SAZ metadata file and nothing else:
-  // the file also names processes and client addresses, which stay unread.
-  function parseSazSessionMetadata(bytes) {
-    if (!(bytes instanceof Uint8Array)) return null;
-    const element = /<SessionTimers\s[^<>]*>/.exec(new TextDecoder().decode(bytes));
-    if (!element) return null;
-    const timers = new Map(Array.from(
-      element[0].matchAll(/\s([A-Za-z]{1,40})=(?:"([^"]{0,64})"|'([^']{0,64})')/g),
-      (match) => [match[1], match[2] ?? match[3]],
-    ));
-    const timeOf = (name) => parseSazTimer(timers.get(name) || '');
-    const between = (from, to) => {
-      const elapsed = Math.round((timeOf(to) - timeOf(from)) * 1000) / 1000;
-      return elapsed >= 0 ? elapsed : null;
-    };
-    const lengthOf = (name) => (/^\d{1,9}$/.test(timers.get(name) || '') ? Number(timers.get(name)) : 0);
-    const start = timeOf('ClientBeginRequest');
-    if (!Number.isFinite(start)) return null;
-    // A HAR counts the TLS handshake as part of connect; 0 means a reused connection.
-    const ssl = lengthOf('HTTPSHandshakeTime');
+  // Fiddler timestamps carry 100 ns ticks and an offset. A timer that never
+  // fired is DateTime.MinValue (year 1); a time without an offset names no
+  // instant. Both read as null.
+  function parseSazTimestamp(value) {
+    const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(Z|[+-]\d{2}:\d{2})$/.exec(value || '');
+    if (!match || match[1].startsWith('0001-')) return null;
+    const epoch = Date.parse(match[1] + match[3]);
+    return Number.isFinite(epoch) ? { epoch, ticks: Number((match[2] || '').padEnd(7, '0')) } : null;
+  }
+
+  // Milliseconds between two timers, or -1 when either is missing or the
+  // clock was set back between them.
+  function getSazElapsed(from, to) {
+    if (!from || !to) return -1;
+    const elapsed = to.epoch - from.epoch + (to.ticks - from.ticks) / 10000;
+    return elapsed < 0 ? -1 : Math.round(elapsed * 10000) / 10000;
+  }
+
+  // Reads only the SessionTimers element of raw/N_m.xml. The rest of the file
+  // (session flags) names local processes, addresses and user comments, so it
+  // is never carried out of here. HAR's connect includes the TLS handshake,
+  // which Fiddler counts apart. Time spent inside Fiddler stays unaccounted
+  // instead of being given to a phase.
+  function parseSazSessionTimers(bytes) {
+    const attributes = new Map();
+    // Fiddler's element is under 1 KiB. The cap and the \b keep matching
+    // linear on hostile metadata, such as one endlessly repeated letter.
+    const element = hasSazPayload(bytes)
+      ? /<SessionTimers\s([^<>]{0,4096})>/.exec(new TextDecoder().decode(bytes)) : null;
+    for (const match of element ? element[1].matchAll(/\b([A-Za-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g) : []) {
+      attributes.set(match[1], match[2] ?? match[3]);
+    }
+    const at = (name) => parseSazTimestamp(attributes.get(name));
+    const milliseconds = (name) => /^\d{1,9}$/.test(attributes.get(name) || '') ? Number(attributes.get(name)) : 0;
+    const start = at('ClientBeginRequest');
+    const elapsed = getSazElapsed(start, at('ClientDoneResponse'));
+    // Fiddler writes 0 for a phase that did not happen, as on a reused
+    // connection. HAR says -1 for that.
+    const ssl = milliseconds('HTTPSHandshakeTime');
     return {
-      startedDateTime: new Date(start).toISOString(),
-      time: between('ClientBeginRequest', 'ClientDoneResponse') ?? between('ClientBeginRequest', 'ServerDoneResponse'),
+      startedDateTime: start ? new Date(start.epoch + Math.floor(start.ticks / 10000)).toISOString() : '',
+      // A client that left early has no end of its own; the server's counts.
+      duration: elapsed < 0 ? getSazElapsed(start, at('ServerDoneResponse')) : elapsed,
       timings: {
         blocked: -1,
-        dns: lengthOf('DNSTime') || -1,
-        connect: lengthOf('TCPConnectTime') + ssl || -1,
+        dns: milliseconds('DNSTime') || -1,
+        connect: milliseconds('TCPConnectTime') + ssl || -1,
         ssl: ssl || -1,
-        send: between('FiddlerBeginRequest', 'ServerGotRequest') ?? -1,
-        wait: between('ServerGotRequest', 'ServerBeginResponse') ?? -1,
-        receive: between('ServerBeginResponse', 'ServerDoneResponse') ?? -1,
+        send: getSazElapsed(at('FiddlerBeginRequest'), at('ServerGotRequest')),
+        wait: getSazElapsed(at('ServerGotRequest'), at('ServerBeginResponse')),
+        receive: getSazElapsed(at('ServerBeginResponse'), at('ServerDoneResponse')),
       },
     };
   }
 
-  function createSazHarEntry(clientBytes, serverBytes, startedDateTime, metadata) {
-    const client = parseSazHttpMessage(clientBytes);
-    const server = parseSazHttpMessage(serverBytes);
-    const requestParts = client.startLine.trim().split(/\s+/);
-    const responseParts = server.startLine.trim().split(/\s+/);
-    if (requestParts.length < 3) throw createImportError('SAZ request start line is invalid.');
-    if (responseParts.length < 2 || !/^\d{3}$/.test(responseParts[1])) {
-      throw createImportError('SAZ response start line is invalid.');
+  // Either half may be missing: an aborted request has no response, and a
+  // trimmed archive may have lost the request. What is missing stays empty.
+  function createSazHarEntry(clientBytes, serverBytes, startedDateTime, metadataBytes) {
+    const client = hasSazPayload(clientBytes) ? parseSazHttpMessage(clientBytes) : null;
+    const server = hasSazPayload(serverBytes) ? parseSazHttpMessage(serverBytes) : null;
+    if (!client && !server) throw createImportError('SAZ HTTP payload is invalid.');
+    const request = { method: '', url: '', httpVersion: '', headers: [], postData: null, bodySize: -1 };
+    if (client) {
+      const requestParts = client.startLine.trim().split(/\s+/);
+      if (requestParts.length < 3) throw createImportError('SAZ request start line is invalid.');
+      request.method = requestParts.shift();
+      request.httpVersion = requestParts.pop();
+      request.url = requestParts.join(' ');
+      if (!request.method || !request.url || !request.httpVersion) {
+        throw createImportError('SAZ request start line is invalid.');
+      }
+      request.headers = client.headers;
+      if (client.body) {
+        request.postData = { mimeType: getNormalizedHeaderValue(client.headers, 'content-type'), text: client.body };
+      }
+      const requestBodyBoundary = findHttpHeaderBodySplit(clientBytes);
+      if (requestBodyBoundary >= 0) request.bodySize = clientBytes.length - requestBodyBoundary - 4;
     }
-    const method = requestParts.shift();
-    const httpVersion = requestParts.pop();
-    const url = requestParts.join(' ');
-    if (!method || !url || !httpVersion) throw createImportError('SAZ request start line is invalid.');
-    const responseHttpVersion = responseParts.shift();
-    const status = Number(responseParts.shift());
-    const statusText = responseParts.join(' ');
-    const mimeType = getNormalizedHeaderValue(server.headers, 'content-type').split(';')[0];
-    const bodySize = getUtf8ByteLength(server.body);
-    const requestBodyBoundary = findHttpHeaderBodySplit(clientBytes);
+    // A row shows one protocol, so the half that exists names it for both.
+    const response = {
+      status: 0, statusText: '', httpVersion: request.httpVersion, headers: [], content: { size: -1, mimeType: '' }, bodySize: -1,
+    };
+    if (server) {
+      const responseParts = server.startLine.trim().split(/\s+/);
+      if (responseParts.length < 2 || !/^\d{3}$/.test(responseParts[1])) {
+        throw createImportError('SAZ response start line is invalid.');
+      }
+      response.httpVersion = responseParts.shift();
+      response.status = Number(responseParts.shift());
+      response.statusText = responseParts.join(' ');
+      response.headers = server.headers;
+      response.bodySize = getUtf8ByteLength(server.body);
+      response.content = {
+        size: response.bodySize,
+        mimeType: getNormalizedHeaderValue(server.headers, 'content-type').split(';')[0],
+        text: server.body,
+      };
+      if (!client) request.httpVersion = response.httpVersion;
+    }
+    const timers = parseSazSessionTimers(metadataBytes);
     return {
-      startedDateTime: metadata ? metadata.startedDateTime : startedDateTime,
-      time: metadata?.time ?? 0,
-      ...(metadata ? {} : { overviewUnknownStart: true }),
-      ...(metadata && metadata.time !== null ? {} : { overviewUnknownDuration: true }),
-      request: {
-        method,
-        url,
-        httpVersion,
-        headers: client.headers,
-        postData: client.body ? { mimeType: getNormalizedHeaderValue(client.headers, 'content-type'), text: client.body } : null,
-        bodySize: requestBodyBoundary >= 0 ? clientBytes.length - requestBodyBoundary - 4 : -1,
-      },
-      response: {
-        status,
-        statusText,
-        httpVersion: responseHttpVersion,
-        headers: server.headers,
-        content: {
-          size: bodySize,
-          mimeType,
-          text: server.body,
-        },
-        bodySize,
-      },
-      timings: metadata ? metadata.timings : {},
+      startedDateTime: timers.startedDateTime || startedDateTime,
+      time: Math.max(0, timers.duration),
+      ...(timers.startedDateTime ? {} : { overviewUnknownStart: true }),
+      ...(timers.duration < 0 ? { overviewUnknownDuration: true } : {}),
+      request,
+      response,
+      timings: timers.timings,
       initiator: null,
     };
+  }
+
+  // The sessions an archive can show, oldest first. A lone half that is not
+  // HTTP leaves nothing to show, so only its own session is skipped; a
+  // malformed half of a complete session still fails the import.
+  function listSazSessionIds(extractedEntries) {
+    const ids = new Set(Array.from(extractedEntries.keys(), (key) => parseSazEntryPath(key)?.requestId).filter(Boolean));
+    return Array.from(ids).filter((id) => {
+      const [client, server] = ['c', 's'].map((kind) => extractedEntries.get(`raw/${id}_${kind}.txt`));
+      if (hasSazPayload(client) && hasSazPayload(server)) return true;
+      if (!hasSazPayload(client) && !hasSazPayload(server)) return false;
+      try {
+        createSazHarEntry(client, server, '');
+        return true;
+      } catch (error) {
+        if (error.name !== 'ImportError') throw error;
+        return false;
+      }
+    }).sort(compareSazRequestIds);
+  }
+
+  function createSazRow(extractedEntries, id, fallbackStart) {
+    const [client, server, metadata] = ['c.txt', 's.txt', 'm.xml'].map((name) => extractedEntries.get(`raw/${id}_${name}`));
+    const row = buildRowFromRequest(createSazHarEntry(client, server, fallbackStart, metadata), 0);
+    if (!hasSazPayload(server)) {
+      // Blank, like any row without a response yet: 0 would read as a status.
+      row.status = '';
+      row.responseContentState = 'unavailable';
+      row.responseContentReason = SAZ_RESPONSE_MISSING_REASON;
+    }
+    return row;
   }
 
   function classifyImportedResponseContent(entry) {
@@ -5998,6 +6056,7 @@ const _NetworkPlus = (function () {
     'Evicted from the bounded response-body cache; select or export to retry retrieval.';
   const IMPORT_BODY_MISSING_REASON =
     'Imported HAR does not include response content or an explicit zero body size.';
+  const SAZ_RESPONSE_MISSING_REASON = 'The SAZ capture has no response for this request.';
 
   function markUnfetchedRowsForNavigation(rows) {
     const markedRows = [];
@@ -6966,7 +7025,8 @@ const _NetworkPlus = (function () {
    * @returns {{ offsetPct: number, widthPct: number, segments: Array<{ label: string, pct: number }> }|null}
    */
   function computeWaterfallBar(row, range) {
-    if (!row || !range) return null;
+    // An unknown start holds the import time, which is no place on the axis.
+    if (!row || !range || row._overviewUnknownStart) return null;
     const rangeStart = Number.isFinite(range.start) ? range.start : 0;
     const rangeEnd = Number.isFinite(range.end) ? range.end : 0;
     const rangeTotal = rangeEnd - rangeStart;
@@ -7011,7 +7071,7 @@ const _NetworkPlus = (function () {
     let rangeStart = Infinity;
     let rangeEnd = -Infinity;
     for (const r of rows) {
-      if (Number.isFinite(r.clientStartEpoch) && r.clientStartEpoch > 0) {
+      if (!r._overviewUnknownStart && Number.isFinite(r.clientStartEpoch) && r.clientStartEpoch > 0) {
         if (r.clientStartEpoch < rangeStart) rangeStart = r.clientStartEpoch;
         const end = r.clientStartEpoch + (Number.isFinite(r.duration) ? r.duration : 0);
         if (end > rangeEnd) rangeEnd = end;
@@ -9342,6 +9402,10 @@ const _NetworkPlus = (function () {
       en: IMPORT_BODY_MISSING_REASON,
       ja: 'インポートした HAR にレスポンス内容も明示的なボディサイズ 0 も含まれていません。',
     },
+    reasonSazNoResponse: {
+      en: SAZ_RESPONSE_MISSING_REASON,
+      ja: 'この SAZ には、このリクエストに対するレスポンスが記録されていません。',
+    },
     reasonBodyRetrievalFailed: {
       en: BODY_RETRIEVAL_FAILED_REASON,
       ja: 'レスポンス内容の取得に失敗しました。',
@@ -11666,8 +11730,8 @@ const _NetworkPlus = (function () {
       ja: 'SAZ のレスポンス開始行が正しくありません。',
     },
     importReasonSazSessionsMissing: {
-      en: 'SAZ contains no complete HTTP sessions.',
-      ja: 'SAZ に完全な HTTP セッションがありません。',
+      en: 'SAZ contains no HTTP sessions.',
+      ja: 'SAZ に HTTP セッションがありません。',
     },
     importReasonTransferSuperseded: {
       en: 'The import transfer was superseded by a newer one.',
@@ -11861,6 +11925,7 @@ const _NetworkPlus = (function () {
     [NAVIGATION_BODY_UNAVAILABLE_REASON, 'reasonNavigationBodyUnavailable'],
     [BODY_EVICTED_REASON, 'reasonBodyEvicted'],
     [IMPORT_BODY_MISSING_REASON, 'reasonImportNoContent'],
+    [SAZ_RESPONSE_MISSING_REASON, 'reasonSazNoResponse'],
     [BODY_RETRIEVAL_FAILED_REASON, 'reasonBodyRetrievalFailed'],
     [HAR_EXPLICIT_RESPONSE_REASON, 'reasonHarExplicitResponse'],
     [BODY_UNAVAILABLE_REASON, 'reasonBodyUnavailable'],
@@ -16784,7 +16849,8 @@ const _NetworkPlus = (function () {
     timingTitle.className = 'kv-group-heading';
     resTimingPane.appendChild(timingTitle);
 
-    const plan = planTimingTable(row.timings, row.duration);
+    // Phases without a known duration total their own sum, never 0 ms.
+    const plan = planTimingTable(row.timings, row._overviewUnknownDuration ? undefined : row.duration);
     // Nothing reported: one line says so, instead of seven rows that each say
     // "not reported" under a bar that is 100% unaccounted. The guide stays,
     // since it is what explains the phases the capture would have listed.
@@ -19463,7 +19529,7 @@ const _NetworkPlus = (function () {
           if (!current()) return;
           try {
             if (group[0]._responseSearchSource.id) {
-              const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()));
+              const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
               for (const row of group) {
                 if (!current()) return;
                 const { id } = row._responseSearchSource;
@@ -23569,7 +23635,7 @@ const _NetworkPlus = (function () {
     }
     if (row._responseSearchSource?.id) {
       const { file, id } = row._responseSearchSource;
-      const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()));
+      const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
       if (!isCurrent()) return {};
       const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime);
       return { content: entry.response.content?.text, encoding: entry.response.content?.encoding };
@@ -27786,42 +27852,27 @@ const _NetworkPlus = (function () {
           throw createImportError('SAZ decompression support is unavailable.');
         }
         const sourceBytes = new Uint8Array(await file.arrayBuffer());
-        const extractedEntries = await extractBoundedSazEntries(window.fflate, sourceBytes, { includeMetadata: true });
-        const requestIds = new Set();
-        for (const key of extractedEntries.keys()) {
-          const parsedPath = parseSazEntryPath(key);
-          if (parsedPath) requestIds.add(parsedPath.requestId);
-        }
-        const completeIds = Array.from(requestIds)
-          .filter((id) =>
-            extractedEntries.has(`raw/${id}_c.txt`) &&
-            extractedEntries.has(`raw/${id}_s.txt`))
-          .sort(compareSazRequestIds);
-        if (completeIds.length === 0) throw createImportError('SAZ contains no complete HTTP sessions.');
+        const extractedEntries = await extractBoundedSazEntries(window.fflate, sourceBytes);
+        const sessionIds = listSazSessionIds(extractedEntries);
+        if (sessionIds.length === 0) throw createImportError('SAZ contains no HTTP sessions.');
 
         const importPlan = planImportRetention(
-          completeIds.length,
+          sessionIds.length,
           state.retention.requestLimit,
           state.retention.unlimited,
         );
         const rows = [];
         const startedDateTime = new Date().toISOString();
-        for (let index = importPlan.startIndex; index < completeIds.length; index++) {
-          const id = completeIds[index];
-          const entry = createSazHarEntry(
-            extractedEntries.get(`raw/${id}_c.txt`),
-            extractedEntries.get(`raw/${id}_s.txt`),
-            startedDateTime,
-            parseSazSessionMetadata(extractedEntries.get(`raw/${id}_m.xml`)),
-          );
-          const row = buildRowFromRequest(entry, 0);
-          row._responseSearchSource = { file, id };
+        for (let index = importPlan.startIndex; index < sessionIds.length; index++) {
+          const id = sessionIds[index];
+          const row = createSazRow(extractedEntries, id, startedDateTime);
+          if (row.responseContentReason !== SAZ_RESPONSE_MISSING_REASON) row._responseSearchSource = { file, id };
           if (isWebSocketRow(row)) row._wsArchive = true;
           rows.push(row);
         }
         return {
           format: 'SAZ',
-          totalCount: completeIds.length,
+          totalCount: sessionIds.length,
           skippedCount: importPlan.skippedCount,
           rows,
         };
@@ -30635,8 +30686,10 @@ const _NetworkPlus = (function () {
     getRowHeaderColumnValue,
     saveCustomHeaderColumnName,
     loadCustomHeaderColumnName,
+    parseSazSessionTimers,
     createSazHarEntry,
-    parseSazSessionMetadata,
+    listSazSessionIds,
+    createSazRow,
     classifyImportedResponseContent,
     describeResponseContentState,
     getUtf8ByteLength,

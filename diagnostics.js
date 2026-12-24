@@ -330,7 +330,8 @@
     const wait = getPhase(row, 'wait');
     if (dns >= SLOW_DNS_MS) add('slow-dns', dns);
     if (connect >= SLOW_CONNECT_MS) add('slow-connect', connect);
-    if (wait >= SLOW_SERVER_MS && wait >= row.duration * WAIT_SHARE) add('slow-server', wait);
+    // An unknown duration is stored as 0, which any wait would exceed.
+    if (!row._overviewUnknownDuration && wait >= SLOW_SERVER_MS && wait >= row.duration * WAIT_SHARE) add('slow-server', wait);
     return findings;
   }
 
