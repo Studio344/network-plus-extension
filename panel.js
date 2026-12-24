@@ -5740,14 +5740,21 @@ const _NetworkPlus = (function () {
     };
   }
 
-  // A lone half has no other half to confirm that it is HTTP, so it must name
-  // an HTTP version and end its lines with CRLF. Other text would be split into
-  // a method, URL, protocol, status text or kept header, and sanitized output
-  // would then show what it redacts in a header of its own.
-  function isLoneSazHalfHttp(message, version) {
-    return /^HTTP\/\d(?:\.\d)?$/i.test(version) &&
-      ![message.startLine, ...message.headers.flatMap((header) => [header.name, header.value])]
-        .some((text) => /[\r\n]/.test(text));
+  const LONE_SAZ_REQUEST_LINE_PATTERN = /^[\w!#$%&'*+.^`|~-]+ \S+ HTTP\/\d(?:\.\d)?$/i;
+  const LONE_SAZ_STATUS_LINE_PATTERN = /^HTTP\/\d(?:\.\d)? \d{3}(?: |$)/i;
+
+  // A lone half has no other half to confirm that it is HTTP, so every line up
+  // to its blank line must have the exact form of one. The parser is lenient:
+  // it would turn loose text into a method, URL, protocol, status text, header
+  // name or kept value, where sanitized output shows any text that does not
+  // look like a secret. The lines are read again because it also trims them.
+  function isLoneSazHalfHttp(bytes, startLinePattern) {
+    const head = bytes.subarray(0, Math.max(0, findHttpHeaderBodySplit(bytes)));
+    return new TextDecoder().decode(head).split('\r\n').every((line, index) =>
+      // The parser skips HTTP/2 pseudo-headers, the names that open with a colon.
+      (index ? /^:?[\w!#$%&'*+.^`|~-]+:/ : startLinePattern).test(line) &&
+      // No bare CR or LF, nor any other control character or line separator.
+      !/[^\t -~\xa0-\u2027\u202a-\uffff]/.test(line));
   }
 
   // Either half may be missing: an aborted request has no response, and a
@@ -5759,7 +5766,7 @@ const _NetworkPlus = (function () {
     const request = { method: '', url: '', httpVersion: '', headers: [], postData: null, bodySize: -1 };
     if (client) {
       const requestParts = client.startLine.trim().split(/\s+/);
-      if (requestParts.length < 3 || (!server && !isLoneSazHalfHttp(client, requestParts.at(-1)))) {
+      if (requestParts.length < 3 || (!server && !isLoneSazHalfHttp(clientBytes, LONE_SAZ_REQUEST_LINE_PATTERN))) {
         throw createImportError('SAZ request start line is invalid.');
       }
       request.method = requestParts.shift();
@@ -5782,7 +5789,7 @@ const _NetworkPlus = (function () {
     if (server) {
       const responseParts = server.startLine.trim().split(/\s+/);
       if (responseParts.length < 2 || !/^\d{3}$/.test(responseParts[1]) ||
-          (!client && !isLoneSazHalfHttp(server, responseParts[0]))) {
+          (!client && !isLoneSazHalfHttp(serverBytes, LONE_SAZ_STATUS_LINE_PATTERN))) {
         throw createImportError('SAZ response start line is invalid.');
       }
       response.httpVersion = responseParts.shift();

@@ -166,13 +166,35 @@ describe('one-sided SAZ sessions', () => {
   test.each([
     ['c', 'CONNECT api.example.test:443 HTTP/1.1', 'HTTP/1.1'],
     ['c', 'GET https://api.example.test/ HTTP/2', 'HTTP/2'],
-    ['c', 'GET https://api.example.test/a b HTTP/1.0', 'HTTP/1.0'],
+    ['c', 'GET https://api.example.test/日本 HTTP/1.0', 'HTTP/1.0'],
     ['s', 'HTTP/2 204', 'HTTP/2'],
+    ['s', 'HTTP/1.1 200 ', 'HTTP/1.1'],
     ['s', 'http/1.1 404 Not Found', 'HTTP/1.1'],
   ])('keep a lone %s half that starts with "%s"', (kind, startLine, protocol) => {
-    const entries = new Map([[`raw/1_${kind}.txt`, strToU8(startLine + '\r\nX-Folded: a\r\n b\r\n\r\n')]]);
+    // An empty value, a tab and text beyond ASCII are valid HTTP. The parser
+    // skips the pseudo-header, so nothing of it can show.
+    const head = startLine + '\r\n:authority: api.example.test\r\nX-Empty:\r\nX-Note: a\tb é 日本\r\n\r\n';
+    const entries = new Map([[`raw/1_${kind}.txt`, strToU8(head)]]);
     expect(np.listSazSessionIds(entries)).toEqual(['1']);
-    expect(np.createSazRow(entries, '1', IMPORTED_AT).protocol).toBe(protocol);
+    const row = np.createSazRow(entries, '1', IMPORTED_AT);
+    expect(row.protocol).toBe(protocol);
+    expect(kind === 'c' ? row.requestHeaders : row.responseHeaders).toEqual([
+      { name: 'X-Empty', value: '' }, { name: 'X-Note', value: 'a\tb é 日本' },
+    ]);
+  });
+
+  test('hold only a lone half to the exact form of HTTP', () => {
+    // In a complete session such a line must not fail the whole import.
+    const client = strToU8('GET https://api.example.test/a b h2\r\nX-Folded: a\r\n b\r\nno colon\r\n\r\n');
+    const server = strToU8('h2 200 OK\r\nServer : odd\nend');
+    const entries = new Map([
+      ['raw/1_c.txt', client], ['raw/1_s.txt', server], ['raw/2_c.txt', client], ['raw/3_s.txt', server],
+    ]);
+    expect(np.listSazSessionIds(entries)).toEqual(['1']);
+    const row = np.createSazRow(entries, '1', IMPORTED_AT);
+    expect([row.method, row.url, row.status]).toEqual(['GET', 'https://api.example.test/a b', 200]);
+    expect(row.requestHeaders).toEqual([{ name: 'X-Folded', value: 'a b' }]);
+    expect(row.responseHeaders).toEqual([{ name: 'Server', value: 'odd\nend' }]);
   });
 
   test('translate the missing-response reason only for display', () => {
@@ -274,19 +296,30 @@ describe('SAZ redaction', () => {
   });
 
   // A short credential has no shape to detect. It stays out of sanitized
-  // output only because it sits in a header, so text that is not split into
-  // headers must not become a method, protocol, status text or URL instead.
+  // output only because it sits in the value of its own header, so loose text
+  // must not become a method, URL, protocol, status text or header name, or
+  // the end of a header that is kept.
   const PASSWORD = 'hunter2pw';
   const REQUEST = 'GET https://api.example.test/ HTTP/1.1';
+  const RESPONSE = 'HTTP/1.1 200 OK';
   test.each([
     ['a request without an HTTP version', 'c', 'GET https://api.example.test/cb?code=1 ' + PASSWORD + '\r\n\r\n'],
+    ['a request with text after its URL', 'c', 'GET https://api.example.test/ X-Api-User: ' + PASSWORD + ' HTTP/1.1\r\n\r\n'],
+    ['a request with a header as its method', 'c', 'X-Api-User:' + PASSWORD + ' https://api.example.test/ HTTP/1.1\r\n\r\n'],
     ['a request with LF line ends', 'c', REQUEST + '\nX-Api-User: ' + PASSWORD + '\n\n'],
     ['a request with LF line ends that ends in a version', 'c', REQUEST + '\nX-Api-User: ' + PASSWORD + '\nVia: HTTP/1.1'],
     ['a request with an LF inside a kept header', 'c', REQUEST + '\r\nX-Request-Id: 7b1e\nX-Api-User: ' + PASSWORD + '\r\n\r\n'],
     ['a request with a CR inside a kept header', 'c', REQUEST + '\r\nX-Request-Id: 7b1e\rX-Api-User: ' + PASSWORD + '\r\n\r\n'],
+    ['a request with an LF before a kept value', 'c', REQUEST + '\r\nAccept:\nX-Api-User: ' + PASSWORD + '\r\n\r\n'],
+    ['a request with an LF inside a header name', 'c', REQUEST + '\r\n' + PASSWORD + '\nX-Request-Id: 7b1e\r\n\r\n'],
     ['a response without an HTTP version', 's', PASSWORD + ' 200 OK\r\n\r\n'],
-    ['a response with LF line ends', 's', 'HTTP/1.1 200 OK\nX-Api-User: ' + PASSWORD + '\n\nbody'],
-    ['a response with an LF inside a kept header', 's', 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\nX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
+    ['a response with LF line ends', 's', RESPONSE + '\nX-Api-User: ' + PASSWORD + '\n\nbody'],
+    ['a response with a vertical tab in its first line', 's', RESPONSE + '\vX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
+    ['a response with an LF inside a kept header', 's', RESPONSE + '\r\nContent-Type: text/plain\nX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
+    ['a response with a header that has no colon', 's', RESPONSE + '\r\nVary: a\r\nX-Api-User\r\n ' + PASSWORD + '\r\n\r\nbody'],
+    ['a response with an LF for its blank line', 's', RESPONSE + '\r\nVary: a\r\n\n' + PASSWORD + ': body\r\n\r\n'],
+    ['a response with a space in its blank line', 's', RESPONSE + '\r\nVary: a\r\n \r\n' + PASSWORD + ': body\r\n\r\n'],
+    ['a response without a blank line', 's', RESPONSE + '\r\nVary: a\r\n' + PASSWORD + ': body'],
   ])('keeps %s out when it has no other half', (_label, kind, text) => {
     const entries = new Map([[`raw/1_${kind}.txt`, strToU8(text)], ['raw/2_c.txt', strToU8(REQUEST + '\r\n\r\n')]]);
     const rows = np.listSazSessionIds(entries).map((id) => np.createSazRow(entries, id, IMPORTED_AT));
