@@ -524,10 +524,10 @@ browserTest(
           panels: { openResource() {} },
         },
       };
-      window.__emit = (id) => window.__live({
+      window.__emit = (id, url) => window.__live({
         startedDateTime: new Date(1767225600000 + id).toISOString(),
         time: 1,
-        request: { method: 'GET', url: 'https://example.test/live/' + id, headers: [] },
+        request: { method: 'GET', url: url || 'https://example.test/live/' + id, headers: [] },
         response: { status: 200, statusText: '', httpVersion: 'h2', headers: [], bodySize: 0, content: { size: 0, mimeType: 'text/plain' } },
         timings: { wait: 1 },
         getContent: (done) => done('', ''),
@@ -552,6 +552,22 @@ browserTest(
       `);
       await waitFor(page, `window.__emitted && document.getElementById('searchCount').textContent === '1 match'`);
       await waitFor(page, `__t.visible().at(-1) === 20200`);
+
+      // A pattern that matched until a long URL arrived: the rows painted as
+      // matches are painted again, and the new row still shows.
+      await inPage(`
+        document.getElementById('searchOptRegexBtn').click();
+        const input = document.querySelector('.search-keyword-input');
+        input.value = '(?:(a)|(b))*(~|/20200$)';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      `);
+      await waitFor(page, `document.getElementById('searchCount').textContent === '1 match'`);
+      const marked = `return document.getElementById('tbody').innerHTML.includes('Matches search keyword')`;
+      expect(await inPage(marked)).toBe(true);
+      await inPage(`__emit(20201, 'data:text/plain,' + 'a'.repeat(4000000)); await __t.settle();`);
+      await waitFor(page, `document.getElementById('searchPanelNotice').textContent.startsWith('The search failed')`);
+      await waitFor(page, `__t.ids().at(-1) === 20201`);
+      expect(await inPage(marked)).toBe(false);
     });
   },
   TEST_TIMEOUT_MS,

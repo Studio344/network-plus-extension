@@ -4403,6 +4403,17 @@ const _NetworkPlus = (function () {
     return result;
   }
 
+  // regex.exec, or null where the pattern exhausts the engine's stack on a
+  // very long text: that text then goes without highlights.
+  function execWithinStack(regex, text) {
+    try {
+      return regex.exec(text);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return null;
+    }
+  }
+
   function planKeywordHighlights(text, keywords, options) {
     const source = text == null ? '' : String(text);
     if (!source || !Array.isArray(keywords) || keywords.length === 0) return [];
@@ -4430,7 +4441,7 @@ const _NetworkPlus = (function () {
       const regex = compiled.regex;
       regex.lastIndex = 0;
       let match;
-      while ((match = regex.exec(source)) !== null) {
+      while ((match = execWithinStack(regex, source)) !== null) {
         if (match[0].length === 0) {
           // Zero-length regex matches (e.g. `a*`) would loop forever and
           // highlight nothing useful — skip and advance.
@@ -7914,6 +7925,7 @@ const _NetworkPlus = (function () {
   function clearStoredRows() {
     state.search.fullResponses?.controller.abort();
     state.search.fullResponses = null;
+    state.search.failedKey = null;
     removeRowsFromState(state.rows.slice(), false);
     state.filteredRows = [];
     state.requestScopeRows = null;
@@ -21037,7 +21049,10 @@ const _NetworkPlus = (function () {
   function refreshSearchAndRepaintStaleRows(changedRows) {
     const search = state.search;
     const previousCurrentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
+    const hadFailed = hasSearchFailed();
     refreshSearchMatches();
+    // Every painted match is out of date once the search gives up.
+    if (!hadFailed && hasSearchFailed()) return -1;
     const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
     const candidates = new Set([...changedRows, ...search.repaintCandidates]);
     search.repaintCandidates.clear();
@@ -27690,7 +27705,9 @@ const _NetworkPlus = (function () {
     function executeSearch() {
       const srch = state.search;
       srch.run += 1;
+      srch.failedKey = null;
       const run = srch.run;
+      const key = getSearchRenderKey(srch);
       if (!srch.preparing && !needsSlicedSearch()) {
         applySearch();
         return;
@@ -27700,6 +27717,9 @@ const _NetworkPlus = (function () {
       prepareSearchAnswers(() => run === srch.run).catch((error) => {
         if (run !== srch.run) return false;
         srch.preparing = false;
+        // Typing changes the keywords before their search starts; the failure
+        // belongs to the search that ran, and the new one follows.
+        if (key !== getSearchRenderKey(srch)) return false;
         markSearchFailed(error);
         return true;
       }).then((ready) => {

@@ -8575,6 +8575,11 @@ describe('search options (case / regex / whole word)', () => {
 
     // Invalid regex keyword contributes nothing instead of throwing.
     expect(np.planKeywordHighlights('abc', [{ query: '(', colorIdx: 0 }], OPTS({ regex: true }))).toEqual([]);
+    // A pattern that exhausts the regex engine drops its own highlights only.
+    const long = 'b' + 'a'.repeat(4000000);
+    expect(() => /(?:(a)|(b))*~/g.exec(long)).toThrow(RangeError);
+    expect(np.planKeywordHighlights(long, [{ query: '(?:(a)|(b))*~', colorIdx: 0 }, { query: '^b', colorIdx: 1 }], OPTS({ regex: true }))
+      .map((h) => [h.start, h.end, h.colorIdx])).toEqual([[0, 1, 1]]);
   });
 
   test('deepSearchMatch honors the options across scopes', () => {
