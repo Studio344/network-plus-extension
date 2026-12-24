@@ -185,7 +185,7 @@ async function connectCdp(webSocketUrl) {
         socket.close();
       });
     },
-    send: (method, params = {}) =>
+    send: (method, params = {}, timeoutMs = CDP_COMMAND_TIMEOUT_MS) =>
       new Promise((resolve, reject) => {
         if (socket.readyState !== WebSocket.OPEN) {
           reject(new Error('Cannot send ' + method + ' because the CDP WebSocket is not open.'));
@@ -195,7 +195,7 @@ async function connectCdp(webSocketUrl) {
         const timeout = setTimeout(() => {
           pending.delete(id);
           reject(new Error('Timed out waiting for CDP command ' + method + '.'));
-        }, CDP_COMMAND_TIMEOUT_MS);
+        }, timeoutMs);
         pending.set(id, {
           reject: (error) => {
             clearTimeout(timeout);
@@ -404,6 +404,7 @@ module.exports = {
   stopBrowser,
   removeProfileDirectory,
   startBrowserSession,
+  waitForPanelReady,
   launchPanelPage,
   panelUrlWithQuery,
 };

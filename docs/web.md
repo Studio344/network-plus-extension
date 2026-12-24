@@ -14,7 +14,7 @@ checks are unverified and no screenshots exist. **Not published.** GitHub Pages 
 | In the site | Source | Notes |
 | --- | --- | --- |
 | `index.html` | `panel.html` plus `web/landing.html` | The build adds a content security policy, the web stylesheet, the landing markup and three script tags, and replaces the page title. Nothing else in `panel.html` changes. |
-| `panel.js`, `panel.css`, `payload-search.js`, `vendor/fflate.js`, `icons/`, `assets/` | The extension's own files | Copied byte for byte. There is one copy of the panel in Git. |
+| `panel.js`, `panel.css`, `payload-search.js`, `diagnostics.js`, `vendor/fflate.js`, `icons/`, `assets/` | The extension's own files | Copied byte for byte. There is one copy of the panel in Git. |
 | `web-boot.js` | `web/web-boot.js` | Runs before `panel.js`. Provides the `chrome` name the panel expects and selects its saved-capture mode (`?view=offline`). |
 | `web-app.js`, `web.css` | `web/` | Landing, language switch, drag and drop, and file intake. |
 | `trace-import.js` | `web/trace-import.js` | Converts a Playwright `trace.zip` to HAR in memory. |

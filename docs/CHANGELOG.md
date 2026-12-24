@@ -4,10 +4,16 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- ✨ **Fiddler SAZ times** — Show the start time, duration and timing phases Fiddler recorded for each imported session, instead of unknown times.
+- 🐛 **One-sided SAZ sessions** — Keep sessions that have only a request or only a response, such as aborted requests, instead of dropping them or failing the import.
 - 🔒 **Sanitized output** — Redacts tokens, API keys, card numbers and random secrets by shape in URL paths, JSON bodies and every copy; keeps error codes, request IDs and api-version.
+- ✨ **Likely cause in the details** — Name the likely cause of a failed or slow request, such as DNS, TLS, proxy, CORS, sign-in, timeout or 5xx, with its evidence and a next step.
+- ✨ **More kept on import** — Keep the initiator, resource type and redirect target of a HAR.
 - ✨ **Network+ Web** — Add a web build of the panel that opens HAR, SAZ and Playwright trace files in the browser without uploading them; not published yet.
 - 🐛 **Find in a body** — Ctrl/Cmd+F after clicking inside a Body or Raw pane now searches that pane instead of opening request search.
   - Why: a click on body text left focus on the page, so the shortcut could not tell which pane was in use.
+- ⚡ **Large captures** — Open, scroll, search and sort HAR files of about 1 GB or a million requests; a file of 50,000 requests could be refused before.
+  - Why: the page held every row at once, and an import could keep no more than 256 MiB of request data.
 
 ## v1.21.0 - 2026-12-08
 

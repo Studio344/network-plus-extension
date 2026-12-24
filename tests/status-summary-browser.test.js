@@ -565,6 +565,7 @@ function createInstrumentedPanelFixture() {
   fs.copyFileSync(path.join(repositoryRoot, 'panel.html'), path.join(fixtureDirectory, 'panel.html'));
   fs.copyFileSync(path.join(repositoryRoot, 'panel.css'), path.join(fixtureDirectory, 'panel.css'));
   fs.copyFileSync(path.join(repositoryRoot, 'payload-search.js'), path.join(fixtureDirectory, 'payload-search.js'));
+  fs.copyFileSync(path.join(repositoryRoot, 'diagnostics.js'), path.join(fixtureDirectory, 'diagnostics.js'));
   fs.copyFileSync(path.join(repositoryRoot, 'vendor', 'fflate.js'), path.join(vendorDirectory, 'fflate.js'));
 
   const panelSource = fs.readFileSync(path.join(repositoryRoot, 'panel.js'), 'utf8');
@@ -1939,6 +1940,15 @@ browserTest(
 
           const tbody = document.querySelector('#tbody');
           const tableWrap = document.querySelector('#tableWrap');
+          // A list this long paints the rows near the viewport only.
+          const scrollGrid = (top) => {
+            tableWrap.scrollTop = top;
+            tableWrap.dispatchEvent(new Event('scroll'));
+          };
+          const paintedIds = () =>
+            Array.from(tbody.querySelectorAll('tr[data-row-id]'), (row) => Number(row.dataset.rowId));
+          const listedCount = () => Number(document.querySelector('#grid').getAttribute('aria-rowcount')) - 1;
+          scrollGrid(Math.floor(tableWrap.scrollHeight / 2));
           tbody.querySelector('tr[data-row-id="2500"]').click();
           // The first selection opens the details pane beside the list, which
           // narrows the list and re-plans its columns a frame later. Let that
@@ -1947,8 +1957,7 @@ browserTest(
           await settleFrames();
           const focusRow = tbody.querySelector('tr[data-row-id="2500"]');
           focusRow.focus({ preventScroll: true });
-          tableWrap.scrollTop = Math.floor(tableWrap.scrollHeight / 2);
-          tableWrap.dispatchEvent(new Event('scroll'));
+          scrollGrid(Math.floor(tableWrap.scrollHeight / 2));
           const scrollTopBefore = tableWrap.scrollTop;
           window.__networkPlusFocusedRow = focusRow;
           window.__networkPlusPrefetchStarted = [];
@@ -2000,16 +2009,14 @@ browserTest(
           window.setTimeout = originalSetTimeout;
           window.clearTimeout = originalClearTimeout;
 
-          const renderedRows = Array.from(tbody.querySelectorAll('tr[data-row-id]'));
-          const renderedIds = renderedRows.map((row) => Number(row.dataset.rowId));
+          const renderedIds = paintedIds();
           const firstBurst = {
             cleanupQueries,
             mutationBatches,
             maxWaitFallbacks: Array.from(heldFallbacks.values()),
-            rowCount: renderedRows.length,
-            uniqueRowCount: new Set(renderedIds).size,
-            firstRowId: renderedIds[0],
-            lastRowId: renderedIds.at(-1),
+            rowCount: listedCount(),
+            paintedInOrder: renderedIds.every((id, index) => index === 0 || renderedIds[index - 1] < id),
+            paintedCount: renderedIds.length,
             sameFocusedNode: tbody.querySelector('tr[data-row-id="2500"]') === window.__networkPlusFocusedRow,
             selectedRowId: tbody.querySelector('tr.selected')?.dataset.rowId || null,
             focusedRowId: document.activeElement?.closest?.('tr[data-row-id]')?.dataset.rowId || null,
@@ -2024,6 +2031,10 @@ browserTest(
               document.documentElement.scrollHeight > document.documentElement.clientHeight,
             prefetchedSourceIds: window.__networkPlusPrefetchStarted.slice(),
           };
+          scrollGrid(0);
+          firstBurst.firstRowId = paintedIds()[0];
+          scrollGrid(tableWrap.scrollHeight);
+          firstBurst.lastRowId = paintedIds().at(-1);
 
           document.querySelector('#settingsBtn').click();
           document.querySelector('#retentionUnlimited').checked = false;
@@ -2152,7 +2163,7 @@ browserTest(
             lastRenderedId: Number(renderedRows.at(-1)?.dataset.rowId),
             liveMutationCount: window.__networkPlusLiveMutationCount || 0,
             pendingCount: state.pendingLiveRows.length,
-            renderedCount: renderedRows.length,
+            listedCount: Number(document.querySelector('#grid').getAttribute('aria-rowcount')) - 1,
             retainedCount: state.rows.length,
           };
 
@@ -2427,7 +2438,7 @@ browserTest(
             { delay: 300, cancelled: true },
           ],
           rowCount: 5000,
-          uniqueRowCount: 5000,
+          paintedInOrder: true,
           firstRowId: 101,
           lastRowId: 5100,
           sameFocusedNode: true,
@@ -2440,7 +2451,10 @@ browserTest(
           prefetchedSourceIds: Array.from({ length: 100 }, (_, index) => 5001 + index),
         }),
       );
+      expect(result.firstBurst.paintedCount).toBeLessThan(200);
+      // The hundred evicted rows were above the reader, whose rows stay in place.
       expect(result.firstBurst.scrollTopAfter).toBeGreaterThan(0);
+      expect(result.firstBurst.scrollTopAfter).toBeLessThan(result.firstBurst.scrollTopBefore);
       expect(result.transientBurst).toEqual({
         rowCount: 100,
         firstRowId: 5201,
@@ -2472,7 +2486,7 @@ browserTest(
         lastRenderedId: 20000,
         liveMutationCount: 4,
         pendingCount: 0,
-        renderedCount: 5000,
+        listedCount: 5000,
         retainedCount: 5000,
       });
       expect(highWaterResult.unlimited).toEqual({

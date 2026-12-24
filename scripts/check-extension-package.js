@@ -48,6 +48,7 @@ const RUNTIME_FILES = Object.freeze([
   'background.js',
   'devtools.html',
   'devtools.js',
+  'diagnostics.js',
   'icons/icon128.png',
   'icons/icon16.png',
   'icons/icon48.png',
@@ -379,6 +380,7 @@ const validateExtension = (root, archiveFiles = RUNTIME_FILES) => {
   validateExactReferences(errors, 'panel.html scripts', panelHtml.scripts, [
     'vendor/fflate.js',
     'payload-search.js',
+    'diagnostics.js',
     'panel.js',
   ]);
   validateExactReferences(errors, 'panel.html stylesheets', panelHtml.stylesheets, ['panel.css']);

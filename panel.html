@@ -168,6 +168,7 @@
         <button id="detailsCloseBtn" class="details-close-btn" type="button" title="Close request details" data-i18n-title="titleDetailsClose" aria-label="Close request details" data-i18n-aria-label="titleDetailsClose">✕</button>
       </div>
       <div id="detailsSummary" class="details-summary" hidden></div>
+      <div id="detailsDiagnosis" class="details-diagnosis" role="group" aria-label="Diagnosis" data-i18n-aria-label="diagnosisRegionLabel" hidden></div>
       <div id="responseBodyIssue" class="response-body-issue" hidden>
         <div class="response-body-issue-text" role="status">
           <strong data-i18n="responseBodyIssueTitle">Could not read the response body</strong>
@@ -520,6 +521,7 @@
   </dialog>
   <script src="vendor/fflate.js"></script>
   <script src="payload-search.js"></script>
+  <script src="diagnostics.js"></script>
   <script src="panel.js"></script>
 </body>
 </html>

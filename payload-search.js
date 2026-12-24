@@ -93,7 +93,35 @@ function scanPayload({ data }) {
   self.postMessage(results);
 }
 
+// Searches the response bodies of HAR entries the panel has already validated,
+// reading their byte ranges in one go. Each entry gets one hit flag per rule;
+// a body that is encoded or absent comes back as its content object, because
+// decoding it needs the row's charset. Null asks the panel to read row by row.
+async function scanArchive({ data }) {
+  const { file, ranges, rules } = data;
+  let results;
+  try {
+    const start = ranges[0][0];
+    const bytes = new Uint8Array(await file.slice(start, ranges[ranges.length - 1][1]).arrayBuffer());
+    const decoder = new TextDecoder();
+    const regexes = rules.map(({ source, flags }) => new RegExp(source, flags));
+    results = ranges.map(([from, to]) => {
+      const content = JSON.parse(decoder.decode(bytes.subarray(from - start, to - start))).response.content;
+      if (typeof content?.text !== 'string' || content.encoding === 'base64') return content || {};
+      return regexes.map((regex) => {
+        regex.lastIndex = 0;
+        return regex.test(content.text);
+      });
+    });
+  } catch (_error) {
+    results = null;
+  }
+  self.postMessage(results);
+}
+
 const payloadSearch = Object.freeze({ splitWsJsonRecord, decodeWsJsonDisplayEscapes });
 if (typeof module !== 'undefined' && module.exports) module.exports = payloadSearch;
-else if (typeof document === 'undefined') self.onmessage = scanPayload;
+else if (typeof document === 'undefined') {
+  self.onmessage = (event) => (event.data.file ? scanArchive(event) : scanPayload(event));
+}
 else globalThis.NetworkPlusPayloadSearch = payloadSearch;

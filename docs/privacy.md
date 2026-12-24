@@ -1,6 +1,6 @@
 # Privacy notice for Network+ for DevTools
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ## Scope
 
@@ -60,7 +60,9 @@ Edit and resend sends a request only after the user chooses to send it. The dest
 
 The Keyboard Shortcuts dialog also provides `Copy safe support summary`. Network+ builds this summary only after that button is selected and copies only the packaged Network+ version, Microsoft Edge major version when identifiable (`unknown` in other browsers), coarse OS family, normalized theme and retention settings, recording and local-sample state, and color-scheme and reduced-motion preferences. It does not inspect or include captured traffic, captured or visible request counts, URLs, headers, cookies, bodies, search or filter values, storage contents, logs, the full user agent, identifiers, credentials, or file paths. The summary states that it excludes captured traffic and must be reviewed before posting.
 
-Imported HAR or SAZ files are processed locally and become part of the same bounded in-memory working set. Network+ does not upload imported files.
+The request details can name the likely cause of a failed or slow request. Fixed rules inside the extension work this out from the captured request on your device; nothing is sent to a service, and the finding is not stored.
+
+Imported HAR or SAZ files are processed locally and become part of the same bounded in-memory working set. Network+ does not upload imported files. From a HAR, Network+ also keeps the type of the initiator with one script or page URL, the resource type, and the redirect target. From the metadata files of a SAZ it reads only the session timers, not the process names or client addresses. Sanitized HAR redacts both URLs like any other URL, and leaves out everything after the path of the initiator URL.
 
 ## Network+ Web
 
