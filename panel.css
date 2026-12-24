@@ -412,6 +412,11 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .details-summary-status--3xx::before,.details-summary-status--4xx::before,.details-summary-status--5xx::before{content:'';display:inline-block;width:5px;height:5px;margin-right:6px;border-radius:50%;background:currentColor;vertical-align:middle}
 /* The header chip is a bordered pill; the trailing separator sits on the item before it, outside the pill. */
 .details-summary-chip{padding:0 6px;border:1px solid var(--border);border-radius:999px;background:var(--content-bg);color:var(--fg)}
+/* The likely cause of a failed or slow request, below the summary strip. Without a finding it takes no space. */
+.details-diagnosis{flex:0 0 auto;padding:3px 10px;border-bottom:1px solid var(--border);background:var(--surface);font-size:12px;line-height:18px;color:var(--text-muted);overflow-wrap:anywhere}
+.details-diagnosis-item{margin:0}
+.details-diagnosis-cause{font-weight:600;color:var(--fg)}
+.details-diagnosis-evidence{font-variant-numeric:tabular-nums}
 /* Before any selection: one line of guidance instead of two empty tab strips. */
 .inspector-empty{margin:0;padding:12px 10px;color:var(--text-muted);font-size:12px;line-height:1.5}
 .inspector-empty[hidden]{display:none}

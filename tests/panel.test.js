@@ -11152,6 +11152,8 @@ describe('atomic stream HAR protocol', () => {
     row.url += '?token=private-query-secret';
     row.requestHeaders = [{ name: 'Authorization', value: 'Bearer private-authorization-secret' }];
     row.requestPostData.params = [{ name: 'private-param', value: 'private-value' }];
+    row.initiator = { text: 'JS: app.js:3', url: 'https://cdn.example.test/app.js?sig=private-signature', lineNumber: 3, typeLabel: 'JS' };
+    row.redirectURL = '/next?code=private-code';
     const sent = [];
     const fetchBodyForRow = jest.fn();
     const host = np.createMirrorHostSession({ postMessage: (message) => sent.push(message), getRows: () => [row], isPaused: () => false, fetchBodyForRow });

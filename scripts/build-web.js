@@ -3,9 +3,10 @@
 // Assembles Network+ Web, the static site, into dist/web.
 //
 // The site is the extension's own panel served as a plain web page: panel.html
-// is the page, and panel.js, panel.css, payload-search.js and vendor/fflate.js
-// are copied byte for byte. Only web/ is specific to the site. Keeping a single
-// copy of the panel in Git means the web viewer cannot drift from the extension.
+// is the page, and panel.js, panel.css, payload-search.js, diagnostics.js and
+// vendor/fflate.js are copied byte for byte. Only web/ is specific to the site.
+// Keeping a single copy of the panel in Git means the web viewer cannot drift
+// from the extension.
 
 const fs = require('fs');
 const path = require('path');
@@ -15,6 +16,7 @@ const DEFAULT_OUT_DIR = path.join(ROOT, 'dist', 'web');
 
 // Copied unchanged from the extension. Paths are identical in the site.
 const PANEL_FILES = Object.freeze([
+  'diagnostics.js',
   'panel.css',
   'panel.js',
   'payload-search.js',

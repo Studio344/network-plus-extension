@@ -5,6 +5,8 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 ## Unreleased
 
 - 🔒 **Sanitized output** — Redacts tokens, API keys, card numbers and random secrets by shape in URL paths, JSON bodies and every copy; keeps error codes, request IDs and api-version.
+- ✨ **Likely cause in the details** — Name the likely cause of a failed or slow request, such as DNS, TLS, proxy, CORS, sign-in, timeout or 5xx, with its evidence and a next step.
+- ✨ **More kept on import** — Keep the initiator, resource type and redirect target of a HAR, and the start time, duration and phases of a Fiddler SAZ.
 - ✨ **Network+ Web** — Add a web build of the panel that opens HAR, SAZ and Playwright trace files in the browser without uploading them; not published yet.
 - 🐛 **Find in a body** — Ctrl/Cmd+F after clicking inside a Body or Raw pane now searches that pane instead of opening request search.
   - Why: a click on body text left focus on the page, so the shortcut could not tell which pane was in use.
