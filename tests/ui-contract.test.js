@@ -3760,7 +3760,16 @@ describe('search options and preference persistence contracts', () => {
     expect(js).toContain("focused.matches('.tab-btn[aria-selected=\"true\"]')");
     expect(js).toContain("document.getElementById(selectedTab.getAttribute('aria-controls'))");
     expect(js).toContain("typeof activePane._paneSearchOpen === 'function'");
-    expect(js).toContain('openPaneSearch(focused);');
+    expect(js).toContain('openPaneSearch(pointerPane ? null : focused);');
+  });
+
+  test('Ctrl+F falls back to the pane last pressed only while focus names nothing', () => {
+    expect(js).toContain("const pressedPane = target ? target.closest('.tab-pane, .ws-messages-panel') : null;");
+    expect(js).toContain("lastPointerPane = pressedPane || (scrollport ? scrollport.querySelector(':scope > .tab-pane.active') : null);");
+    expect(js).toContain('if (focusTarget !== input) returnFocus = focusTarget || null;');
+    expect(js).toContain('lastPointerPane.getClientRects().length > 0 &&');
+    expect(js).toContain('(!focused || focused === document.body || focused.contains(lastPointerPane))');
+    expect(js).toContain('const activePane = focusedTarget || pointerPane;');
   });
 
   test('keeps pane search closed and unfocusable until the shortcut opens it', () => {
