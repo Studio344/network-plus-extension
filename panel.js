@@ -5448,7 +5448,10 @@ const _NetworkPlus = (function () {
     return String(left).localeCompare(String(right));
   }
 
-  function extractBoundedSazEntries(fflate, sourceBytes) {
+  // Only the import reads times. A search or a body that re-opens the archive
+  // leaves the session metadata out: every inflated entry costs timer turns,
+  // and a search from the pop-out has 20 seconds for the whole archive.
+  function extractBoundedSazEntries(fflate, sourceBytes, { metadata = false } = {}) {
     return new Promise((resolve, reject) => {
       if (!fflate || !fflate.Unzip || !fflate.UnzipInflate) {
         reject(createImportError('SAZ decompression support is unavailable.'));
@@ -5596,7 +5599,8 @@ const _NetworkPlus = (function () {
         archiveBudget = budgetResult.state;
 
         const parsedPath = parseSazEntryPath(entry.name);
-        if (!parsedPath || parsedPath.extension !== (parsedPath.kind === 'm' ? 'xml' : 'txt')) {
+        if (!parsedPath || parsedPath.extension !== (parsedPath.kind === 'm' ? 'xml' : 'txt') ||
+            (parsedPath.kind === 'm' && !metadata)) {
           terminateFile(entry);
           return;
         }
@@ -5737,6 +5741,16 @@ const _NetworkPlus = (function () {
     };
   }
 
+  // A lone half has no other half to confirm that it is HTTP, so it must name
+  // an HTTP version and end its lines with CRLF. Other text would be split into
+  // a method, URL, protocol, status text or kept header, and sanitized output
+  // would then show what it redacts in a header of its own.
+  function isLoneSazHalfHttp(message, version) {
+    return /^HTTP\/\d(?:\.\d)?$/i.test(version) &&
+      ![message.startLine, ...message.headers.flatMap((header) => [header.name, header.value])]
+        .some((text) => /[\r\n]/.test(text));
+  }
+
   // Either half may be missing: an aborted request has no response, and a
   // trimmed archive may have lost the request. What is missing stays empty.
   function createSazHarEntry(clientBytes, serverBytes, startedDateTime, metadataBytes) {
@@ -5746,7 +5760,9 @@ const _NetworkPlus = (function () {
     const request = { method: '', url: '', httpVersion: '', headers: [], postData: null, bodySize: -1 };
     if (client) {
       const requestParts = client.startLine.trim().split(/\s+/);
-      if (requestParts.length < 3) throw createImportError('SAZ request start line is invalid.');
+      if (requestParts.length < 3 || (!server && !isLoneSazHalfHttp(client, requestParts.at(-1)))) {
+        throw createImportError('SAZ request start line is invalid.');
+      }
       request.method = requestParts.shift();
       request.httpVersion = requestParts.pop();
       request.url = requestParts.join(' ');
@@ -5766,7 +5782,8 @@ const _NetworkPlus = (function () {
     };
     if (server) {
       const responseParts = server.startLine.trim().split(/\s+/);
-      if (responseParts.length < 2 || !/^\d{3}$/.test(responseParts[1])) {
+      if (responseParts.length < 2 || !/^\d{3}$/.test(responseParts[1]) ||
+          (!client && !isLoneSazHalfHttp(server, responseParts[0]))) {
         throw createImportError('SAZ response start line is invalid.');
       }
       response.httpVersion = responseParts.shift();
@@ -16387,8 +16404,9 @@ const _NetworkPlus = (function () {
     timingTitle.className = 'kv-group-heading';
     resTimingPane.appendChild(timingTitle);
 
-    // Phases without a known duration total their own sum, never 0 ms.
-    const plan = planTimingTable(row.timings, row._overviewUnknownDuration ? undefined : row.duration);
+    // Phases without a known duration total their own sum, never 0 ms. A stream
+    // is marked unknown for the overview only: its recorded time is the total.
+    const plan = planTimingTable(row.timings, row._overviewUnknownDuration && !(row.duration > 0) ? undefined : row.duration);
     // Nothing reported: one line says so, instead of seven rows that each say
     // "not reported" under a bar that is 100% unaccounted. The guide stays,
     // since it is what explains the phases the capture would have listed.
@@ -27342,7 +27360,7 @@ const _NetworkPlus = (function () {
           throw createImportError('SAZ decompression support is unavailable.');
         }
         const sourceBytes = new Uint8Array(await file.arrayBuffer());
-        const extractedEntries = await extractBoundedSazEntries(window.fflate, sourceBytes);
+        const extractedEntries = await extractBoundedSazEntries(window.fflate, sourceBytes, { metadata: true });
         const sessionIds = listSazSessionIds(extractedEntries);
         if (sessionIds.length === 0) throw createImportError('SAZ contains no HTTP sessions.');
 

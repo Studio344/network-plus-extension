@@ -430,8 +430,12 @@ describe('Network+ Web in a real browser', () => {
         'the missing-response reason',
       );
       await shot('saz-one-sided');
+      // Its end was never recorded, so the phases total their own sum, not 0 ms.
+      const timingTotal = "document.querySelector('#res-timing .timing-duration.timing-row--total').textContent";
+      expect(await evaluate(browser.cdp, timingTotal)).toBe('2 ms');
       await evaluate(browser.cdp, "document.querySelectorAll('#tbody tr[data-row-id]')[0].click()");
       await waitUntil("document.getElementById('res-timing').textContent.includes('120 ms')", 'the recorded wait');
+      expect(await evaluate(browser.cdp, timingTotal)).toBe('250 ms');
 
       await evaluate(browser.cdp, "document.getElementById('exportHarBtn').click()");
       await waitUntil("document.getElementById('dataSafetyDialog').open", 'the export dialog');

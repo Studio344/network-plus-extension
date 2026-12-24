@@ -8543,6 +8543,7 @@ browserTest(
       const answer = (entry, messages) => Object.assign(entry, { time: 120,
         response: { status: 200, statusText: 'OK', httpVersion: 'HTTP/1.1', headers: [],
           content: { size: 0, mimeType: 'text/event-stream' } },
+        timings: { blocked: 1, send: 1, wait: 30, receive: 3 },
         _eventSourceMessages: messages });
       ${body}
     })()`, true);
@@ -8620,11 +8621,16 @@ browserTest(
         if (!await waitFor(() => view().length === 5 && !view().some((line) => line.includes('Open /fetch')), 4000)) {
           throw new Error('Not finished: ' + view());
         }
-        return { view: view(), duration: cell(byPath('/fetch'), 'duration'), quick: await events('/quick'),
+        // The phases end with the headers; the stream ran on for 1.23 s.
+        byPath('/fetch').click();
+        await waitFor(() => false, 60);
+        const total = document.querySelector('#res-timing .timing-duration.timing-row--total').textContent;
+        return { view: view(), duration: cell(byPath('/fetch'), 'duration'), total, quick: await events('/quick'),
           wrappers: window.__wrappers };
       `)).toEqual({
         view: ['SSE Open /earlier', 'SSE Closed /fetch', 'SSE Closed /source', 'SSE Closed /quick', 'SSE Error /failed'],
         duration: '1.23 s',
+        total: '1.23 s',
         quick: ['only one'],
         wrappers: [],
       });

@@ -11,9 +11,16 @@ const NO_RESPONSE = 'The SAZ capture has no response for this request.';
 const NO_PHASES = { blocked: -1, dns: -1, connect: -1, ssl: -1, send: -1, wait: -1, receive: -1 };
 
 const parseTimers = (timers) => np.parseSazSessionTimers(strToU8(sessionXml(1, timers)));
+// What the import does; every other reader leaves the metadata alone.
+const extract = (archive) => np.extractBoundedSazEntries(fflate, archive, { metadata: true });
+
+// Every copy the panel offers for these rows, in its sanitized form.
+const sanitizedCopies = (rows) => rows.flatMap((row) =>
+  ['summary', 'markdown', 'url', 'requestBody', 'responseBody', 'rawRequest', 'rawResponse', 'curl', 'fetch', 'powershell']
+    .map((action) => np.buildClipboardPayload(action, row, { mode: 'sanitized', responseBody: row.responseContent || '' }).text));
 
 async function readRows() {
-  const entries = await np.extractBoundedSazEntries(fflate, buildSaz());
+  const entries = await extract(buildSaz());
   return [1, 2, 3, 4].map((id) => np.createSazRow(entries, id, IMPORTED_AT));
 }
 
@@ -132,7 +139,7 @@ describe('one-sided SAZ sessions', () => {
   });
 
   test('list every session with a readable half, in capture order', async () => {
-    const entries = await np.extractBoundedSazEntries(fflate, buildSaz());
+    const entries = await extract(buildSaz());
     expect(np.listSazSessionIds(entries)).toEqual(['1', '2', '3', '4']);
     const text = (value) => strToU8(value + '\r\n\r\n');
     const mixed = new Map([
@@ -156,6 +163,18 @@ describe('one-sided SAZ sessions', () => {
     expect(() => np.createSazHarEntry(new Uint8Array(0), undefined, IMPORTED_AT)).toThrow('SAZ HTTP payload is invalid.');
     expect(() => np.createSazHarEntry(valid, strToU8('nope\r\n\r\n'), IMPORTED_AT)).toThrow('SAZ response start line is invalid.');
     expect(() => np.createSazHarEntry(strToU8('nope\r\n\r\n'), undefined, IMPORTED_AT)).toThrow('SAZ request start line is invalid.');
+  });
+
+  test.each([
+    ['c', 'CONNECT api.example.test:443 HTTP/1.1', 'HTTP/1.1'],
+    ['c', 'GET https://api.example.test/ HTTP/2', 'HTTP/2'],
+    ['c', 'GET https://api.example.test/a b HTTP/1.0', 'HTTP/1.0'],
+    ['s', 'HTTP/2 204', 'HTTP/2'],
+    ['s', 'http/1.1 404 Not Found', 'HTTP/1.1'],
+  ])('keep a lone %s half that starts with "%s"', (kind, startLine, protocol) => {
+    const entries = new Map([[`raw/1_${kind}.txt`, strToU8(startLine + '\r\nX-Folded: a\r\n b\r\n\r\n')]]);
+    expect(np.listSazSessionIds(entries)).toEqual(['1']);
+    expect(np.createSazRow(entries, '1', IMPORTED_AT).protocol).toBe(protocol);
   });
 
   test('translate the missing-response reason only for display', () => {
@@ -182,7 +201,7 @@ describe('damaged SAZ metadata', () => {
 
   test('leaves the session untimed instead of failing the import', async () => {
     const archive = withMetadata((bytes, name) => bytes.fill(0xff, name + 11, name + 60));
-    const entries = await np.extractBoundedSazEntries(fflate, archive);
+    const entries = await extract(archive);
     expect(Array.from(entries.keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
     expect(np.createSazRow(entries, 1, IMPORTED_AT)._overviewUnknownStart).toBe(true);
   });
@@ -198,22 +217,33 @@ describe('damaged SAZ metadata', () => {
     const archive = zipSync({ 'raw/1_m.xml': noise, ...session }, { level: 6 });
     const name = Buffer.from(archive).indexOf('raw/1_m.xml');
     archive.fill(0xff, name + 11, name + 60);
-    const entries = await np.extractBoundedSazEntries(fflate, archive);
+    const entries = await extract(archive);
     expect(Array.from(entries.keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
   });
 
   test('ignores an unsupported compression method on metadata only', async () => {
     // The method field is 22 bytes before the name in a local header.
     const archive = withMetadata((bytes, name) => { bytes[name - 22] = 99; });
-    expect(Array.from((await np.extractBoundedSazEntries(fflate, archive)).keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
+    expect(Array.from((await extract(archive)).keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
     const payload = zipSync(session);
     payload[Buffer.from(payload).indexOf('raw/1_c.txt') - 22] = 99;
-    await expect(np.extractBoundedSazEntries(fflate, payload)).rejects.toThrow('unsupported compression');
+    await expect(extract(payload)).rejects.toThrow('unsupported compression');
   });
 
   test('still counts metadata against the per-entry limit', async () => {
     const archive = zipSync({ ...session, 'raw/1_m.xml': new Uint8Array(np.MAX_SAZ_ENTRY_BYTES + 1) });
-    await expect(np.extractBoundedSazEntries(fflate, archive)).rejects.toThrow('4 MiB');
+    await expect(extract(archive)).rejects.toThrow('4 MiB');
+  });
+
+  test('is inflated for the import only, and bounded by what it really holds', async () => {
+    // A search or a body re-opens the whole archive and needs no times. The
+    // header declares one byte (8 bytes before the name), so only inflating
+    // this entry can find it oversized.
+    const archive = zipSync({ ...session, 'raw/1_m.xml': new Uint8Array(np.MAX_SAZ_ENTRY_BYTES + 1) });
+    archive.set([1, 0, 0, 0], Buffer.from(archive).indexOf('raw/1_m.xml') - 8);
+    const entries = await np.extractBoundedSazEntries(fflate, archive);
+    expect(Array.from(entries.keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
+    await expect(extract(archive)).rejects.toThrow('4 MiB');
   });
 });
 
@@ -234,10 +264,7 @@ describe('SAZ redaction', () => {
     expect(har.log._networkPlus.failedClosed).toBe(false);
     expect(har.log.entries).toHaveLength(4);
     expect(har.log.entries[0].timings.wait).toBe(120);
-    const copies = rows.slice(1, 3).flatMap((row) =>
-      ['summary', 'markdown', 'url', 'requestBody', 'responseBody', 'rawRequest', 'rawResponse', 'curl', 'fetch', 'powershell']
-        .map((action) => np.buildClipboardPayload(action, row, { mode: 'sanitized', responseBody: row.responseContent || '' }).text));
-    const output = JSON.stringify([har, copies]);
+    const output = JSON.stringify([har, sanitizedCopies(rows.slice(1, 3))]);
     // The values are there to be redacted, and the diagnostics survive.
     const full = JSON.stringify(np.buildHarLogFromRows(rows));
     for (const secret of Object.values(SECRETS)) {
@@ -246,5 +273,28 @@ describe('SAZ redaction', () => {
     }
     expect(output).toContain('upstream_gone');
     expect(output).toContain('/v1/aborted');
+  });
+
+  // A short credential has no shape to detect. It stays out of sanitized
+  // output only because it sits in a header, so text that is not split into
+  // headers must not become a method, protocol, status text or URL instead.
+  const PASSWORD = 'hunter2pw';
+  const REQUEST = 'GET https://api.example.test/ HTTP/1.1';
+  test.each([
+    ['a request without an HTTP version', 'c', 'GET https://api.example.test/cb?code=1 ' + PASSWORD + '\r\n\r\n'],
+    ['a request with LF line ends', 'c', REQUEST + '\nX-Api-User: ' + PASSWORD + '\n\n'],
+    ['a request with LF line ends that ends in a version', 'c', REQUEST + '\nX-Api-User: ' + PASSWORD + '\nVia: HTTP/1.1'],
+    ['a request with an LF inside a kept header', 'c', REQUEST + '\r\nX-Request-Id: 7b1e\nX-Api-User: ' + PASSWORD + '\r\n\r\n'],
+    ['a request with a CR inside a kept header', 'c', REQUEST + '\r\nX-Request-Id: 7b1e\rX-Api-User: ' + PASSWORD + '\r\n\r\n'],
+    ['a response without an HTTP version', 's', PASSWORD + ' 200 OK\r\n\r\n'],
+    ['a response with LF line ends', 's', 'HTTP/1.1 200 OK\nX-Api-User: ' + PASSWORD + '\n\nbody'],
+    ['a response with an LF inside a kept header', 's', 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\nX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
+  ])('keeps %s out when it has no other half', (_label, kind, text) => {
+    const entries = new Map([[`raw/1_${kind}.txt`, strToU8(text)], ['raw/2_c.txt', strToU8(REQUEST + '\r\n\r\n')]]);
+    const rows = np.listSazSessionIds(entries).map((id) => np.createSazRow(entries, id, IMPORTED_AT));
+    const output = JSON.stringify([np.sanitizeHar(np.buildHarLogFromRows(rows)), sanitizedCopies(rows)]);
+    expect(output.toLowerCase()).not.toContain(PASSWORD);
+    // Only its own session is skipped.
+    expect(rows.map((row) => row.url)).toEqual(['https://api.example.test/']);
   });
 });
