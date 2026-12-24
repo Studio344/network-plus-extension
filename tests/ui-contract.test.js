@@ -1467,6 +1467,9 @@ describe('capture retention static contracts', () => {
     expect(js).toContain('MAX_SAZ_SOURCE_BYTES = 32 * 1024 * 1024');
     expect(js).toContain('MAX_SAZ_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024');
     expect(js).toContain('MAX_SAZ_CONCURRENT_EXTRACTIONS = 4');
+    // Both rereads leave the metadata out: a search from the pop-out has 20
+    // seconds for the whole archive.
+    expect(js.split('{ includeMetadata: false });')).toHaveLength(3);
     expect(js).not.toContain("console.error('Failed to parse SAZ pair'");
     // The shared import routine (file picker and mirror transfers alike)
     // must fail without touching capture state.

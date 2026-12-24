@@ -5743,17 +5743,18 @@ const _NetworkPlus = (function () {
   const LONE_SAZ_REQUEST_LINE_PATTERN = /^[\w!#$%&'*+.^`|~-]+ \S+ HTTP\/\d(?:\.\d)?$/i;
   const LONE_SAZ_STATUS_LINE_PATTERN = /^HTTP\/\d(?:\.\d)? \d{3}(?: |$)/i;
 
-  // A lone half has no other half to confirm that it is HTTP, so every line up
-  // to its blank line must have the exact form of one. The parser is lenient:
-  // it would turn loose text into a method, URL, protocol, status text, header
-  // name or kept value, where sanitized output shows any text that does not
-  // look like a secret. The lines are read again because it also trims them.
+  // Nothing else confirms that a lone half is HTTP, so every line before its
+  // blank line must have the form of an HTTP/1.x message line. The parser is
+  // lenient: it would turn other text into a method, protocol, header name or
+  // structural header value, which sanitized output copies as it is, or into a
+  // URL path or status text, where only the shape of a secret is redacted. The
+  // raw lines are read here because the parser drops or trims parts of them.
   function isLoneSazHalfHttp(bytes, startLinePattern) {
     const head = bytes.subarray(0, Math.max(0, findHttpHeaderBodySplit(bytes)));
     return new TextDecoder().decode(head).split('\r\n').every((line, index) =>
       // The parser skips HTTP/2 pseudo-headers, the names that open with a colon.
       (index ? /^:?[\w!#$%&'*+.^`|~-]+:/ : startLinePattern).test(line) &&
-      // No bare CR or LF, nor any other control character or line separator.
+      // No line break or other control character except a tab.
       !/[^\t -~\xa0-\u2027\u202a-\uffff]/.test(line));
   }
 
@@ -5818,8 +5819,8 @@ const _NetworkPlus = (function () {
   }
 
   // The sessions an archive can show, oldest first. A lone half that is not
-  // HTTP leaves nothing to show, so only its own session is skipped; a
-  // malformed half of a complete session still fails the import.
+  // valid HTTP is left out with its session; a malformed half of a complete
+  // session still fails the import.
   function listSazSessionIds(extractedEntries) {
     const ids = new Set(Array.from(extractedEntries.keys(), (key) => parseSazEntryPath(key)?.requestId).filter(Boolean));
     return Array.from(ids).filter((id) => {
@@ -16410,8 +16411,9 @@ const _NetworkPlus = (function () {
     timingTitle.className = 'kv-group-heading';
     resTimingPane.appendChild(timingTitle);
 
-    // Phases without a known duration total their own sum, never 0 ms. A stream
-    // is marked unknown for the overview only: its recorded time is the total.
+    // An unknown duration is stored as 0, so the phases then total their own
+    // sum. A stream carries the same mark, to stay out of the overview, but its
+    // recorded duration is real.
     const plan = planTimingTable(row.timings, row._overviewUnknownDuration && !(row.duration > 0) ? undefined : row.duration);
     // Nothing reported: one line says so, instead of seven rows that each say
     // "not reported" under a bar that is 100% unaccounted. The guide stays,

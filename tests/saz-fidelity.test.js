@@ -304,6 +304,7 @@ describe('SAZ redaction', () => {
   const RESPONSE = 'HTTP/1.1 200 OK';
   test.each([
     ['a request without an HTTP version', 'c', 'GET https://api.example.test/cb?code=1 ' + PASSWORD + '\r\n\r\n'],
+    ['a request with text after its version', 'c', REQUEST + ' ' + PASSWORD + '\r\n\r\n'],
     ['a request with text after its URL', 'c', 'GET https://api.example.test/ X-Api-User: ' + PASSWORD + ' HTTP/1.1\r\n\r\n'],
     ['a request with a header as its method', 'c', 'X-Api-User:' + PASSWORD + ' https://api.example.test/ HTTP/1.1\r\n\r\n'],
     ['a request with LF line ends', 'c', REQUEST + '\nX-Api-User: ' + PASSWORD + '\n\n'],
@@ -311,6 +312,7 @@ describe('SAZ redaction', () => {
     ['a request with an LF inside a kept header', 'c', REQUEST + '\r\nX-Request-Id: 7b1e\nX-Api-User: ' + PASSWORD + '\r\n\r\n'],
     ['a request with a CR inside a kept header', 'c', REQUEST + '\r\nX-Request-Id: 7b1e\rX-Api-User: ' + PASSWORD + '\r\n\r\n'],
     ['a request with an LF before a kept value', 'c', REQUEST + '\r\nAccept:\nX-Api-User: ' + PASSWORD + '\r\n\r\n'],
+    ['a request with words before a colon', 'c', REQUEST + '\r\nlogin ' + PASSWORD + ' at 10:30\r\n\r\n'],
     ['a request with an LF inside a header name', 'c', REQUEST + '\r\n' + PASSWORD + '\nX-Request-Id: 7b1e\r\n\r\n'],
     ['a response without an HTTP version', 's', PASSWORD + ' 200 OK\r\n\r\n'],
     ['a response with LF line ends', 's', RESPONSE + '\nX-Api-User: ' + PASSWORD + '\n\nbody'],
