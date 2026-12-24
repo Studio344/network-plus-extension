@@ -62,6 +62,16 @@ The Keyboard Shortcuts dialog also provides `Copy safe support summary`. Network
 
 Imported HAR or SAZ files are processed locally and become part of the same bounded in-memory working set. Network+ does not upload imported files.
 
+## Network+ Web
+
+Network+ Web is the same panel served as a static web page for opening saved HAR, SAZ, and Playwright trace files. It does not record live traffic. The rest of this notice applies to it with these differences.
+
+A file you open is read inside the browser tab and held in memory until the tab is closed. Network+ Web does not upload it, and the site contains no code that sends data. The page carries a content security policy with `connect-src 'none'`, so the browser itself refuses fetch, XHR, WebSocket, and beacon requests from the page. That policy is delivered in a `<meta>` tag because the host cannot set response headers; a policy delivered that way does not extend to the search worker, which contains no network code. Links to other sites open only when the visitor selects them. The site contains no telemetry, analytics, advertising, cookies, account, or third-party resource.
+
+The static files are served by a web host (GitHub Pages). As with any website, the host receives the request for the page itself, including the visitor's IP address and browser user agent, under the host's own privacy practices. The host does not receive the files a visitor opens.
+
+There is no `chrome.storage` on a web page. Theme and language are kept in the browser's local storage for the site, alongside the preferences that already use local storage (retention, columns, the header-column name, the domain-summary flag, and the saved view preset). Search preferences are not saved on the web page and reset on each visit. The WebSocket recording choice does not apply. Edit and resend, live capture, and the mirror tab are extension features and are not available on the web page.
+
 ## Optional support links
 
 The panel toolbar includes an optional `☕` button that opens a Support dialog. The dialog contains no payment form, no third-party script or frame, and no embedded checkout, and it performs no network request. It offers two outbound links, https://github.com/sponsors/himiyosh and https://himiyosh.gumroad.com/coffee, each as a button that opens that page in a browser tab. The dialog writes nothing to the clipboard and stores no state about itself. Any payment is completed on the destination site under that site's own terms and processing; no payment, account, or card data is entered into, handled by, or visible to Network+.

@@ -1,0 +1,81 @@
+  <div id="webLanding" class="web-landing">
+    <header class="web-head">
+      <p class="web-brand"><img src="icons/icon48.png" width="24" height="24" alt=""/><span>Network<span class="web-plus">+</span> Web</span></p>
+      <div class="web-lang" role="group" aria-label="Language" data-web-aria="langGroup">
+        <button type="button" id="webLangEn" lang="en" aria-pressed="true">English</button>
+        <button type="button" id="webLangJa" lang="ja" aria-pressed="false">日本語</button>
+      </div>
+    </header>
+    <main class="web-main">
+      <section class="web-open" aria-labelledby="webTitle">
+        <h1 id="webTitle" data-web="title">Open a HAR, SAZ or Playwright trace here. The file stays on your device.</h1>
+        <p class="web-lead" data-web="lead">Network+ Web reads the capture inside this browser tab. Nothing is uploaded, and there is nothing to install or sign in to.</p>
+        <div id="webDrop" class="web-drop">
+          <p class="web-drop-title" data-web="dropTitle">Drop a capture anywhere on this page</p>
+          <p class="web-drop-formats"><code>.har</code> <code>.saz</code> <code>trace.zip</code></p>
+          <div class="web-drop-actions">
+            <button type="button" id="webChoose" class="web-primary" data-web="choose">Choose a file</button>
+            <button type="button" id="webSkip" class="web-quiet" data-web="skip">Open the empty viewer</button>
+          </div>
+          <p id="webNotice" class="web-notice" role="alert" hidden></p>
+        </div>
+      </section>
+      <section class="web-evidence" aria-labelledby="webEvidenceTitle">
+        <h2 id="webEvidenceTitle" data-web="evidenceTitle">What a sanitized export looks like</h2>
+        <div class="web-evidence-pair">
+          <figure>
+            <figcaption data-web="evidenceBefore">In the capture you open</figcaption>
+            <pre><code>GET /v1/orders?session=<mark>5f2a9c1e7d4b</mark>
+authorization: Bearer <mark>eyJhbGciOi…</mark>
+cookie: <mark>sid=s%3A8c1f…</mark>
+x-request-id: 7b1e-44c0</code></pre>
+          </figure>
+          <figure>
+            <figcaption data-web="evidenceAfter">In the file you share</figcaption>
+            <pre><code>GET /v1/orders?session=<b>[REDACTED]</b>
+authorization: <b>[REDACTED]</b>
+cookie: <b>[REDACTED]</b>
+x-request-id: 7b1e-44c0</code></pre>
+          </figure>
+        </div>
+        <p class="web-small" data-web="evidenceNote">An illustration, not your data. Export is sanitized unless you choose the full export. Secrets are found by their shape, which cannot catch everything: a short code, a name or a secret written as ordinary words can remain. Read the file before you share it.</p>
+      </section>
+      <section class="web-facts" aria-labelledby="webFactsTitle">
+        <h2 id="webFactsTitle" data-web="factsTitle">What you can do with the capture</h2>
+        <dl>
+          <div>
+            <dt data-web="factFindTitle">Find the request</dt>
+            <dd data-web="factFind">Search URLs, headers and bodies across the whole capture with several keywords at once. Filter by column, and open matches that the current filter hides.</dd>
+          </div>
+          <div>
+            <dt data-web="factReadTitle">Read it closely</dt>
+            <dd data-web="factRead">Follow timing on the timeline, read headers and formatted JSON, step through WebSocket messages, and compare two requests side by side.</dd>
+          </div>
+          <div>
+            <dt data-web="factShareTitle">Share it with secrets removed</dt>
+            <dd data-web="factShare">Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Plain-text, HTML and XML bodies are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.</dd>
+          </div>
+        </dl>
+      </section>
+      <section class="web-privacy" aria-labelledby="webPrivacyTitle">
+        <h2 id="webPrivacyTitle" data-web="privacyTitle">What leaves your browser</h2>
+        <p data-web="privacyBody">Nothing from your file. This page is a set of static files with no code that sends data, and its content security policy makes the browser refuse fetch, XHR, WebSocket, beacon and form requests from the page, and scripts, styles or images from any other site. The only outgoing links are ones you choose to open, and they carry nothing from your file. There are no analytics, advertising, cookies or accounts. Preferences such as theme and language are kept in this browser's local storage; the capture itself is held in memory and is gone when you close the tab.</p>
+        <p class="web-small" data-web="privacyHost">The static files are served by GitHub Pages. Like any web host, GitHub receives the request for the page itself, including your IP address. It never receives the file you open.</p>
+      </section>
+      <section class="web-extension" aria-labelledby="webExtTitle">
+        <h2 id="webExtTitle" data-web="extTitle">Recording live traffic</h2>
+        <p data-web="extBody">This page opens saved captures only. To record requests as they happen, install Network+ for DevTools, the same workbench as a panel in Chrome and Edge DevTools.</p>
+        <p class="web-links">
+          <a href="https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo" target="_blank" rel="noopener noreferrer">Chrome Web Store</a>
+          <a href="https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal" target="_blank" rel="noopener noreferrer">Edge Add-ons</a>
+        </p>
+      </section>
+    </main>
+    <footer class="web-foot">
+      <a href="https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md" target="_blank" rel="noopener noreferrer" data-web="footPrivacy">Privacy notice</a>
+      <a href="https://github.com/Studio344/network-plus-extension" target="_blank" rel="noopener noreferrer" data-web="footSource">Source on GitHub</a>
+      <a href="https://github.com/Studio344/network-plus-extension/issues/new/choose" target="_blank" rel="noopener noreferrer" data-web="footIssue">Report a problem</a>
+      <span data-web="footLicense">MIT license</span>
+    </footer>
+  </div>
+  <div id="webDropVeil" class="web-drop-veil" hidden><p data-web="veil">Drop to open in this tab</p></div>

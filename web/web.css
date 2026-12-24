@@ -1,0 +1,83 @@
+/* Network+ Web: landing and drop layer over the unchanged panel.
+   Colors come from the panel's own theme variables, so System, Dark and
+   Light follow the panel's theme setting without a second palette. */
+
+html[data-web-state="landing"] body > :not(#webLanding):not(#webDropVeil):not(.web-toast){visibility:hidden}
+
+.web-landing{position:fixed;inset:0;z-index:900;overflow-y:auto;overflow-x:hidden;background:var(--bg);color:var(--fg);font-size:15px;line-height:1.6;-webkit-text-size-adjust:100%}
+.web-landing[hidden]{display:none}
+.web-landing *{min-width:0}
+.web-landing h1,.web-landing h2,.web-landing p,.web-landing dl,.web-landing dd,.web-landing figure,.web-landing pre{margin:0}
+.web-landing a{color:var(--text-accent);text-underline-offset:3px}
+.web-landing a:hover{text-decoration-thickness:2px}
+.web-landing :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.web-landing h1:focus{outline:none}
+
+.web-head,.web-main,.web-foot{width:min(100%,1080px);margin-inline:auto;padding-inline:clamp(16px,4vw,40px)}
+.web-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-block:14px;border-bottom:1px solid var(--border)}
+.web-brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:16px;letter-spacing:-.3px;white-space:nowrap}
+.web-plus{color:var(--accent)}
+.web-lang{display:flex;border:1px solid var(--control-border);border-radius:6px;overflow:hidden;flex:none}
+.web-lang button{font:inherit;font-size:13px;padding:4px 10px;border:0;background:transparent;color:var(--fg);cursor:pointer}
+.web-lang button + button{border-left:1px solid var(--control-border)}
+.web-lang button[aria-pressed="true"]{background:var(--accent-fill);color:var(--on-accent)}
+.web-lang button:focus-visible{outline-offset:-3px}
+.web-lang button[aria-pressed="true"]:focus-visible{outline-color:var(--on-accent)}
+
+.web-main{display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(32px,5vw,56px);padding-block:clamp(28px,5vw,56px)}
+
+.web-open h1{font-size:clamp(24px,3.6vw,34px);line-height:1.18;letter-spacing:-.02em;font-weight:800;max-width:22em;text-wrap:balance}
+.web-landing:lang(ja) .web-open h1{line-height:1.3;letter-spacing:0;font-size:clamp(21px,3.2vw,30px);word-break:auto-phrase}
+.web-lead{margin-top:16px;max-width:62ch;color:var(--text-muted);font-size:16px}
+.web-landing .web-lead{margin-top:16px}
+
+.web-drop{margin-top:28px;padding:clamp(18px,3vw,28px);border:1.5px dashed var(--control-border);border-radius:10px;background:var(--content-bg)}
+.web-drop-title{font-weight:700;font-size:17px}
+.web-drop-formats{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.web-landing .web-drop-formats{margin-top:8px}
+.web-drop-formats code,.web-evidence pre{font-family:'Cascadia Code',Consolas,'Courier New',monospace}
+.web-drop-formats code{font-size:12px;padding:1px 7px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text-muted)}
+.web-drop-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.web-drop-actions button{font:inherit;font-size:15px;font-weight:600;min-height:44px;padding:8px 18px;border-radius:8px;cursor:pointer}
+.web-primary{border:1px solid var(--accent-fill);background:var(--accent-fill);color:var(--on-accent)}
+.web-primary:hover{filter:brightness(1.1)}
+.web-quiet{border:1px solid var(--control-border);background:transparent;color:var(--fg)}
+.web-quiet:hover{background:var(--hover)}
+.web-landing .web-notice{margin-top:14px;padding:8px 12px;border-left:3px solid var(--accent);background:var(--accent-dim);border-radius:4px;font-size:14px}
+.web-notice[hidden]{display:none}
+
+.web-landing h2{font-size:18px;line-height:1.3;font-weight:700;letter-spacing:-.01em}
+.web-small{font-size:13px;color:var(--text-muted);max-width:76ch}
+
+.web-evidence-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;margin-block:14px 12px}
+.web-evidence figure{border:1px solid var(--border);border-radius:8px;background:var(--content-bg);overflow:hidden}
+.web-evidence figcaption{padding:6px 12px;border-bottom:1px solid var(--border);background:var(--th-bg);font-size:12px;font-weight:700;color:var(--text-muted)}
+.web-evidence pre{padding:12px;font-size:12px;line-height:1.7;overflow-x:auto;white-space:pre}
+.web-evidence mark{background:color-mix(in srgb,var(--search-yellow) 34%,transparent);color:inherit;border-radius:2px;padding:0 1px}
+.web-evidence b{font-weight:700;color:var(--text-accent)}
+
+.web-facts dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:20px 32px;margin-top:14px}
+.web-facts dt{font-weight:700;padding-top:10px;border-top:2px solid var(--separator)}
+.web-facts dd{margin-top:6px;color:var(--text-muted)}
+.web-landing .web-facts dd{margin-top:6px}
+
+.web-privacy p,.web-extension p{max-width:76ch}
+.web-landing .web-privacy p,.web-landing .web-extension p{margin-top:10px}
+.web-links{display:flex;flex-wrap:wrap;gap:8px 22px;font-weight:600}
+
+.web-foot{display:flex;flex-wrap:wrap;gap:8px 22px;padding-block:18px 28px;border-top:1px solid var(--border);font-size:13px;color:var(--text-muted)}
+
+.web-drop-veil{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;padding:24px;background:color-mix(in srgb,var(--bg) 86%,transparent);border:3px dashed var(--accent);pointer-events:none}
+.web-drop-veil[hidden]{display:none}
+.web-drop-veil p{margin:0;font-size:20px;font-weight:700;color:var(--fg);text-align:center}
+
+.web-toast{position:fixed;left:50%;bottom:44px;z-index:1900;transform:translateX(-50%);margin:0;max-width:min(92vw,520px);padding:10px 14px;border:1px solid var(--control-border);border-left:3px solid var(--accent);border-radius:6px;background:var(--content-bg);color:var(--fg);box-shadow:var(--shadow-md);font-size:13px}
+.web-toast[hidden]{display:none}
+
+.web-about{margin-left:8px;padding:2px 6px;min-height:24px;border:0;background:transparent;color:var(--text-accent);font:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer;white-space:nowrap}
+.web-about:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+@media (max-width:520px){
+  .web-drop-actions button{flex:1 1 100%}
+  .web-brand img{display:none}
+}
