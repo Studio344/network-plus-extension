@@ -342,6 +342,8 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .domain-summary-empty{color:var(--text-muted);font-size:11px;padding:2px 4px}
 .content{display:flex;flex:1 1 auto;min-width:0;min-height:0}
 .tableWrap{overflow:auto;flex:1 1 0%;min-width:0;scroll-padding-top:30px}
+/* The panel keeps a windowed list in place itself; anchoring to its rows would scroll twice. */
+.tableWrap.is-windowed{overflow-anchor:none}
 .resizer{flex:0 0 4px;cursor:col-resize;background:var(--separator);z-index:2;transition:background 0.15s}
 .resizer[hidden],.details[hidden]{display:none}
 /* Nothing selected (details-empty, set with the inspector's empty state in panel.js): the pane and its divider stay hidden, and the list takes the whole width, or the whole height when stacked, until a row opens the details. */
@@ -731,6 +733,9 @@ input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);ou
 .grid tbody td[data-col-id="match"]{padding-left:2px;padding-right:2px}
 .grid tbody tr:nth-child(even){background:var(--stripe)}
 .grid tbody tr:hover{background:var(--row-hover)}
+/* Stand in for the rows a long list does not paint (syncGridWindow in panel.js). */
+.grid tbody tr.grid-spacer{background:none;pointer-events:none}
+.grid tbody tr.grid-spacer td{padding:0;border:0;line-height:0}
 /* Primary selection: the accent tint wins over hit and highlight tints, plus a 3px accent bar on the left and a 2px ring.
    The ring colour is a custom property so the current search hit can recolour it without a second box-shadow rule. */
 .grid tbody tr.selected{background:var(--selected) !important;box-shadow:inset 3px 0 0 var(--accent),inset 0 0 0 2px var(--row-ring-color,var(--accent))}

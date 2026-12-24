@@ -1,0 +1,530 @@
+'use strict';
+
+// The list above GRID_WINDOW_MIN_ROWS paints only the rows near the viewport.
+// These cases drive it the way a reader does and compare it with what a fully
+// painted list would show.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { findBrowserExecutable, launchPanelPage, evaluate, delay } = require('./helpers/browser-harness');
+
+const browserExecutable = findBrowserExecutable();
+const runningInCi =
+  process.env.GITHUB_ACTIONS === 'true' || Boolean(process.env.CI && process.env.CI.toLowerCase() !== 'false');
+if (!browserExecutable && runningInCi) throw new Error('Large capture browser tests require Chrome or Edge in CI.');
+const browserTest = browserExecutable ? test : test.skip;
+const TEST_TIMEOUT_MS = 90000;
+const ENTRIES = 3000;
+
+const HELPERS = `
+  window.__errors = [];
+  addEventListener('error', (event) => window.__errors.push(event.message));
+  addEventListener('unhandledrejection', (event) => window.__errors.push(String(event.reason)));
+  window.__t = {
+    wrap: () => document.getElementById('tableWrap'),
+    rows: () => [...document.querySelectorAll('#tbody tr[data-row-id]')],
+    ids: () => __t.rows().map((row) => Number(row.dataset.rowId)),
+    row: (id) => document.querySelector('#tbody tr[data-row-id="' + id + '"]'),
+    focusedId: () => Number(document.activeElement?.closest('tr[data-row-id]')?.dataset.rowId) || null,
+    selectedId: () => Number(document.querySelector('#tbody tr.selected')?.dataset.rowId) || null,
+    settle: async () => { for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done)); },
+    scroll: async (top) => { __t.wrap().scrollTop = top; await __t.settle(); },
+    // Rows wholly inside the area below the sticky header.
+    visible: () => {
+      const box = __t.wrap().getBoundingClientRect();
+      const top = document.querySelector('#thead th').getBoundingClientRect().bottom;
+      const bottom = box.top + __t.wrap().clientHeight;
+      return __t.rows().filter((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.top >= top - 1 && rect.bottom <= bottom + 1;
+      }).map((row) => Number(row.dataset.rowId));
+    },
+    key: async (key, init = {}) => {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+      await __t.settle();
+    },
+    load: (files) => {
+      const transfer = new DataTransfer();
+      for (const file of files) transfer.items.add(file);
+      const input = document.getElementById('importFile');
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    },
+  };`;
+
+function buildEntry(index, text) {
+  return {
+    startedDateTime: new Date(Date.UTC(2026, 0, 15, 12) + index * 10).toISOString(),
+    time: index % 700,
+    request: {
+      method: index % 5 ? 'GET' : 'POST',
+      url: `https://host${index % 4}.example.test/items/${index}`,
+      httpVersion: 'h2',
+      headers: [{ name: 'accept', value: '*/*' }],
+    },
+    response: {
+      status: index % 10 === 9 ? 500 : 200,
+      statusText: '',
+      httpVersion: 'h2',
+      headers: [{ name: 'content-type', value: 'text/plain' }],
+      content: { mimeType: 'text/plain', size: text.length, text },
+    },
+    timings: { wait: index % 700 },
+  };
+}
+
+function captureFile(directory, count, textOf = (index) => 'body ' + index, postOf = () => null) {
+  const file = path.join(directory, 'capture.har');
+  const entries = Array.from({ length: count }, (_, index) => {
+    const entry = buildEntry(index, textOf(index));
+    const text = postOf(index);
+    if (text) entry.request.postData = { mimeType: 'text/plain', text };
+    return entry;
+  });
+  fs.writeFileSync(file, JSON.stringify({ log: { version: '1.2', entries } }));
+  return file;
+}
+
+async function waitFor(page, expression, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const result = await evaluate(page.cdp, expression);
+    if (result) return result;
+    await delay(25);
+  }
+  const seen = await evaluate(
+    page.cdp,
+    `['statusText', 'searchCount', 'searchPanelNotice'].map((id) => document.getElementById(id).textContent).concat(window.__errors)`,
+  );
+  throw new Error('Timed out waiting for ' + expression + ' with ' + JSON.stringify(seen));
+}
+
+async function importFile(page, file) {
+  const { root } = await page.cdp.send('DOM.getDocument');
+  const { nodeId } = await page.cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#importFile' });
+  await page.cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] });
+  await waitFor(page, `document.getElementById('statusText').textContent.startsWith('Imported')`);
+  await evaluate(page.cdp, '__t.settle()', true);
+}
+
+async function withCapture(options, run) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-plus-large-capture-'));
+  let page;
+  try {
+    const file = captureFile(directory, options.entries || ENTRIES, options.textOf, options.postOf);
+    page = await launchPanelPage({
+      executable: browserExecutable,
+      query: '?view=offline',
+      initScript: HELPERS + (options.initScript || ''),
+    });
+    if (options.deviceScaleFactor) {
+      await page.cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: options.deviceScaleFactor,
+        mobile: false,
+      });
+    }
+    await importFile(page, file);
+    const inPage = (body) => evaluate(page.cdp, `(async () => { ${body} })()`, true);
+    await run(inPage, page);
+    expect(await evaluate(page.cdp, 'window.__errors')).toEqual([]);
+  } finally {
+    if (page) await page.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+browserTest(
+  'a long list paints a bounded window that matches the whole list at every scroll position',
+  async () => {
+    await withCapture({}, async (inPage) => {
+      const views = await inPage(`
+        const wrap = __t.wrap();
+        const views = [];
+        for (const part of [0, 0.001, 0.31, 0.5, 0.77, 1]) {
+          await __t.scroll((wrap.scrollHeight - wrap.clientHeight) * part);
+          const ids = __t.ids();
+          const visible = __t.visible();
+          const rowHeight = __t.row(visible[0]).getBoundingClientRect().height;
+          views.push({
+            painted: ids.length,
+            ordered: ids.every((id, i) => i === 0 || ids[i - 1] < id),
+            continuous: visible.every((id, i) => i === 0 || visible[i - 1] + 1 === id),
+            // As many whole rows as the area holds, so nothing is blank.
+            filled: visible.length >= Math.floor((wrap.clientHeight - 30) / rowHeight) - 1,
+            first: visible[0],
+            expectedFirst: Math.ceil(wrap.scrollTop / rowHeight) + 1,
+            last: visible.at(-1),
+            indexed: __t.rows().every((row) => Number(row.getAttribute('aria-rowindex')) === Number(row.dataset.rowId) + 1),
+            striped: visible.every((id) => __t.row(id).matches(':nth-child(even)') === (id % 2 === 0)),
+            tabStops: document.querySelectorAll('#tbody tr[tabindex="0"]').length,
+          });
+        }
+        return views;
+      `);
+      for (const view of views) {
+        expect(view).toMatchObject({
+          ordered: true,
+          continuous: true,
+          filled: true,
+          indexed: true,
+          striped: true,
+          tabStops: 1,
+          first: view.expectedFirst,
+        });
+        expect(view.painted).toBeLessThan(120);
+      }
+      expect(views[0].first).toBe(1);
+      expect(views.at(-1).last).toBe(ENTRIES);
+      expect(
+        await inPage(`return {
+          rowcount: document.getElementById('grid').getAttribute('aria-rowcount'),
+          counter: document.getElementById('counter').textContent,
+          spacersHidden: [...document.querySelectorAll('.grid-spacer')].every((row) => row.getAttribute('aria-hidden') === 'true'),
+        }`),
+      ).toEqual({ rowcount: String(ENTRIES + 1), counter: '3,000 requests', spacersHidden: true });
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'keyboard, selection and focus reach rows outside the window and survive scrolling away',
+  async () => {
+    await withCapture({}, async (inPage) => {
+      const where = `({ focused: __t.focusedId(), selected: __t.selectedId(), shown: __t.visible().includes(__t.selectedId()) })`;
+      const at = (id) => ({ focused: id, selected: id, shown: true });
+      expect(await inPage(`__t.row(1).focus(); await __t.key('Enter'); return ${where}`)).toEqual(at(1));
+      expect(await inPage(`await __t.key('End'); return ${where}`)).toEqual(at(ENTRIES));
+      expect(await inPage(`await __t.key('ArrowUp'); return ${where}`)).toEqual(at(ENTRIES - 1));
+      const paged = await inPage(`await __t.key('PageUp'); return ${where}`);
+      expect(paged.shown).toBe(true);
+      expect(paged.focused).toBeLessThan(ENTRIES - 10);
+      expect(await inPage(`await __t.key('Home'); return ${where}`)).toEqual(at(1));
+      expect(await inPage(`for (let i = 0; i < 60; i += 1) await __t.key('ArrowDown'); return ${where}`)).toEqual(
+        at(61),
+      );
+
+      // The focused element itself stays while its row is far out of view.
+      expect(
+        await inPage(`
+          const element = document.activeElement;
+          await __t.scroll(__t.wrap().scrollHeight);
+          const away = { same: document.activeElement === element, connected: element.isConnected, last: __t.visible().at(-1) };
+          await __t.key('ArrowDown');
+          return { ...away, ...${where} };
+        `),
+      ).toEqual({ same: true, connected: true, last: ENTRIES, ...at(62) });
+
+      // Shift+click selects through rows that were never painted together.
+      expect(
+        await inPage(`
+          await __t.scroll(__t.wrap().scrollHeight);
+          __t.row(${ENTRIES}).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+          await __t.settle();
+          return {
+            count: document.getElementById('selectedSize').textContent.split(' ')[0],
+            painted: __t.rows().filter((row) => row.getAttribute('aria-selected') === 'true').length === __t.rows().length,
+          };
+        `),
+      ).toEqual({ count: String(ENTRIES - 61), painted: true });
+
+      // Closing the details returns focus to the selected row, wherever the list is.
+      expect(
+        await inPage(`
+          __t.row(${ENTRIES - 3}).click();
+          await __t.settle();
+          await __t.scroll(0);
+          document.querySelector('#detailsCloseBtn').click();
+          await __t.settle();
+          return ${where};
+        `),
+      ).toEqual(at(ENTRIES - 3));
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'search, sorting and filters keep the window, the order and the counts together',
+  async () => {
+    const needles = [7, 1499, 2990];
+    await withCapture(
+      { textOf: (index) => (needles.includes(index) ? 'planted-needle ' : 'plain ') + index },
+      async (inPage, page) => {
+        await inPage(`
+          document.getElementById('searchToggleBtn').click();
+          const input = document.querySelector('.search-keyword-input');
+          input.value = 'planted-needle';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        `);
+        await waitFor(page, `document.getElementById('searchCount').textContent === '3 matches'`);
+        const visited = await inPage(`
+          const visited = [];
+          for (let i = 0; i < 3; i += 1) {
+            document.querySelector('[aria-label="Next match for search keyword 1"]').click();
+            await __t.settle();
+            visited.push([__t.selectedId(), __t.visible().includes(__t.selectedId())]);
+          }
+          return visited;
+        `);
+        expect(visited.map(([id]) => id).sort((a, b) => a - b)).toEqual(needles.map((index) => index + 1));
+        expect(visited.every(([, shown]) => shown)).toBe(true);
+
+        // Matches only leaves a short list, which is painted in full again.
+        expect(
+          await inPage(`
+            const toggle = document.getElementById('searchMatchesOnlyToggle');
+            toggle.click();
+            await __t.settle();
+            const only = { ids: __t.ids(), rowcount: document.getElementById('grid').getAttribute('aria-rowcount'), spacers: document.querySelectorAll('.grid-spacer').length };
+            toggle.click();
+            await __t.settle();
+            return { ...only, back: document.getElementById('grid').getAttribute('aria-rowcount') };
+          `),
+        ).toEqual({ ids: needles.map((index) => index + 1), rowcount: null, spacers: 0, back: String(ENTRIES + 1) });
+
+        expect(
+          await inPage(`
+            const header = () => document.querySelector('#grid th[data-col-id="status"]');
+            header().click();
+            await __t.settle();
+            await __t.scroll(0);
+            const statuses = () => __t.visible().map((id) => __t.row(id).querySelector('[data-col-id="status"]').textContent);
+            const ascending = { first: __t.visible()[0], all: new Set(statuses()).size, value: statuses()[0] };
+            await __t.scroll(__t.wrap().scrollHeight);
+            return { ascending, end: { last: __t.visible().at(-1), value: statuses().at(-1) } };
+          `),
+        ).toEqual({
+          ascending: { first: 1, all: 1, value: '200' },
+          end: { last: ENTRIES, value: '500' },
+        });
+
+        expect(
+          await inPage(`
+            document.querySelector('[data-status-facet="5xx"]').click();
+            await __t.settle();
+            return { ids: __t.ids().length, counter: document.getElementById('counter').textContent.includes('300') };
+          `),
+        ).toEqual({ ids: 300, counter: true });
+      },
+    );
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'density changes keep the rows in view and re-measure the window',
+  async () => {
+    await withCapture({}, async (inPage) => {
+      const result = await inPage(`
+        await __t.scroll(1500 * 24);
+        const before = __t.visible()[0];
+        const height = () => __t.row(__t.visible()[0]).getBoundingClientRect().height;
+        const standard = height();
+        const select = document.getElementById('densitySelect');
+        select.value = document.documentElement.dataset.density === 'compact' ? 'standard' : 'compact';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await __t.settle();
+        const visible = __t.visible();
+        const wrap = __t.wrap();
+        const changed = { shift: Math.abs(visible[0] - before), resized: height() !== standard };
+        await __t.scroll(wrap.scrollHeight);
+        // At the end, shorter rows must not pull the last one out of view.
+        select.value = select.value === 'compact' ? 'standard' : 'compact';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await __t.settle();
+        await __t.scroll(wrap.scrollHeight);
+        select.value = 'compact';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await __t.settle();
+        changed.keptEnd = __t.visible().at(-1);
+        await __t.scroll(wrap.scrollHeight);
+        return { ...changed, last: __t.visible().at(-1), end: Math.abs(wrap.scrollHeight - 30 - ${ENTRIES} * height()) < 40 };
+      `);
+      expect(result).toMatchObject({ resized: true, last: ENTRIES, keptEnd: ENTRIES, end: true });
+      expect(result.shift).toBeLessThanOrEqual(1);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a list taller than the browser can lay out still reaches every row',
+  async () => {
+    // At this pixel ratio 3,000 rows are taller than the height the list may use.
+    await withCapture(
+      { initScript: `Object.defineProperty(window, 'devicePixelRatio', { get: () => 1000 });` },
+      async (inPage) => {
+        const result = await inPage(`
+          const wrap = __t.wrap();
+          const steps = [];
+          for (let step = 0; step <= 40; step += 1) {
+            await __t.scroll((wrap.scrollHeight - wrap.clientHeight) * step / 40);
+            const visible = __t.visible();
+            const rowHeight = __t.row(visible[0]).getBoundingClientRect().height;
+            steps.push({
+              first: visible[0], last: visible.at(-1),
+              continuous: visible.every((id, i) => i === 0 || visible[i - 1] + 1 === id),
+              filled: visible.length >= Math.floor((wrap.clientHeight - 30) / rowHeight) - 1,
+            });
+          }
+          return { height: wrap.scrollHeight, steps };
+        `);
+        expect(result.height).toBeLessThan(32100);
+        expect(result.steps.filter((step) => !step.continuous || !step.filled)).toEqual([]);
+        expect(result.steps[0].first).toBe(1);
+        expect(result.steps.at(-1).last).toBe(ENTRIES);
+        expect(result.steps.every((step, index) => index === 0 || step.first > result.steps[index - 1].first)).toBe(
+          true,
+        );
+        const where = `({ focused: __t.focusedId(), selected: __t.selectedId(), shown: __t.visible().includes(__t.selectedId()) })`;
+        const at = (id) => ({ focused: id, selected: id, shown: true });
+        expect(
+          await inPage(
+            `await __t.scroll(0); __t.row(1).click(); __t.row(1).focus(); await __t.key('End'); return ${where}`,
+          ),
+        ).toEqual(at(ENTRIES));
+        expect(await inPage(`await __t.key('Home'); return ${where}`)).toEqual(at(1));
+        expect(await inPage(`for (let i = 0; i < 80; i += 1) await __t.key('ArrowDown'); return ${where}`)).toEqual(
+          at(81),
+        );
+        // Closing the details brings a selected row back from far away.
+        expect(
+          await inPage(`
+            await __t.scroll(__t.wrap().scrollHeight);
+            document.querySelector('#detailsCloseBtn').click();
+            await __t.settle();
+            return ${where};
+          `),
+        ).toEqual(at(81));
+      },
+    );
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'full-text search reads archived bodies in batches with the answers of a row-by-row read',
+  async () => {
+    // 45 MiB of bodies evict most of the 32 MiB cache, so the search goes back to the file.
+    const filler = 'x'.repeat(30000);
+    const bodies = (index) => {
+      if (index === 3) return 'caf\u00e9 \u{1f44b} "needle" \\ done';
+      if (index === 700) return filler + 'NEEDLE';
+      return filler + index;
+    };
+    const initScript = `
+      window.__batches = 0;
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        if (message?.file) window.__batches += 1;
+        return post.call(this, message, ...rest);
+      };`;
+    await withCapture({ entries: 1500, textOf: bodies, initScript }, async (inPage, page) => {
+      const search = async (query) => {
+        await inPage(`
+          if (!document.querySelector('.search-keyword-input')?.getClientRects().length) document.getElementById('searchToggleBtn').click();
+          const input = document.querySelector('.search-keyword-input');
+          input.value = ${JSON.stringify(query)};
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        `);
+        await delay(600);
+        await waitFor(
+          page,
+          `!document.getElementById('searchPanelNotice').textContent.includes('Searching') && document.getElementById('searchCount').textContent !== '\u2026'`,
+        );
+        return inPage(
+          `return [document.getElementById('searchCount').textContent, document.getElementById('searchPanelNotice').textContent]`,
+        );
+      };
+      expect(await search('needle')).toEqual(['2 matches', '']);
+      expect(await search('\u{1f44b} "needle" \\ done')).toEqual(['1 match', '']);
+      expect(await search('absent-everywhere')).toEqual(['No matches', '']);
+      expect(await inPage('return window.__batches')).toBeGreaterThan(0);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a short list that grows into a window keeps the rows in view',
+  async () => {
+    await withCapture({}, async (inPage) => {
+      const result = await inPage(`
+        const select = document.getElementById('densitySelect');
+        select.value = 'compact';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        const facet = () => document.querySelector('[data-status-facet="5xx"]');
+        facet().click();
+        await __t.settle();
+        // A list painted in full, with rows shorter than the default height.
+        const wrap = __t.wrap();
+        await __t.scroll(4000);
+        const short = { rows: __t.ids().length, position: __t.ids().indexOf(__t.visible()[0]) };
+        facet().click();
+        await __t.settle();
+        return { short, windowed: wrap.classList.contains('is-windowed'), position: __t.visible()[0] - 1, top: wrap.scrollTop };
+      `);
+      expect(result).toMatchObject({ short: { rows: 300 }, windowed: true, top: 4000 });
+      expect(result.position).toBe(result.short.position);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a sliced search recovers from a pattern that fails and yields to a full render',
+  async () => {
+    const options = { entries: 20500, postOf: (index) => (index === 5 ? 'a'.repeat(4000000) : null) };
+    await withCapture(options, async (inPage, page) => {
+      const type = (query) =>
+        inPage(`
+          const input = document.querySelector('.search-keyword-input');
+          input.value = ${JSON.stringify(query)};
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        `);
+      const settled = `!document.getElementById('searchPanelNotice').textContent.includes('Searching') && document.getElementById('searchCount').textContent !== '\u2026'`;
+      await inPage(`
+        document.getElementById('searchToggleBtn').click();
+        document.getElementById('searchOptRegexBtn').click();
+      `);
+      // The regex engine runs out of stack on this one.
+      await type('(?:(a)|(b))*~');
+      await waitFor(page, `document.getElementById('statusText').textContent.startsWith('The search failed')`);
+      expect(await evaluate(page.cdp, settled)).toBe(true);
+
+      await inPage(`document.getElementById('searchOptRegexBtn').click();`);
+      // Sorting while the answers are being worked out renders the whole list.
+      await inPage(`
+        const count = document.getElementById('searchCount');
+        window.__sorted = 0;
+        const observer = new MutationObserver(() => {
+          if (count.textContent !== '\u2026' || window.__sorted) return;
+          window.__sorted = 1;
+          observer.disconnect();
+          document.querySelector('#grid th[data-col-id="status"]').click();
+        });
+        observer.observe(count, { childList: true, characterData: true, subtree: true });
+      `);
+      await type('items/2049');
+      await waitFor(page, `window.__sorted === 1 && ${settled}`);
+      await inPage('await __t.settle()');
+      // 2049 and 20490 to 20499.
+      expect(await inPage(`return document.getElementById('searchCount').textContent`)).toBe('11 matches');
+      const visited = await inPage(`
+        const visited = [];
+        for (let i = 0; i < 11; i += 1) {
+          document.querySelector('[aria-label="Next match for search keyword 1"]').click();
+          await __t.settle();
+          visited.push(__t.selectedId());
+        }
+        return visited;
+      `);
+      expect(new Set(visited).size).toBe(11);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
