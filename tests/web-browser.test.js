@@ -170,18 +170,21 @@ describe('Network+ Web in a real browser', () => {
     throw new Error('Network+ Web never reached: ' + label + ' (last: ' + JSON.stringify(last) + ').');
   }
 
-  async function setViewport(width, height) {
+  // `mobile` makes the browser honour the viewport meta tag as a phone does.
+  // Emulation is the only way to get a narrow layout here: a desktop browser
+  // window, headless included, is never narrower than about 500 px.
+  async function setViewport(width, height, mobile = false) {
     await browser.cdp.send('Emulation.setDeviceMetricsOverride', {
       width,
       height,
       deviceScaleFactor: 1,
-      mobile: false,
+      mobile,
     });
     await delay(150);
   }
 
-  async function open(width = 1280, height = 800) {
-    await setViewport(width, height);
+  async function open(width = 1280, height = 800, mobile = false) {
+    await setViewport(width, height, mobile);
     await browser.cdp.send('Page.navigate', { url: site.origin + '/' });
     await waitUntil(
       "document.readyState === 'complete' && !!document.getElementById('statusText') && " +
@@ -206,15 +209,31 @@ describe('Network+ Web in a real browser', () => {
   }
 
   const gridShows = (text) => `document.getElementById('tbody').textContent.includes(${JSON.stringify(text)})`;
+  // What a visitor must be able to see and press without scrolling sideways.
+  const LANDING_PARTS = [
+    '.web-brand',
+    '.web-lang',
+    '#webLangEn',
+    '#webLangJa',
+    '#webTitle',
+    '.web-lead',
+    '#webChoose',
+    '#webSkip',
+  ];
   const overflow = () =>
     evaluate(
       browser.cdp,
       `(() => {
         const landing = document.getElementById('webLanding');
+        const cutOff = (selector) => {
+          const box = landing.querySelector(selector).getBoundingClientRect();
+          return box.width === 0 || box.left < 0 || box.right > window.innerWidth;
+        };
         return {
           viewport: window.innerWidth,
           pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           landingOverflow: landing.hidden ? 0 : landing.scrollWidth - landing.clientWidth,
+          cutOff: landing.hidden ? [] : ${JSON.stringify(LANDING_PARTS)}.filter(cutOff),
           scrolledTo: (window.scrollTo(500, 0), window.scrollX),
         };
       })()`,
@@ -421,21 +440,30 @@ describe('Network+ Web in a real browser', () => {
   );
 
   browserTest(
-    'fits a 375 px viewport without horizontal scrolling, before and after opening a capture',
+    'fits 375 px and 320 px phone viewports without horizontal scrolling, in both languages and with a capture open',
     async () => {
-      await open(375, 720);
-      const landing = await overflow();
-      expect(landing).toEqual({ viewport: 375, pageOverflow: 0, landingOverflow: 0, scrolledTo: 0 });
-      await shot('landing-375');
+      for (const width of [375, 320]) {
+        const fits = { viewport: width, pageOverflow: 0, landingOverflow: 0, cutOff: [], scrolledTo: 0 };
+        await open(width, 720, true);
+        expect(await overflow()).toEqual(fits);
+        await shot('landing-' + width);
 
-      await drop('sample.har', Buffer.from(HAR), 'application/json');
-      await waitUntil(gridShows('orders'), 'the HAR rows at 375 px');
-      await delay(300);
-      const viewer = await overflow();
-      expect(viewer).toEqual({ viewport: 375, pageOverflow: 0, landingOverflow: 0, scrolledTo: 0 });
-      await shot('viewer-375');
+        await evaluate(browser.cdp, "document.getElementById('webLangJa').click()");
+        await waitUntil("document.getElementById('webTitle').textContent.includes('HAR・SAZ')", 'Japanese copy');
+        await delay(200);
+        expect(await overflow()).toEqual(fits);
+        await shot('landing-ja-' + width);
+        await evaluate(browser.cdp, "document.getElementById('webLangEn').click()");
+        await waitUntil("document.getElementById('webTitle').textContent.startsWith('Open a HAR')", 'English copy');
+
+        await drop('sample.har', Buffer.from(HAR), 'application/json');
+        await waitUntil(gridShows('orders'), 'the HAR rows at ' + width + ' px');
+        await delay(300);
+        expect(await overflow()).toEqual(fits);
+        await shot('viewer-' + width);
+      }
     },
-    60000,
+    120000,
   );
 
   browserTest(
