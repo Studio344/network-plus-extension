@@ -1,0 +1,76 @@
+name: Publish Network+ Web
+
+# Network+ Web is the static site built by scripts/build-web.js. This workflow
+# publishes it by committing the built files to the gh-pages branch, which
+# GitHub Pages serves when the repository's Pages source is set to
+# "Deploy from a branch: gh-pages / (root)". See docs/web.md.
+#
+# It runs only when someone starts it by hand from main. Merging a change does
+# not publish anything.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type "publish" to put the site built from main on the gh-pages branch
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: network-plus-web-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+
+      # The build uses Node.js built-ins only. No dependency is installed in
+      # this job, so no third-party code runs beside the write token.
+      - name: Build the site
+        run: node scripts/build-web.js --out "$RUNNER_TEMP/site"
+
+      - name: Publish to the gh-pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          work="$RUNNER_TEMP/gh-pages"
+          if git ls-remote --exit-code --heads "$remote" gh-pages >/dev/null; then
+            git clone --quiet --depth 1 --branch gh-pages "$remote" "$work"
+          else
+            git init --quiet --initial-branch gh-pages "$work"
+            git -C "$work" remote add origin "$remote"
+          fi
+          find "$work" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R "$RUNNER_TEMP/site/." "$work/"
+          git -C "$work" add --all
+          if git -C "$work" diff --cached --quiet; then
+            echo "The published site already matches ${SOURCE_SHA}."
+            exit 0
+          fi
+          git -C "$work" \
+            -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Publish Network+ Web from ${SOURCE_SHA}"
+          git -C "$work" push origin gh-pages

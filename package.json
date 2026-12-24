@@ -7,8 +7,8 @@
   "scripts": {
     "test": "node scripts/run-tests.js",
     "lint": "eslint . --max-warnings 0",
-    "format": "prettier --write package.json eslint.config.mjs .prettierrc \"scripts/**/*.js\" \"tests/changelog-policy.test.js\" \"tests/ci-governance.test.js\" \"tests/extension-package.test.js\" \"tests/repository-integrity.test.js\" \"tests/store-pages.test.js\" \"tests/store-readiness.test.js\" \"tests/support-intake.test.js\" \"tests/text-integrity.test.js\" \".github/**/*.{yml,yaml}\"",
-    "format:check": "prettier --check package.json eslint.config.mjs .prettierrc \"scripts/**/*.js\" \"tests/changelog-policy.test.js\" \"tests/ci-governance.test.js\" \"tests/extension-package.test.js\" \"tests/repository-integrity.test.js\" \"tests/store-pages.test.js\" \"tests/store-readiness.test.js\" \"tests/support-intake.test.js\" \"tests/text-integrity.test.js\" \".github/**/*.{yml,yaml}\"",
+    "format": "prettier --write package.json eslint.config.mjs .prettierrc \"scripts/**/*.js\" \"tests/changelog-policy.test.js\" \"tests/ci-governance.test.js\" \"tests/extension-package.test.js\" \"tests/repository-integrity.test.js\" \"tests/store-pages.test.js\" \"tests/store-readiness.test.js\" \"tests/support-intake.test.js\" \"tests/text-integrity.test.js\" \"tests/web-browser.test.js\" \"tests/web-build.test.js\" \"tests/web-trace-import.test.js\" \"tests/helpers/web-site.js\" \"web/**/*.js\" \".github/**/*.{yml,yaml}\"",
+    "format:check": "prettier --check package.json eslint.config.mjs .prettierrc \"scripts/**/*.js\" \"tests/changelog-policy.test.js\" \"tests/ci-governance.test.js\" \"tests/extension-package.test.js\" \"tests/repository-integrity.test.js\" \"tests/store-pages.test.js\" \"tests/store-readiness.test.js\" \"tests/support-intake.test.js\" \"tests/text-integrity.test.js\" \"tests/web-browser.test.js\" \"tests/web-build.test.js\" \"tests/web-trace-import.test.js\" \"tests/helpers/web-site.js\" \"web/**/*.js\" \".github/**/*.{yml,yaml}\"",
     "version:check": "node scripts/check-version-sync.js",
     "integrity:check": "node scripts/check-repository-integrity.js",
     "text:check": "node scripts/check-text-integrity.js",
@@ -22,7 +22,9 @@
     "store:setup": "node scripts/setup-store-secrets.js",
     "audit:strict": "npm audit --audit-level=high",
     "contract:check": "node scripts/check-coordinator-contract.js",
-    "redaction:benchmark": "node scripts/redaction-benchmark.js"
+    "redaction:benchmark": "node scripts/redaction-benchmark.js",
+    "web:build": "node scripts/build-web.js",
+    "web:serve": "node scripts/serve-web.js"
   },
   "keywords": [
     "network debugging",
@@ -51,8 +53,8 @@
     "@sinonjs/fake-timers": "15.5.0",
     "@vitest/expect": "5.1.2",
     "@vitest/spy": "5.1.2",
-    "eslint": "10.16.0",
+    "eslint": "10.17.0",
     "globals": "^17.15.0",
-    "prettier": "^3.10.2"
+    "prettier": "^3.10.3"
   }
 }

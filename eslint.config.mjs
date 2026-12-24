@@ -30,6 +30,18 @@ export default [
     },
   },
   {
+    // Network+ Web: plain page scripts served beside the unchanged panel.
+    files: ['web/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2020,
+      sourceType: 'script',
+      globals: {
+        ...globals.browser,
+        module: 'readonly',
+      },
+    },
+  },
+  {
     files: ['scripts/**/*.js'],
     languageOptions: {
       ecmaVersion: 2020,
