@@ -7191,6 +7191,9 @@ const _NetworkPlus = (function () {
       // number that tells its run from later ones.
       preparing: false,
       run: 0,
+      // getSearchRenderKey of a search the regex engine gave up on. It matches
+      // nothing until it is edited, so renders do not run into it again.
+      failedKey: null,
       // Rows whose matches may differ from what their element shows, checked
       // by the next incremental append or late-body refresh.
       repaintCandidates: new Set(),
@@ -19613,13 +19616,35 @@ const _NetworkPlus = (function () {
     return true;
   }
 
+  // A pattern can exhaust the regex engine's stack on a large body.
+  function markSearchFailed(error) {
+    if (!(error instanceof RangeError)) throw error;
+    console.warn('Network+ search failed', error);
+    state.search.failedKey = getSearchRenderKey(state.search);
+    setStatus(uiText('statusSearchFailed'));
+  }
+
+  function hasSearchFailed() {
+    const { failedKey } = state.search;
+    return failedKey !== null && failedKey === getSearchRenderKey(state.search);
+  }
+
   function refreshSearchMatches() {
+    try {
+      computeSearchMatches();
+    } catch (error) {
+      markSearchFailed(error);
+      computeSearchMatches();
+    }
+  }
+
+  function computeSearchMatches() {
     const srch = state.search;
     syncFullResponseSearch(srch);
     const activeKws = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options));
     const previousMatches = srch.matches;
     const previousIndex = srch.currentIndex;
-    if (activeKws.length === 0) {
+    if (activeKws.length === 0 || hasSearchFailed()) {
       srch.rowColors.clear();
       srch.rowKeywords.clear();
       srch.matches = [];
@@ -20721,9 +20746,10 @@ const _NetworkPlus = (function () {
   function updateListSearchStatus() {
     const srch = state.search;
     const active = srch.keywords.some((keyword) => isApplicableSearchKeyword(keyword, srch.options));
-    const running = active && (srch.preparing || srch.fullResponses?.running);
+    const failed = active && !srch.preparing && hasSearchFailed();
+    const running = active && !failed && (srch.preparing || srch.fullResponses?.running);
     const noMatches = active && (srch.preparing || !srch.matches.length);
-    const countText = !active ? '' : noMatches ? (running ? '…' : 'No matches') :
+    const countText = !active || failed ? '' : noMatches ? (running ? '…' : 'No matches') :
       srch.matches.length + (srch.matches.length === 1 ? ' match' : ' matches');
     const count = $('#searchCount');
     if (count) {
@@ -20732,6 +20758,7 @@ const _NetworkPlus = (function () {
     }
     // Keep progress and incomplete-search notes out of the fixed-width count.
     const noticeParts = [];
+    if (failed) noticeParts.push(uiText('statusSearchFailed'));
     if (srch.matchesOnly && active) noticeParts.push(uiText('searchShowingMatchesOnly'));
     if (active) {
       const outsideCount = srch.matches.length - countSearchMatchesInList();
@@ -20740,7 +20767,7 @@ const _NetworkPlus = (function () {
       }
     }
     if (running) noticeParts.push(uiText('payloadSearchRunning'));
-    if (active && srch.scope.resBody) {
+    if (active && !failed && srch.scope.resBody) {
       const reasons = getUnsearchedResponseBodyReasons(state.rows, srch.fullResponses);
       const unsearchedBodies = Object.values(reasons).reduce((total, count) => total + count, 0);
       if (unsearchedBodies > 0) noticeParts.push(uiTextCount('payloadSearchCoverageTotal', unsearchedBodies));
@@ -20909,8 +20936,6 @@ const _NetworkPlus = (function () {
 
   function renderBody() {
     const restoreEmptyStateFocus = isFocusInsideEmptyState();
-    // Also makes getVisibleSortedRows plan the rows again.
-    leaveGridWindow();
     filterRows();
     state.renderedActiveFilterCount = countActiveColumnFilters(state.columnFilterRules);
     state.renderedSearchKey = getSearchRenderKey(state.search);
@@ -20919,10 +20944,14 @@ const _NetworkPlus = (function () {
     if (state.search.preparing) {
       state.search.preparing = false;
       state.search.run += 1;
+      if (recomputeAutoHiddenColumns()) renderHeader();
+      state.resumeLiveRender?.();
     }
     refreshSearchMatches();
     // Every row shown below is painted from the matches just computed.
     state.search.repaintCandidates.clear();
+    // Also makes getVisibleSortedRows plan the rows again.
+    leaveGridWindow();
     const rows = getVisibleSortedRows();
     const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);
     updateEmptyState(rows.length);
@@ -27668,17 +27697,16 @@ const _NetworkPlus = (function () {
       }
       srch.preparing = true;
       updateListSearchStatus();
-      prepareSearchAnswers(() => run === srch.run).then((ready) => {
+      prepareSearchAnswers(() => run === srch.run).catch((error) => {
+        if (run !== srch.run) return false;
+        srch.preparing = false;
+        markSearchFailed(error);
+        return true;
+      }).then((ready) => {
         if (!ready) return;
         srch.preparing = false;
         applySearch();
-      }).catch((error) => {
-        // A pattern can exhaust the regex engine on a large body.
-        console.error('Network+ search failed', error);
-        if (run !== srch.run) return;
-        srch.preparing = false;
-        updateListSearchStatus();
-        setStatus(uiText('statusSearchFailed'));
+        state.resumeLiveRender?.();
       });
     }
 
@@ -28218,7 +28246,8 @@ const _NetworkPlus = (function () {
       scheduleCaptureRender(() => {
         pendingLiveFrame = false;
         commitPendingLiveRows();
-        // The render that ends a sliced search shows the new rows too.
+        // The render that ends a sliced search shows the new rows too, and
+        // resumeLiveRender then follows them.
         if (state.search.preparing) return;
         const liveRows = state.liveRowsAwaitingRender
           .splice(0, state.liveRowsAwaitingRender.length)
@@ -28241,6 +28270,10 @@ const _NetworkPlus = (function () {
           syncGridWindow();
         }
       });
+    };
+
+    state.resumeLiveRender = () => {
+      if (state.liveRowsAwaitingRender.length > 0) scheduleLiveRows();
     };
 
     if (chrome && chrome.devtools && chrome.devtools.network && chrome.devtools.network.onRequestFinished && !offlineView) {

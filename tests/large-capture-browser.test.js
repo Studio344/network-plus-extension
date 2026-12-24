@@ -112,10 +112,12 @@ async function withCapture(options, run) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-plus-large-capture-'));
   let page;
   try {
-    const file = captureFile(directory, options.entries || ENTRIES, options.textOf, options.postOf);
+    const file = options.live
+      ? null
+      : captureFile(directory, options.entries || ENTRIES, options.textOf, options.postOf);
     page = await launchPanelPage({
       executable: browserExecutable,
-      query: '?view=offline',
+      query: options.live ? '' : '?view=offline',
       initScript: HELPERS + (options.initScript || ''),
     });
     if (options.deviceScaleFactor) {
@@ -126,7 +128,7 @@ async function withCapture(options, run) {
         mobile: false,
       });
     }
-    await importFile(page, file);
+    if (file) await importFile(page, file);
     const inPage = (body) => evaluate(page.cdp, `(async () => { ${body} })()`, true);
     await run(inPage, page);
     expect(await evaluate(page.cdp, 'window.__errors')).toEqual([]);
@@ -475,6 +477,86 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+// Sorts and scrolls after a failed search: the list must still paint.
+const FAILED_SEARCH_VIEW = `
+  document.querySelector('#grid th[data-col-id="id"]').click();
+  await __t.settle();
+  await __t.scroll(__t.wrap().scrollHeight / 2);
+  return {
+    painted: __t.visible().length > 5,
+    count: document.getElementById('searchCount').textContent,
+    notice: document.getElementById('searchPanelNotice').textContent.startsWith('The search failed'),
+  };`;
+
+browserTest(
+  'a pattern that fails on a windowed list leaves the list painted and says so',
+  async () => {
+    await withCapture({ postOf: (index) => (index === 5 ? 'a'.repeat(4000000) : null) }, async (inPage, page) => {
+      await inPage(`
+        document.getElementById('searchToggleBtn').click();
+        document.getElementById('searchOptRegexBtn').click();
+        const input = document.querySelector('.search-keyword-input');
+        input.value = '(?:(a)|(b))*~';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      `);
+      await waitFor(page, `document.getElementById('statusText').textContent.startsWith('The search failed')`);
+      expect(await inPage(FAILED_SEARCH_VIEW)).toEqual({ painted: true, count: '', notice: true });
+      await inPage(`
+        const input = document.querySelector('.search-keyword-input');
+        input.value = 'items/2999';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      `);
+      await waitFor(page, `document.getElementById('searchCount').textContent === '1 match'`);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'auto-scroll follows a request that arrives while a search is prepared',
+  async () => {
+    const initScript = `
+      globalThis.chrome = {
+        runtime: { lastError: null, getManifest: () => ({ version: '1.0.0' }) },
+        storage: { local: { get: (_keys, done) => done({}), set: (_items, done) => done?.() } },
+        devtools: {
+          network: { onRequestFinished: { addListener: (listener) => { window.__live = listener; } } },
+          panels: { openResource() {} },
+        },
+      };
+      window.__emit = (id) => window.__live({
+        startedDateTime: new Date(1767225600000 + id).toISOString(),
+        time: 1,
+        request: { method: 'GET', url: 'https://example.test/live/' + id, headers: [] },
+        response: { status: 200, statusText: '', httpVersion: 'h2', headers: [], bodySize: 0, content: { size: 0, mimeType: 'text/plain' } },
+        timings: { wait: 1 },
+        getContent: (done) => done('', ''),
+      });`;
+    await withCapture({ live: true, initScript }, async (inPage, page) => {
+      await waitFor(page, `typeof window.__live === 'function'`);
+      await inPage('for (let id = 1; id <= 20100; id += 1) __emit(id); await __t.settle();');
+      await waitFor(page, `__t.visible().at(-1) === 20100`);
+      await inPage(`
+        document.getElementById('searchToggleBtn').click();
+        const count = document.getElementById('searchCount');
+        const observer = new MutationObserver(() => {
+          if (count.textContent !== '\u2026') return;
+          observer.disconnect();
+          for (let id = 20101; id <= 20200; id += 1) __emit(id);
+          window.__emitted = true;
+        });
+        observer.observe(count, { childList: true, characterData: true, subtree: true });
+        const input = document.querySelector('.search-keyword-input');
+        input.value = 'live/20200';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      `);
+      await waitFor(page, `window.__emitted && document.getElementById('searchCount').textContent === '1 match'`);
+      await waitFor(page, `__t.visible().at(-1) === 20200`);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
 browserTest(
   'a sliced search recovers from a pattern that fails and yields to a full render',
   async () => {
@@ -495,6 +577,7 @@ browserTest(
       await type('(?:(a)|(b))*~');
       await waitFor(page, `document.getElementById('statusText').textContent.startsWith('The search failed')`);
       expect(await evaluate(page.cdp, settled)).toBe(true);
+      expect(await inPage(FAILED_SEARCH_VIEW)).toEqual({ painted: true, count: '', notice: true });
 
       await inPage(`document.getElementById('searchOptRegexBtn').click();`);
       // Sorting while the answers are being worked out renders the whole list.
