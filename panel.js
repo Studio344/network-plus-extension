@@ -27717,9 +27717,12 @@ const _NetworkPlus = (function () {
       prepareSearchAnswers(() => run === srch.run).catch((error) => {
         if (run !== srch.run) return false;
         srch.preparing = false;
-        // Typing changes the keywords before their search starts; the failure
-        // belongs to the search that ran, and the new one follows.
-        if (key !== getSearchRenderKey(srch)) return false;
+        // Typing or adding a keyword changes the search before a new one
+        // starts; the failure belongs to the search that ran.
+        if (key !== getSearchRenderKey(srch)) {
+          executeSearch();
+          return false;
+        }
         markSearchFailed(error);
         return true;
       }).then((ready) => {

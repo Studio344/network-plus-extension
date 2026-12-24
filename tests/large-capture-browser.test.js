@@ -589,10 +589,21 @@ browserTest(
         document.getElementById('searchToggleBtn').click();
         document.getElementById('searchOptRegexBtn').click();
       `);
-      // The regex engine runs out of stack on this one.
+      // The regex engine runs out of stack on this one. A blank keyword added
+      // meanwhile must not hide that.
+      await inPage(`
+        const count = document.getElementById('searchCount');
+        const observer = new MutationObserver(() => {
+          if (count.textContent !== '\u2026') return;
+          observer.disconnect();
+          document.getElementById('searchAddBtn').click();
+        });
+        observer.observe(count, { childList: true, characterData: true, subtree: true });
+      `);
       await type('(?:(a)|(b))*~');
       await waitFor(page, `document.getElementById('statusText').textContent.startsWith('The search failed')`);
       expect(await evaluate(page.cdp, settled)).toBe(true);
+      expect(await inPage(`return document.querySelectorAll('.search-keyword-input').length`)).toBe(2);
       expect(await inPage(FAILED_SEARCH_VIEW)).toEqual({ painted: true, count: '', notice: true });
 
       await inPage(`document.getElementById('searchOptRegexBtn').click();`);
