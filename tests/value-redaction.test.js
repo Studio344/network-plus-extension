@@ -270,11 +270,143 @@ describe('URLs', () => {
       ['/reset;v=1/K7QM2XZ9ab', '/reset;v=1/' + MARK],
       ['/share/8f3a9c2e1b7d4f60a5c3e9b1d2f4a6c8.png', '/share/' + MARK],
       ['/reset/K7QM2XZ9ab.js', '/reset/' + MARK],
-      ['/shared/app.v2.css', '/shared/' + MARK],
     ]) {
       expect(np.sanitizeUrl('https://app.example.com' + path).value).toBe('https://app.example.com' + expected);
     }
     expect(np.sanitizeUrlPath('/a/\ud800kenji@example.com/x').value).toBe('/a/' + MARK + '/x');
+  });
+
+  // Review of PR #135: these were redacted only because of the word before them.
+  test('keeps a readable or plainly numbered segment after a credential word', () => {
+    for (const path of [
+      '/api/sessions/12345/events',
+      '/discovery/keys/kid-2024-01',
+      '/share/q4-report-2026',
+      '/auth/callback/google-oauth2',
+      '/confirm/step-2',
+      '/api/key/F12',
+      '/shared/app.v2.css',
+      '/shared/logo-2x.png',
+      '/shared/main.8f3a9c2e.chunk.js',
+      '/hooks/7/deliveries',
+      '/confirm-order/100234',
+      '/reset-password/confirm',
+      '/tokens/42/revoke',
+      '/api-keys/7',
+    ]) {
+      const result = np.sanitizeUrlPath(path);
+      expect(result).toEqual({ value: path, redacted: 0 });
+    }
+  });
+
+  test('still redacts a token after a credential word, short ones too after a one-time step', () => {
+    const short = fill(ALNUM, 11);
+    for (const [path, expected] of [
+      ['/reset-password/' + short, '/reset-password/' + MARK],
+      ['/password-reset/' + short + '/done', '/password-reset/' + MARK + '/done'],
+      ['/resetPassword/' + short, '/resetPassword/' + MARK],
+      ['/verify_email/' + short, '/verify_email/' + MARK],
+      ['/email-verification/' + short, '/email-verification/' + MARK],
+      ['/api-keys/' + short, '/api-keys/' + MARK],
+      ['/api_keys/' + short, '/api_keys/' + MARK],
+      ['/apikey/' + short, '/apikey/' + MARK],
+      ['/magic-link/x7Kp2', '/magic-link/' + MARK],
+      ['/verify/482913', '/verify/' + MARK],
+      ['/otp/4821', '/otp/' + MARK],
+      ['/reset/hunter2', '/reset/' + MARK],
+      ['/reset/Winter-2026', '/reset/' + MARK],
+      ['/confirm/kid-2024-01', '/confirm/' + MARK],
+      ['/share/hunter2', '/share/' + MARK],
+      ['/api/sessions/' + fill(ALNUM, 10) + '/events', '/api/sessions/' + MARK + '/events'],
+      ['/discovery/keys/' + OPAQUE, '/discovery/keys/' + MARK],
+      ['/share/aB3xK9m', '/share/' + MARK],
+      ['/auth/callback/' + JWT, '/auth/callback/' + MARK],
+      ['/api/key/' + VENDOR_TOKENS['Stripe key'], '/api/key/' + MARK],
+      ['/sessions/1234567890123', '/sessions/' + MARK],
+      // Second review: a number or a short code is a record only after a collection.
+      ['/2fa/token/482913', '/2fa/token/' + MARK],
+      ['/auth/482913', '/auth/' + MARK],
+      ['/callback/123456', '/callback/' + MARK],
+      ['/secret/000000', '/secret/' + MARK],
+      ['/key/12345678', '/key/' + MARK],
+      ['/sso/123456789012', '/sso/' + MARK],
+      ['/sessions/948271650392', '/sessions/' + MARK],
+      ['/token/aB3x9', '/token/' + MARK],
+      ['/share/Xy7Qp', '/share/' + MARK],
+      ['/key/9f3k2', '/key/' + MARK],
+      ['/hooks/a1B2c', '/hooks/' + MARK],
+      ['/secret/p4ss', '/secret/' + MARK],
+      ['/verify/123', '/verify/' + MARK],
+      ['/otp/999', '/otp/' + MARK],
+      ['/verify/2', '/verify/' + MARK],
+      // ... and a slug is a name only where it is lower-case, short on digits and not after a secret word.
+      ['/token/live-4821-9930-1177-2048-5512', '/token/' + MARK],
+      ['/key/user-1234-5678-9012-3456', '/key/' + MARK],
+      ['/token/tok-9f-3a-7c-1e-5b', '/token/' + MARK],
+      ['/token/key-Xq-47-Zk-92-Lm', '/token/' + MARK],
+      ['/sessions/sess-a1-b2-c3-d4-e5', '/sessions/' + MARK],
+      ['/share/Winter-2026', '/share/' + MARK],
+      ['/share/Password-1', '/share/' + MARK],
+      ['/secret/hunter-2', '/secret/' + MARK],
+      ['/token/correct-horse-42', '/token/' + MARK],
+      ['/tokens/kid-2024-01', '/tokens/' + MARK],
+      // Third review.
+      ['/UnSubscribe/' + short, '/UnSubscribe/' + MARK],
+      ['/PassWord/' + short, '/PassWord/' + MARK],
+      ['/oTp/482913', '/oTp/' + MARK],
+      ['/share/a.' + fill(HEX, 40) + '.js', '/share/' + MARK],
+      ['/hooks/x-' + fill(HEX, 32) + '.png', '/hooks/' + MARK],
+      ['/auth/123', '/auth/' + MARK],
+      ['/token/999', '/token/' + MARK],
+      ['/signed/x7Q', '/signed/' + MARK],
+      ['/tokens/482913', '/tokens/' + MARK],
+      ['/secrets/123456789', '/secrets/' + MARK],
+      ['/share/abc-1234-5678', '/share/' + MARK],
+      ['/app;jsessionid=' + fill('ABCDEF0123456789', 32) + '/home', '/app%3Bjsessionid%3D' + MARK + '/home'],
+    ]) {
+      expect(np.sanitizeUrlPath(path).value).toBe(expected);
+    }
+  });
+
+  // Review of PR #135: identifiers a report is matched against.
+  test('keeps a Git revision, a Next.js build ID and a pod name where the route names them', () => {
+    const sha = fill(HEX, 40);
+    const buildId = fill(ALNUM, 21);
+    for (const path of [
+      '/repos/acme/web/commits/' + sha,
+      '/acme/web/commit/' + sha.slice(0, 7),
+      '/acme/web/tree/' + sha + '/src',
+      '/acme/web/blob/' + sha + '/README.md',
+      '/_next/static/' + buildId + '/_buildManifest.js',
+      '/_next/data/' + buildId + '/index.json',
+      '/api/v1/namespaces/default/pods/web-7d9f8c6b5d-x2k9p/log',
+      '/api/v1/namespaces/default/pods/checkout-api-v2-6c4f7d9b8-zq5xk',
+      '/graphql/' + fill(HEX, 64),
+    ]) {
+      expect(np.sanitizeUrlPath(path)).toEqual({ value: path, redacted: 0 });
+    }
+    // The same shapes with nothing to name them are still random text.
+    expect(np.sanitizeUrlPath('/files/' + sha).value).toBe('/files/' + MARK);
+    expect(np.sanitizeUrlPath('/static/' + buildId + '/x.js').value).toBe('/static/' + MARK + '/x.js');
+    expect(np.sanitizeUrlPath('/acme/web/commit/' + VENDOR_TOKENS['GitHub token']).value).toBe('/acme/web/commit/' + MARK);
+    expect(np.sanitizeUrlPath('/_next/static/' + JWT + '/x.js').value).toBe('/_next/static/' + MARK + '/x.js');
+    expect(np.sanitizeUrlPath('/pods/' + fill(ALNUM, 6) + '-7d9f8c6b5d-x2k9p').value).toBe('/pods/' + MARK);
+    // Second review: only where the route is a repository's, a build's or a pod's.
+    for (const [path, expected] of [
+      ['/api/raw/' + sha, '/api/raw/' + MARK],
+      ['/sha/' + sha, '/sha/' + MARK],
+      ['/rev/' + fill(HEX, 32).toUpperCase(), '/rev/' + MARK],
+      ['/keys/sha/' + fill(HEX, 32), '/keys/sha/' + MARK],
+      ['/tokens/commit/' + sha, '/tokens/commit/' + MARK],
+      ['/acme/web/commit/' + fill(HEX, 48), '/acme/web/commit/' + MARK],
+      ['/files/token-x2k9p4m7z-q8w5v', '/files/' + MARK],
+      ['/graphql/' + fill(HEX, 40), '/graphql/' + MARK],
+      ['/reset;v=1/commit/' + sha, '/reset;v=1/commit/' + MARK],
+      ['/keys;a/tree/' + sha, '/keys;a/tree/' + MARK],
+      ['/secrets/_next/static/' + buildId, '/secrets/' + MARK + '/static/' + MARK],
+    ]) {
+      expect(np.sanitizeUrlPath(path).value).toBe(expected);
+    }
   });
 
   test('a query setting is kept only in the form that setting takes', () => {
@@ -516,6 +648,116 @@ describe('JSON bodies', () => {
     expect(sanitizeJson({ requestId: JWT }).requestId).toBe(MARK);
   });
 
+  // Review of PR #135.
+  test('keeps a Git SHA, a build ID, a persisted-query hash and a pod name', () => {
+    const sha = fill(HEX, 40);
+    const body = {
+      sha,
+      head_sha: sha,
+      merge_commit_sha: sha,
+      commitId: sha,
+      buildId: fill(ALNUM, 21),
+      extensions: { persistedQuery: { version: 1, sha256Hash: fill(HEX, 64) } },
+      pod: 'web-7d9f8c6b5d-x2k9p',
+      message: 'Deployed commit ' + sha + ' to pod web-7d9f8c6b5d-x2k9p (build: ' + sha.slice(0, 12) + ')',
+    };
+    expect(sanitizeJson(body)).toEqual(body);
+    expect(redact('pods "web-7d9f8c6b5d-x2k9p" is forbidden').count).toBe(0);
+    // Second review: the shape or the key alone is not enough.
+    for (const text of ['api-k7x9m2p4q6-z8w5v', 'restart auth-x7k9m2p4q6-z8w5v now']) expect(redact(text).count).toBe(1);
+    for (const label of ['invalid key for prev=', 'hmac_sha: ', 'signed with sha ', 'rebuild ', 'Marsha ', 'x-build "']) {
+      expect(sanitizeJson({ message: label + sha }).message).toBe(label + MARK);
+    }
+    const random = fill(ALNUM, 24);
+    for (const key of ['tokenSha', 'api_key_sha', 'keySha', 'sessionSha', 'refreshTokenSha', 'webhookSha', 'x-hub-sha', 'marsha']) {
+      expect(sanitizeJson({ [key]: random })[key]).toBe(MARK);
+    }
+    expect(sanitizeJson({ sha: random, head_sha: sha.toUpperCase(), sha256Hash: fill(HEX, 48), pod: random })).toEqual({
+      sha: MARK,
+      head_sha: MARK,
+      sha256Hash: MARK,
+      pod: MARK,
+    });
+    expect(sanitizeJson({ buildId: fill(ALNUM, 48) }).buildId).toBe(MARK);
+    expect(sanitizeJson({ sha: 'password=hunter2hunter2 token=' + random }).sha).toBe('password=' + MARK + ' token=' + MARK);
+    // Unnamed, the same hex is random text; a named one still loses an unmistakable secret.
+    expect(sanitizeJson({ value: sha, note: 'key ' + sha })).toEqual({ value: MARK, note: 'key ' + MARK });
+    expect(sanitizeJson({ sha: VENDOR_TOKENS['GitHub token'], buildId: JWT })).toEqual({ sha: MARK, buildId: MARK });
+    expect(sanitizeJson({ passwordHash: sha, tokenSha: sha })).toEqual({ passwordHash: MARK, tokenSha: MARK });
+  });
+
+  test('redacts the value whose name is in a sibling field', () => {
+    expect(sanitizeJson({
+      env: [
+        { name: 'DB_PASSWORD', value: 'hunter2' },
+        { name: 'LOG_LEVEL', value: 'debug' },
+        { key: 'password', value: 'hunter2' },
+        { key: 'api-key', Value: 'plainword' },
+        { field: 'client_secret', content: 'plainword', required: true },
+        { name: 'Authorization', value: ['a', 'b'] },
+        { name: 'otp', value: 482913 },
+        { name: 'state', value: 'running' },
+        { name: 'state', value: 'k9x2m4q8' },
+        { header: 'X-Request-Id', value: 'req-4821' },
+        { name: 'x'.repeat(65) + 'password', value: 'kept' },
+        { parameter: 'pin', value: '' },
+        { id: 'password', type: 'password', value: 'hunter2' },
+        { id: 'comment', type: 'text', value: 'hello' },
+      ],
+      cookies: { remember: 'abc123', JSESSIONID: 'node01abcxyz' },
+    })).toEqual({
+      env: [
+        { name: MARK, value: MARK },
+        { name: MARK, value: 'debug' },
+        { key: MARK, value: MARK },
+        { key: MARK, Value: MARK },
+        { field: 'client_secret', content: MARK, required: true },
+        { name: MARK, value: MARK },
+        { name: MARK, value: MARK },
+        { name: MARK, value: 'running' },
+        { name: MARK, value: MARK },
+        { header: 'X-Request-Id', value: 'req-4821' },
+        { name: MARK, value: 'kept' },
+        { parameter: 'pin', value: '' },
+        { id: 'password', type: 'password', value: MARK },
+        { id: 'comment', type: 'text', value: 'hello' },
+      ],
+      cookies: MARK,
+    });
+  });
+
+  test.each([
+    'pw', 'db_pw', 'pswd', 'userPswd', 'Passwort', 'kennwort', 'contraseña', 'パスワード', '新しいパスワード', '暗証番号', '密码', '비밀번호',
+    'user_code', 'device_code', 'tokens', 'tokenValue', 'refreshTokens', 'apiKeys', 'JSESSIONID', 'x-session-id',
+    'PHPSESSID', 'mnemonic', 'recoveryPhrase', 'seed_phrase', 'securityAnswer',
+  ])('treats %s as a credential name', (key) => {
+    expect(np.isCredentialKey(key)).toBe(true);
+    expect(np.isSensitiveKey(key)).toBe(true);
+    expect(sanitizeJson({ [key]: 'plain' })[key]).toBe(MARK);
+  });
+
+  test('redacts those names written inside text too', () => {
+    for (const text of ['pw=hunter2', 'db_pw: hunter2', 'JSESSIONID=hunter2', 'user_code=WDJB', 'パスワード: hunter2', '暗証番号＝4821', '密码："hunter2"']) {
+      expect(redact(text).text).not.toMatch(/hunter2|WDJB|4821/);
+      expect(redact(text).count).toBe(1);
+    }
+    expect(redact('パスワードを入力してください').count).toBe(0);
+    // Second review: a quoted value goes whole, a scheme is counted once, and a longer name is another word.
+    expect(redact('パスワード: "correct horse battery" です').text).toBe('パスワード: "' + MARK + '" です');
+    expect(redact('パスワード：「ひみつ の ことば」').text).toBe('パスワード：「' + MARK + '」');
+    expect(redact('パスワード=Bearer ' + OPAQUE)).toEqual({ text: 'パスワード=Bearer ' + MARK, count: 1 });
+    for (const text of ['トークン数: 512', 'パスワード変更: 完了', 'パスワードの有効期限: 90日']) expect(redact(text).count).toBe(0);
+    expect(sanitizeJson({ 'トークン数': 512, kpw: 1, usedPasswordResetTokens: ['abc-reset-1'], inputSecretTokens: ['s3cr3t'] })).toEqual({
+      'トークン数': 512,
+      kpw: 1,
+      usedPasswordResetTokens: MARK,
+      inputSecretTokens: MARK,
+    });
+    // An id is a record's own name, not the name of its value.
+    const event = { error: { id: 'auth_failed', data: { reason: 'expired', retryAfter: 30 } } };
+    expect(sanitizeJson(event)).toEqual(event);
+  });
+
   test.each(['pin', 'otp', 'cvv', 'smtp_pass', 'secretAnswer', 'verificationCode', 'accountKey', 'connectionString', 'cardNumber'])(
     'treats %s as a credential name',
     (key) => {
@@ -525,7 +767,10 @@ describe('JSON bodies', () => {
     },
   );
 
-  test.each(['statusCode', 'errorCode', 'countryCode', 'partitionKey', 'publicKey', 'email', 'fullName', 'operationName'])(
+  test.each([
+    'statusCode', 'errorCode', 'countryCode', 'partitionKey', 'publicKey', 'email', 'fullName', 'operationName',
+    'maxTokens', 'prompt_tokens', 'total_tokens', 'keys', 'tokenType',
+  ])(
     '%s is not a credential name',
     (key) => {
       expect(np.isCredentialKey(key)).toBe(false);
@@ -542,123 +787,63 @@ describe('JSON bodies', () => {
   });
 });
 
-describe('error response text', () => {
-  const failed = { errorResponse: true };
-  const html =
-    '<!doctype html><html><head><title>502 Bad Gateway</title><meta name="csrf-token" content="' + OPAQUE + '">' +
-    '<script>var cfg = { user: "bob", pw: "hunter2" };</script><style>.x { color: red }</style></head>' +
-    '<body><!-- build hunter2 --><h1>502 Bad Gateway</h1>' +
-    '<form><input type="hidden" data-value="x" name="step" value="k9x2m4q8"><input name="pw" value="hunt>er2secret">' +
-    '<textarea name="note">hunter2</textarea><select><option value="tanaka">Tanaka</option></select>' +
-    '<button name="token" value="k9x2m4q8">Retry &amp; continue</button></form>' +
-    '<table><tr><th>password</th><td><pre>&#x27;hunter2&#x27;</pre></td></tr><tr><th>region</th><td>japaneast</td></tr>' +
-    '<tr><td class="e">DB_PASSWORD </td><td class="v">hunter2 </td></tr>' +
-    '<tr><td>SECRET_KEY</td><td class="code"><pre>&#x27;k3y-v4lue&#x27;</pre></td></tr></table>' +
-    '<script type="application/json" id="d"/>{"user":"taro","pw":"hunter2"}</script>' +
-    '<pre>Authorization: Bearer ' + OPAQUE + '</pre><p>connect failure on upstream-4821, 1 &lt; 2</p></body></html>';
+describe('text, HTML and XML bodies', () => {
+  // A failed response's text is omitted like any other: a name, an address
+  // or a short code in running text has no shape to recognise it by.
+  const personal = 'Taro Yamada, 1-2-3 Marunouchi, born 1980-04-01';
+  const bodies = [
+    ['text/plain', 'upstream reset on cluster-4821 for ' + personal],
+    ['text/html', '<!doctype html><html><body><h1>502 Bad Gateway</h1><p>' + personal + '</p></body></html>'],
+    ['application/xml', '<?xml version="1.0"?><Error><Code>AccessDenied</Code><firstName>Taro</firstName><ssn>123-45-6789</ssn></Error>'],
+    ['text/xml', '<Fault><username>taro</username><phone>090-1234-5678</phone><dob>1980-04-01</dob><address>1-2-3 Marunouchi</address></Fault>'],
+    ['application/soap+xml', '<Envelope><Body><Fault><faultstring>' + personal + '</faultstring></Fault></Body></Envelope>'],
+    ['text/plain', '{"error":{"code":"Throttled","owner":"Taro Yamada"}}'],
+  ];
 
-  test('cuts a failed HTML page down to its visible text with secrets removed', () => {
-    const result = np.sanitizeBody(html, 'text/html; charset=utf-8', '', undefined, failed);
-    expect(result.omitted).toBe(false);
-    expect(result.text.split('\n')).toEqual([
-      '502 Bad Gateway',
-      '502 Bad Gateway',
-      'Retry & continue',
-      "password: '" + MARK + "'",
-      'region: japaneast',
-      'DB_PASSWORD : ' + MARK,
-      "SECRET_KEY: '" + MARK + "'",
-      'Authorization: ' + MARK,
-      'connect failure on upstream-4821, 1 < 2',
-    ]);
-    expect(result.summary.redactedBodyValues).toBeGreaterThanOrEqual(2);
+  test.each(bodies)('a %s body is omitted from a sanitized body, whatever the status', (mime, body) => {
+    const result = np.sanitizeBody(body, mime, '');
+    expect(result).toEqual(expect.objectContaining({ text: np.OMISSION_MARKER, omitted: true }));
+    expect(result.summary.omittedBodies).toBe(1);
+    // A fifth argument no longer switches anything on.
+    expect(np.sanitizeBody(body, mime, '', undefined, { errorResponse: true }).text).toBe(np.OMISSION_MARKER);
   });
 
-  test('an unclosed tag, comment or dropped element hides the rest instead of exposing it', () => {
-    for (const [page, expected] of [
-      ['Gateway error<script>var pw = "hunter2";', 'Gateway error'],
-      ['Gateway error<!-- pw hunter2', 'Gateway error'],
-      ['Gateway error<input value="hunter2', 'Gateway error'],
-      ['a < b and <b>bold</b> &copy; &#0; &#xD800;', 'a < b and bold &copy;'],
-      ['<SCRIPT>x</SCRIPT>Shown<TextArea>hidden</TEXTAREA>', 'Shown'],
-      // A character that lengthens when lower-cased must not shift what is dropped.
-      ['\u0130'.repeat(12) + '<p>Hata</p><style>x{}</style><input name="pw" value="hunter2"><script>var pw = "hunter2";</script><p>end</p>',
-        '\u0130'.repeat(12) + '\nHata\nend'],
-    ]) {
-      expect(np.extractHtmlText(page)).toBe(expected);
+  test('the sanitized HAR and the response copies omit a failed text body', () => {
+    for (const [mime, body] of bodies) {
+      const entry = (status) => ({
+        request: { method: 'GET', url: 'https://example.com/', headers: [] },
+        response: { status, statusText: 'x', headers: [], content: { mimeType: mime, text: body } },
+      });
+      const sanitized = np.sanitizeHar({ log: { entries: [200, 400, 404, 500, 502, 599].map(entry) } });
+      for (const item of sanitized.log.entries) {
+        expect(item.response.content.text).toBeUndefined();
+        expect(item.response.content._networkPlus.status).toBe('omitted');
+      }
+      for (const fragment of ['Taro', 'Marunouchi', '1980-04-01', '123-45-6789', '090-1234-5678', 'cluster-4821']) {
+        expect(JSON.stringify(sanitized)).not.toContain(fragment);
+      }
+      for (const status of [200, 404, 502]) {
+        const row = { id: 1, method: 'GET', url: 'https://example.com/', status, type: mime, responseContent: body };
+        expect(np.buildClipboardPayload('responseBody', row).text).toBe(np.OMISSION_MARKER);
+        expect(np.buildClipboardPayload('rawResponse', row).text).not.toContain('Taro');
+        expect(np.buildClipboardPayload('rawResponse', row).text).not.toContain('090-1234-5678');
+      }
     }
   });
 
-  test('keeps an XML fault with credential elements removed', () => {
-    const xml =
-      '<?xml version="1.0"?><Error><Code>SignatureDoesNotMatch</Code><Message>Check your key.</Message>' +
-      '<AWSAccessKeyId>' + VENDOR_TOKENS['AWS access key ID'] + '</AWSAccessKeyId><Password>Winter22!x</Password>' +
-      '<Secret><![CDATA[hunter2]]></Secret><pin>4821</pin ><add key="Password" value="hunter2"/>' +
-      '<property name="db.password">hunter2</property><conn password="hunter2" host="db-01"/>' +
-      '<ProvisioningState>Failed</ProvisioningState><State>k9x2m4q8</State>' +
-      '<dict><key>password</key><string>hunter2</string></dict><Password>a<b/>hunter2</Password>' +
-      '<ApiKey>hun<![CDATA[ter2]]></ApiKey>' +
-      '<RequestId>' + fill('ABCDEFGH0123456789', 16) + '</RequestId></Error>';
-    for (const mime of ['application/xml', 'text/xml', 'application/soap+xml']) {
-      const text = np.sanitizeBody(xml, mime, '', undefined, failed).text;
-      expect(text).toContain('<Code>SignatureDoesNotMatch</Code>');
-      expect(text).toContain('<RequestId>' + fill('ABCDEFGH0123456789', 16) + '</RequestId>');
-      expect(text).toContain('<AWSAccessKeyId>' + MARK + '</AWSAccessKeyId>');
-      expect(text).toContain('<Password>' + MARK + '</Password>');
-      expect(text).toContain('<Secret>' + MARK + '</Secret><pin>' + MARK + '</pin >');
-      expect(text).toMatch(/<add key="[^"]+" value="\[REDACTED\]"\/>/);
-      expect(text).toContain('<property name="db.password">' + MARK + '</property>');
-      expect(text).toContain('<conn password="' + MARK + '" host="db-01"/>');
-      expect(text).toContain('<ProvisioningState>Failed</ProvisioningState><State>' + MARK + '</State>');
-      expect(text).toContain('<string>' + MARK + '</string></dict><Password>' + MARK + '</Password>');
-      expect(text).toContain('<ApiKey>' + MARK + '</ApiKey>');
-      expect(text).not.toContain('ter2');
-      expect(text).not.toContain('hunter2');
-    }
-  });
-
-  test('markup sent as plain text is treated as markup, and a hostile XML body is omitted', () => {
-    expect(np.sanitizeBody('<password>hunter2</password>', 'text/plain', '', undefined, failed).text).toBe(
-      '<password>' + MARK + '</password>',
-    );
-    expect(np.sanitizeBody('<!DOCTYPE html><p>Down</p><input value="hunter2">', 'text/plain', '', undefined, failed).text).toBe('Down');
-    let hostile = '';
-    for (let index = 0; index < 40; index += 1) hostile += '<password' + index + '>x';
-    expect(np.sanitizeBody(hostile, 'application/xml', '', undefined, failed).omitted).toBe(true);
-  });
-
-  test('keeps a plain-text error and reads JSON sent as text', () => {
-    expect(np.sanitizeBody('upstream reset on cluster-4821, key ' + OPAQUE, 'text/plain', '', undefined, failed).text).toBe(
-      'upstream reset on cluster-4821, key ' + MARK,
-    );
-    const json = np.sanitizeBody('{"error":{"code":"Throttled","token":"abc"}}', 'text/plain', '', undefined, failed);
-    expect(JSON.parse(json.text)).toEqual({ error: { code: 'Throttled', token: MARK } });
-  });
-
-  test('a successful text body, a request body and other formats stay omitted', () => {
-    expect(np.sanitizeBody(html, 'text/html', '').text).toBe(np.OMISSION_MARKER);
-    expect(np.sanitizeBody(html, 'text/html', '', undefined, { errorResponse: false }).omitted).toBe(true);
-    expect(np.sanitizeBody('a,b\n1,2', 'text/csv', '', undefined, failed).omitted).toBe(true);
-    expect(np.sanitizeBody('AAEC', 'text/plain', 'base64', undefined, failed).omitted).toBe(true);
+  test('a request body in text and other formats stay omitted, and a failed JSON body is still sanitized', () => {
+    expect(np.sanitizeBody('a,b\n1,2', 'text/csv', '').omitted).toBe(true);
+    expect(np.sanitizeBody('AAEC', 'text/plain', 'base64').omitted).toBe(true);
     expect(np.sanitizeRequestPostData({ mimeType: 'text/plain', text: 'password=x' }, []).value.text).toBe(np.OMISSION_MARKER);
-  });
-
-  test('the sanitized HAR and the response copies follow the response status', () => {
-    const entry = (status) => ({
-      request: { method: 'GET', url: 'https://example.com/', headers: [] },
-      response: { status, statusText: 'x', headers: [], content: { mimeType: 'text/html', text: html } },
-    });
-    const sanitized = np.sanitizeHar({ log: { entries: [entry(502), entry(200), entry(399), entry(600)] } }).log.entries;
-    expect(sanitized[0].response.content.text).toContain('502 Bad Gateway');
-    expect(sanitized[0].response.content.text).not.toContain(OPAQUE);
-    for (const other of sanitized.slice(1)) {
-      expect(other.response.content.text).toBeUndefined();
-      expect(other.response.content._networkPlus.status).toBe('omitted');
-    }
-    const row = { id: 1, method: 'GET', url: 'https://example.com/', status: 502, type: 'text/html', responseContent: html };
-    expect(np.buildClipboardPayload('responseBody', row).text).toContain('connect failure on upstream-4821');
-    expect(np.buildClipboardPayload('rawResponse', row).text).not.toContain(OPAQUE);
-    expect(np.buildClipboardPayload('responseBody', { ...row, status: 200 }).text).toBe(np.OMISSION_MARKER);
+    const row = {
+      id: 1,
+      method: 'GET',
+      url: 'https://example.com/',
+      status: 429,
+      type: 'application/json',
+      responseContent: JSON.stringify({ error: { code: 'Throttled', token: 'abc' } }),
+    };
+    expect(JSON.parse(np.buildClipboardPayload('responseBody', row).text)).toEqual({ error: { code: 'Throttled', token: MARK } });
   });
 });
 
@@ -769,11 +954,13 @@ describe('detection cost', () => {
     ['credential elements', '<password>x</password>'.repeat(11000)],
     ['key elements', '<key>password</key><string>'.repeat(9000)],
     ['arrows', 'pw=>\n'.repeat(50000)],
+    ['localized names', 'パスワード'.repeat(52000)],
+    ['pod-like names', 'web-7d9f8c6b5d-'.repeat(17000)],
   ])('does not blow up on a body of %s at the size limit', (_label, text) => {
     const started = process.hrtime.bigint();
     np.redactSecretText(text, 'standard');
-    np.sanitizeBody(text, 'application/xml', '', undefined, { errorResponse: true });
-    np.redactSecretText(np.extractHtmlText(text), 'standard');
+    np.sanitizeBody(JSON.stringify({ message: text, items: [text] }), 'application/json', '');
+    np.sanitizeUrlPath('/reset/' + encodeURIComponent(text.slice(0, 8192)) + '/keys/' + encodeURIComponent(text.slice(0, 8192)));
     expect(Number(process.hrtime.bigint() - started) / 1e6).toBeLessThan(3000);
   });
 });
