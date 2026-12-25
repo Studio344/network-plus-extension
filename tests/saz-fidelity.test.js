@@ -307,9 +307,6 @@ describe('SAZ redaction', () => {
   const RESPONSE = 'HTTP/1.1 200 OK';
   test.each([
     ['a request without an HTTP version', 'c', 'GET https://api.example.test/cb?code=1 ' + PASSWORD + '\r\n\r\n'],
-    ['a request with text in its version', 'c', 'GET https://api.example.test/ HTTP/' + PASSWORD + '\r\n\r\n'],
-    ['a request with text joined to the front of its version', 'c', 'GET https://api.example.test/ ' + PASSWORD + 'HTTP/1.1\r\n\r\n'],
-    ['a request with text joined to the end of its version', 'c', REQUEST + PASSWORD + '\r\n\r\n'],
     ['a request with text after its version', 'c', REQUEST + ' ' + PASSWORD + '\r\n\r\n'],
     ['a request with text after its URL', 'c', 'GET https://api.example.test/ X-Api-User: ' + PASSWORD + ' HTTP/1.1\r\n\r\n'],
     ['a request with a header as its method', 'c', 'X-Api-User:' + PASSWORD + ' https://api.example.test/ HTTP/1.1\r\n\r\n'],
@@ -321,9 +318,6 @@ describe('SAZ redaction', () => {
     ['a request with words before a colon', 'c', REQUEST + '\r\nlogin ' + PASSWORD + ' at 10:30\r\n\r\n'],
     ['a request with an LF inside a header name', 'c', REQUEST + '\r\n' + PASSWORD + '\nX-Request-Id: 7b1e\r\n\r\n'],
     ['a response without an HTTP version', 's', PASSWORD + ' 200 OK\r\n\r\n'],
-    ['a response with text in its version', 's', 'HTTP/' + PASSWORD + ' 200 OK\r\n\r\n'],
-    ['a response with text joined to the front of its version', 's', PASSWORD + RESPONSE + '\r\n\r\n'],
-    ['a response with text joined to the end of its version', 's', 'HTTP/1.1' + PASSWORD + ' 200 OK\r\n\r\n'],
     ['a response with LF line ends', 's', RESPONSE + '\nX-Api-User: ' + PASSWORD + '\n\nbody'],
     ['a response with a vertical tab in its first line', 's', RESPONSE + '\vX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
     ['a response with an LF inside a kept header', 's', RESPONSE + '\r\nContent-Type: text/plain\nX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
@@ -341,6 +335,22 @@ describe('SAZ redaction', () => {
       expect(output.toLowerCase()).not.toContain(PASSWORD);
       // Only its own session is skipped.
       expect(rows.map((row) => row.url)).toEqual(['https://api.example.test/']);
+    }
+  });
+
+  test('keeps a lone half out when text stands anywhere in its HTTP version', () => {
+    // Sanitized output copies the version as it is.
+    for (const version of ['HTTP/1.1', 'HTTP/2']) {
+      for (let at = 0; at <= version.length; at += 1) {
+        for (const text of [PASSWORD, PASSWORD + ':', 'letmein', '48213377']) {
+          const changed = version.slice(0, at) + text + version.slice(at);
+          const entries = new Map([
+            ['raw/1_c.txt', strToU8('GET https://api.example.test/ ' + changed + '\r\n\r\n')],
+            ['raw/2_s.txt', strToU8(changed + ' 200 OK\r\n\r\n')],
+          ]);
+          expect([changed, np.listSazSessionIds(entries)]).toEqual([changed, []]);
+        }
+      }
     }
   });
 });
