@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src data:; worker-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"/>
+  <meta name="referrer" content="no-referrer"/>
+  <meta name="description" content="Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted."/>
+  <link rel="icon" type="image/png" sizes="48x48" href="icons/icon48.png"/>
+  <title>Network+ Web: open HAR, SAZ and Playwright traces in your browser</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <link rel="stylesheet" href="panel.css"/>
+  <link rel="stylesheet" href="web.css"/>
+</head>
+<body>
+  <div id="webLanding" class="web-landing">
+    <header class="web-head">
+      <p class="web-brand"><img src="icons/icon48.png" width="24" height="24" alt=""/><span>Network<span class="web-plus">+</span> Web</span></p>
+      <div class="web-lang" role="group" aria-label="Language" data-web-aria="langGroup">
+        <button type="button" id="webLangEn" lang="en" aria-pressed="true">English</button>
+        <button type="button" id="webLangJa" lang="ja" aria-pressed="false">日本語</button>
+      </div>
+    </header>
+    <main class="web-main">
+      <section class="web-open" aria-labelledby="webTitle">
+        <h1 id="webTitle" data-web="title">Open a HAR, SAZ or Playwright trace here. The file stays on your device.</h1>
+        <p class="web-lead" data-web="lead">Network+ Web reads the capture inside this browser tab. Nothing is uploaded, and there is nothing to install or sign in to.</p>
+        <div id="webDrop" class="web-drop">
+          <p class="web-drop-title" data-web="dropTitle">Drop a capture anywhere on this page</p>
+          <p class="web-drop-formats"><code>.har</code> <code>.saz</code> <code>trace.zip</code></p>
+          <div class="web-drop-actions">
+            <button type="button" id="webChoose" class="web-primary" data-web="choose">Choose a file</button>
+            <button type="button" id="webSkip" class="web-quiet" data-web="skip">Open the empty viewer</button>
+          </div>
+          <p id="webNotice" class="web-notice" role="alert" hidden></p>
+        </div>
+      </section>
+      <section class="web-evidence" aria-labelledby="webEvidenceTitle">
+        <h2 id="webEvidenceTitle" data-web="evidenceTitle">What a sanitized export looks like</h2>
+        <div class="web-evidence-pair">
+          <figure>
+            <figcaption data-web="evidenceBefore">In the capture you open</figcaption>
+            <pre><code>GET /v1/orders?session=<mark>5f2a9c1e7d4b</mark>
+authorization: Bearer <mark>eyJhbGciOi…</mark>
+cookie: <mark>sid=s%3A8c1f…</mark>
+x-request-id: 7b1e-44c0</code></pre>
+          </figure>
+          <figure>
+            <figcaption data-web="evidenceAfter">In the file you share</figcaption>
+            <pre><code>GET /v1/orders?session=<b>[REDACTED]</b>
+authorization: <b>[REDACTED]</b>
+cookie: <b>[REDACTED]</b>
+x-request-id: 7b1e-44c0</code></pre>
+          </figure>
+        </div>
+        <p class="web-small" data-web="evidenceNote">An illustration, not your data. Export is sanitized unless you choose the full export. Secrets are found by their shape, which cannot catch everything: a short code, a name or a secret written as ordinary words can remain. Read the file before you share it.</p>
+      </section>
+      <section class="web-facts" aria-labelledby="webFactsTitle">
+        <h2 id="webFactsTitle" data-web="factsTitle">What you can do with the capture</h2>
+        <dl>
+          <div>
+            <dt data-web="factFindTitle">Find the request</dt>
+            <dd data-web="factFind">Search URLs, headers and bodies across the whole capture with several keywords at once. Filter by column, and open matches that the current filter hides.</dd>
+          </div>
+          <div>
+            <dt data-web="factReadTitle">Read it closely</dt>
+            <dd data-web="factRead">Follow timing on the timeline, read headers and formatted JSON, step through WebSocket messages, and compare two requests side by side.</dd>
+          </div>
+          <div>
+            <dt data-web="factShareTitle">Share it with secrets removed</dt>
+            <dd data-web="factShare">Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Plain-text, HTML and XML bodies are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.</dd>
+          </div>
+        </dl>
+      </section>
+      <section class="web-privacy" aria-labelledby="webPrivacyTitle">
+        <h2 id="webPrivacyTitle" data-web="privacyTitle">What leaves your browser</h2>
+        <p data-web="privacyBody">Nothing from your file. This page is a set of static files with no code that sends data, and its content security policy makes the browser refuse fetch, XHR, WebSocket, beacon and form requests from the page, and scripts, styles or images from any other site. The only outgoing links are ones you choose to open, and they carry nothing from your file. There are no analytics, advertising, cookies or accounts. Preferences such as theme and language are kept in this browser's local storage; the capture itself is held in memory and is gone when you close the tab.</p>
+        <p class="web-small" data-web="privacyHost">The static files are served by GitHub Pages. Like any web host, GitHub receives the request for the page itself, including your IP address. It never receives the file you open.</p>
+      </section>
+      <section class="web-extension" aria-labelledby="webExtTitle">
+        <h2 id="webExtTitle" data-web="extTitle">Recording live traffic</h2>
+        <p data-web="extBody">This page opens saved captures only. To record requests as they happen, install Network+ for DevTools, the same workbench as a panel in Chrome and Edge DevTools.</p>
+        <p class="web-links">
+          <a href="https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo" target="_blank" rel="noopener noreferrer">Chrome Web Store</a>
+          <a href="https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal" target="_blank" rel="noopener noreferrer">Edge Add-ons</a>
+        </p>
+      </section>
+    </main>
+    <footer class="web-foot">
+      <a href="https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md" target="_blank" rel="noopener noreferrer" data-web="footPrivacy">Privacy notice</a>
+      <a href="https://github.com/Studio344/network-plus-extension" target="_blank" rel="noopener noreferrer" data-web="footSource">Source on GitHub</a>
+      <a href="https://github.com/Studio344/network-plus-extension/issues/new/choose" target="_blank" rel="noopener noreferrer" data-web="footIssue">Report a problem</a>
+      <span data-web="footLicense">MIT license</span>
+    </footer>
+  </div>
+  <div id="webDropVeil" class="web-drop-veil" hidden><p data-web="veil">Drop to open in this tab</p></div>
+  <header class="topbar" aria-label="Network controls">
+    <div class="left">
+      <button id="pauseBtn" title="Pause recording" aria-label="Pause recording" class="icon-btn">⏸️</button>
+      <div class="separator"></div>
+      <button id="supportBtn" title="Support Network+ development (optional)" data-i18n-title="titleSupportBtn" aria-label="Network+ for DevTools — support development, optional" data-i18n-aria-label="ariaSupportBtn" aria-haspopup="dialog" aria-controls="supportDialog" class="brand support-btn">
+        <span class="brand-text">Network<span class="brand-plus">+</span></span>
+        <span class="brand-sub">
+          <span class="brand-sub-text">for DevTools</span>
+        </span>
+        <svg class="brand-support-mark" viewBox="0 0 34 30" aria-hidden="true" focusable="false">
+          <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <g class="brand-support-steam" stroke="currentColor" stroke-width="1.25">
+              <path d="M14.9 12.4c-2.8-2.4 2.7-3.6.7-6.9"/>
+              <path d="M20 11.1c-1.8-1.6 2.1-2.8.9-4.6" opacity=".65"/>
+            </g>
+            <path class="brand-support-saucer" d="M7.5 27.1c2.1 1.1 5.7 1.4 10.4 1.4s8.1-.3 10.1-1.4"/>
+            <g class="brand-support-otter">
+              <g class="brand-otter-fur" stroke-width="1.25">
+                <circle cx="9.8" cy="8.4" r="2.4"/><circle cx="24" cy="8.4" r="2.4"/>
+                <path d="M7.8 12.4c0-4.1 3.6-6.8 9.1-6.8s9.1 2.7 9.1 6.8c0 4.4-3.8 6.1-9.1 6.1s-9.1-1.7-9.1-6.1Z"/>
+              </g>
+              <path class="brand-otter-muzzle" d="M10.4 14.2c0-1.7 2.5-2.8 4.2-2.6 1 .1 1.8.6 2.3 1 .5-.4 1.3-.9 2.3-1 1.7-.2 4.2.9 4.2 2.6 0 2-3.3 3.4-6.5 3.4s-6.5-1.4-6.5-3.4Z"/>
+              <g class="brand-otter-eyes">
+                <ellipse cx="13.3" cy="10.8" rx=".88" ry="1.07"/><ellipse cx="20.5" cy="10.8" rx=".88" ry="1.07"/>
+              </g>
+              <path class="brand-otter-nose" d="M15.35 12.85c0-.67 3.1-.67 3.1 0 0 .55-.94 1.13-1.55 1.13s-1.55-.58-1.55-1.13Z"/>
+              <path class="brand-otter-smile" d="M16.9 13.9v.5m0 0c-.45 1-1.5 1.1-2.2.6m2.2-.6c.45 1 1.5 1.1 2.2.6"/>
+            </g>
+            <g class="brand-support-drink" stroke-width="1.25">
+              <path class="brand-support-cup-handle" d="M24.8 17.5h2.3c2.1 0 3.1 2.7 1.5 4.1-.9.8-2.3 1-4.2 1"/>
+              <path class="brand-support-cup" d="M9.5 16.4h16l-.8 4.5c-.5 3.1-2.6 5-5.6 5h-3.2c-3 0-5.1-1.9-5.6-5Z"/>
+              <ellipse class="brand-support-coffee" cx="17.5" cy="16.4" rx="8" ry="2.3"/>
+              <path class="brand-support-coffee-shine" d="M13.6 16.1c1.6-.5 4.9-.6 6.6-.23"/>
+              <path class="brand-support-glaze" d="M12.4 20.5c.25 1.2.7 2 1.6 2.6"/>
+              <g class="brand-support-paws brand-otter-fur" stroke-width="1">
+                <path d="M9.6 16.1c1.2-.45 3.2.3 3.4 1.75.15 1.2-1.1 1.8-2.4 1.5-1.4-.3-2.1-2.45-1-3.25Z"/>
+                <path d="M25 16.1c-1.2-.45-3.2.3-3.4 1.75-.15 1.2 1.1 1.8 2.4 1.5 1.4-.3 2.1-2.45 1-3.25Z"/>
+              </g>
+            </g>
+          </g>
+        </svg>
+      </button>
+      <div class="separator"></div>
+      <button id="searchToggleBtn" title="Toggle search panel (Ctrl+F)" data-i18n-title="titleSearchToggle" aria-keyshortcuts="Control+F Meta+F" aria-controls="searchPanel" aria-expanded="false">🔍 Search</button>
+      <button id="filterBtn" aria-label="Column Filters, no active filters" aria-haspopup="dialog" aria-controls="columnFilterPopup" aria-expanded="false">⚙️ Filters</button>
+      <span id="searchCount" class="search-count" aria-hidden="true"></span><span id="searchCountStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
+      <div class="separator"></div>
+      <button id="clearBtn" title="Clear all requests" data-i18n-title="titleClearBtn" aria-label="Clear all requests" data-i18n-aria-label="titleClearBtn" aria-keyshortcuts="Control+L Meta+K" class="icon-btn clear-btn-danger">🗑️</button>
+      <div class="separator"></div>
+      <button id="importBtn" title="Import (HAR/SAZ)" data-i18n-title="titleImportBtn" aria-label="Import HAR or SAZ" data-i18n-aria-label="ariaImportBtn" aria-busy="false" class="icon-btn">📥</button>
+      <button id="exportHarBtn" title="Export network data (sanitized by default)" data-i18n-title="titleExportBtn" aria-label="Export network data; sanitized by default" data-i18n-aria-label="ariaExportBtn" class="icon-btn">📤</button>
+      <input type="file" id="importFile" accept=".har,.saz" style="display:none" />
+    </div>
+    <div class="right">
+      <button id="webSocketOnlyBtn" type="button" aria-pressed="false" title="Show only WebSocket requests" data-i18n-title="titleWebSocketOnly" aria-label="Show only WebSocket requests" data-i18n-aria-label="titleWebSocketOnly" data-i18n="webSocketOnly">WebSocket only</button>
+      <button id="columnsBtn" aria-haspopup="menu" aria-controls="columnsMenu" aria-expanded="false">🗂️ Columns</button>
+      <div class="separator"></div>
+      <button id="settingsBtn" aria-haspopup="dialog" aria-controls="settingsDialog" aria-expanded="false">🎛️ Settings</button>
+      <button id="popoutBtn" title="Open Network+ in a browser tab; it mirrors this DevTools session (Ctrl/⌘+Shift+M)" data-i18n-title="titlePopoutBtn" aria-label="Open Network+ in a browser tab; it mirrors this DevTools session" data-i18n-aria-label="ariaPopoutBtn" aria-keyshortcuts="Control+Shift+M Meta+Shift+M" class="icon-btn" hidden>🪟</button>
+      <button id="shortcutBtn" title="Keyboard shortcuts (?)" data-i18n-title="titleShortcutBtn" aria-label="Keyboard shortcuts" data-i18n-aria-label="ariaShortcutBtn" aria-keyshortcuts="?" aria-haspopup="dialog" aria-controls="shortcutDialog">⌨️ ?</button>
+    </div>
+  </header>
+  <div id="wsCapturePrompt" class="ws-capture-prompt" hidden>
+    <span id="wsCapturePromptHelp" data-i18n="wsCapturePromptHelp">WebSocket capture is off. Turn it on to record new messages.</span>
+    <button id="wsCapturePromptBtn" class="ws-capture-btn" type="button" aria-describedby="wsCapturePromptHelp" data-i18n="wsCapturePromptBtn">Enable WebSocket capture</button>
+  </div>
+  <div class="search-panel" id="searchPanel" role="search" aria-label="Search requests" style="display:none">
+    <div class="search-panel-rows" id="searchRows"></div>
+    <div class="search-panel-footer">
+      <button id="searchAddBtn" class="search-add-btn">+ Add keyword</button>
+      <label class="search-matches-only" title="Show only matches in the filtered list. Search results include the entire capture." data-i18n-title="titleMatchesOnly"><input type="checkbox" id="searchMatchesOnlyToggle" role="switch" aria-label="Show only matching requests"><span class="search-toggle-track" aria-hidden="true"></span><span class="search-matches-only-label">Matches only</span></label>
+      <span id="searchPanelNotice" class="search-panel-notice"></span>
+      <span class="search-opt-group" role="group" aria-label="Match options">
+        <button id="searchOptCaseBtn" class="search-opt-btn" aria-pressed="false" title="Match case" data-i18n-title="titleMatchCase">Aa</button>
+        <button id="searchOptWordBtn" class="search-opt-btn" aria-pressed="false" title="Match whole word" data-i18n-title="titleMatchWord">\b</button>
+        <button id="searchOptRegexBtn" class="search-opt-btn" aria-pressed="false" title="Use regular expression" data-i18n-title="titleMatchRegex">.*</button>
+      </span>
+      <button id="searchScopeBtn" class="search-scope-btn" title="Search scope settings" data-i18n-title="titleSearchScope" aria-haspopup="dialog" aria-controls="searchScopePopup" aria-expanded="false">⚙️ Scope</button>
+    </div>
+  </div>
+  <section id="analysisBar" class="analysis-bar" aria-label="Request filters and actions" data-i18n-aria-label="analysisAria" hidden>
+    <div class="analysis-actions">
+      <div class="analysis-status" role="group" aria-label="Filter by request status" data-i18n-aria-label="analysisStatusAria" data-i18n-title="analysisStatusAria">
+        <button type="button" data-status-facet="all" aria-pressed="true"><span data-i18n="analysisAll">All</span><span class="analysis-count"></span></button>
+        <button type="button" data-status-facet="2xx" aria-pressed="false"><span>2xx</span><span class="analysis-count"></span></button>
+        <button type="button" data-status-facet="3xx" aria-pressed="false"><span>3xx</span><span class="analysis-count"></span></button>
+        <button type="button" data-status-facet="4xx" aria-pressed="false"><span>4xx</span><span class="analysis-count"></span></button>
+        <button type="button" data-status-facet="5xx" aria-pressed="false"><span>5xx</span><span class="analysis-count"></span></button>
+        <button type="button" data-status-facet="other" aria-pressed="false"><span data-i18n="analysisStatusOther">Other</span><span class="analysis-count"></span></button>
+        <button type="button" data-status-facet="pending" aria-pressed="false"><span data-i18n="analysisPending">Pending</span><span class="analysis-count"></span></button>
+      </div>
+      <button type="button" id="responseBodyIssuesFilter" aria-pressed="false"><span data-i18n="responseBodyIssuesFilter">Body read failures</span><span class="analysis-count">0</span></button>
+      <button type="button" id="analysisDomainsBtn" aria-controls="domainSummary" aria-expanded="false" data-i18n="analysisDomains">Hosts</button>
+      <button type="button" id="overviewToggleBtn" aria-controls="trafficOverview" aria-expanded="false" data-i18n="overviewToggle">Timeline</button>
+      <button type="button" id="analysisCompareBtn" class="analysis-compare" data-i18n="menuCompareTwo" aria-controls="comparePanel" hidden>Compare 2 requests</button>
+    </div>
+    <div id="analysisChips" class="analysis-chips" aria-label="Active filters" role="group" hidden></div>
+  </section>
+  <section id="trafficOverview" class="traffic-overview" aria-label="Traffic overview" data-i18n-aria-label="overviewAria" hidden>
+    <div class="overview-time">
+      <div class="overview-heading">
+        <h2 data-i18n="overviewWaterfall">Request waterfall</h2>
+        <div class="overview-heading-actions">
+          <div class="overview-legend" role="group" data-i18n-aria-label="detailsInfoStatus" aria-label="Status">
+            <span data-status-class="2xx">2xx</span><span data-status-class="3xx">3xx</span>
+            <span data-status-class="4xx">4xx</span><span data-status-class="5xx">5xx</span>
+          </div>
+          <span id="overviewRequestCount" class="overview-muted" hidden></span>
+        </div>
+      </div>
+      <p id="overviewTimeEmpty" class="overview-muted" data-i18n="overviewNoStarts" hidden>No recorded start times in this scope.</p>
+      <p id="overviewInstructions" class="overview-muted" data-i18n="overviewInstructions">Left edge = start. Bar length = duration. Drag the time ruler to filter.</p>
+      <div id="overviewRangeControls" class="overview-range-controls" hidden>
+        <p id="overviewTimeReadout" class="overview-readout" role="status" aria-atomic="true"></p>
+        <button type="button" id="overviewZoomTime" class="overview-action" aria-controls="overviewWaterfall" aria-pressed="false">Zoom to range</button>
+        <button type="button" id="overviewClearTime" class="overview-action" aria-controls="overviewWaterfall grid" data-i18n="overviewClearTime">Clear time range</button>
+      </div>
+      <div id="overviewWaterfall" class="overview-waterfall" role="region" tabindex="0" aria-label="Scrollable requests" data-i18n-aria-label="overviewScrollRegion">
+        <div class="overview-ruler">
+          <div id="overviewTimeBounds" class="overview-time-bounds" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div id="overviewTimeline" class="overview-timeline" role="group" data-i18n-aria-label="overviewBinGroup" aria-label="Filter by time range" aria-describedby="overviewInstructions"></div>
+        </div>
+        <ul id="overviewRequests" class="overview-requests"></ul>
+        <p id="overviewNoDisplayed" class="overview-muted" data-i18n="overviewNoDisplayed" hidden>No displayed requests with a recorded start time.</p>
+      </div>
+      <p id="overviewBinReadout" class="overview-muted overview-bin-readout"></p>
+      <p id="overviewTimeOmissions" class="overview-muted" hidden></p>
+    </div>
+    <div class="overview-latency">
+      <div class="overview-heading">
+        <h2 data-i18n="overviewLatency">Latency of displayed requests</h2>
+        <span id="overviewLatencyCount" class="overview-muted"></span>
+      </div>
+      <div id="overviewLatency" class="overview-latency-bands"></div>
+      <p id="overviewLatencyEmpty" class="overview-muted" data-i18n="overviewNoLatency" hidden>No recorded durations for the displayed requests.</p>
+      <p id="overviewLatencyOmissions" class="overview-muted" hidden></p>
+      <button type="button" id="overviewPeakBtn" class="overview-action overview-peak" hidden></button>
+      <button type="button" id="overviewSlowestBtn" class="overview-action" hidden></button>
+    </div>
+  </section>
+  <main class="content" id="content">
+    <section class="tableWrap" id="tableWrap" aria-label="Network requests">
+      <table class="grid" id="grid" role="grid" aria-label="Network requests" aria-multiselectable="true">
+        <thead id="thead"></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </section>
+    <div class="resizer" id="resizer" role="separator" tabindex="0" title="Resize request list and details with arrow keys" data-i18n-title="titleResizer" aria-label="Resize request list and request details" data-i18n-aria-label="ariaResizer" aria-controls="tableWrap details" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-valuetext="Request list 50 percent"></div>
+    <aside class="details" id="details" aria-label="Request details">
+      <div class="details-header">
+        <div id="detailsTitle"><span class="details-title-text">Select a request...</span></div>
+        <div id="detailsSearchNav" class="details-search-nav" role="group" aria-label="Search matches in this request" data-i18n-aria-label="detailsSearchNavLabel" hidden>
+          <span id="detailsSearchCount" class="details-search-count"></span>
+          <span id="detailsSearchStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
+          <button id="detailsSearchPrev" class="details-close-btn details-search-step" type="button" title="Previous search match in this request" data-i18n-title="detailsSearchPrev" aria-label="Previous search match in this request" data-i18n-aria-label="detailsSearchPrev">&#8593;</button>
+          <button id="detailsSearchNext" class="details-close-btn details-search-step" type="button" title="Next search match in this request" data-i18n-title="detailsSearchNext" aria-label="Next search match in this request" data-i18n-aria-label="detailsSearchNext">&#8595;</button>
+        </div>
+        <button id="detailsCopyUrlBtn" class="details-close-btn details-copy-url-btn" type="button" title="Copy sanitized URL" data-i18n-title="titleDetailsCopyUrl" aria-label="Copy sanitized URL" data-i18n-aria-label="titleDetailsCopyUrl" hidden>⧉</button>
+        <button id="detailsCloseBtn" class="details-close-btn" type="button" title="Close request details" data-i18n-title="titleDetailsClose" aria-label="Close request details" data-i18n-aria-label="titleDetailsClose">✕</button>
+      </div>
+      <div id="detailsSummary" class="details-summary" hidden></div>
+      <div id="detailsDiagnosis" class="details-diagnosis" role="group" aria-label="Diagnosis" data-i18n-aria-label="diagnosisRegionLabel" hidden></div>
+      <div id="responseBodyIssue" class="response-body-issue" hidden>
+        <div class="response-body-issue-text" role="status">
+          <strong data-i18n="responseBodyIssueTitle">Could not read the response body</strong>
+          <p id="responseBodyIssueReason"></p>
+        </div>
+        <button id="retryResponseBody" class="link-btn" type="button" title="Reads the captured body from DevTools." data-i18n-title="responseBodyRetryHint">Retry body</button>
+      </div>
+      <div id="analysisOutsideView" class="analysis-outside-view" data-i18n="analysisOutsideView" hidden>Selected request is outside the current filters</div>
+      <div id="comparePanel" class="compare-panel" hidden aria-label="Request comparison" data-i18n-aria-label="ariaComparePanel" aria-hidden="true"></div>
+      <p id="inspectorEmptyState" class="inspector-empty" data-i18n="inspectorEmptyHint" hidden>Select a request to inspect it — click a row, ↑↓ to move, Enter to open</p>
+      <div class="tab-bar ws-detail-tabs" id="ws-detail-tabs" role="tablist" aria-label="WebSocket connection" data-i18n-aria-label="wsConnectionTabs" hidden>
+        <button id="ws-tab-messages" class="tab-btn active" type="button" role="tab" aria-selected="true" aria-controls="ws-messages-panel" data-i18n="wsMessagesTab">Messages</button>
+        <button id="ws-tab-details" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="ws-details-panel" tabindex="-1" data-i18n="wsDetailsTab">Details</button>
+      </div>
+      <section id="ws-messages-panel" class="ws-messages-panel" role="tabpanel" aria-labelledby="ws-tab-messages" tabindex="-1" hidden>
+        <div class="ws-message-tools">
+          <div class="ws-message-tool-row">
+            <button id="ws-message-search-toggle" type="button" aria-controls="ws-message-find-row" aria-expanded="false" aria-keyshortcuts="Control+F Meta+F" data-i18n="wsSearchMessages">Search messages</button>
+            <div class="ws-message-direction-filters" role="group" aria-label="Message direction" data-i18n-aria-label="wsFilterDirection">
+              <button type="button" data-ws-direction="all" aria-pressed="true" data-i18n="wsFilterAll">All</button>
+              <button type="button" data-ws-direction="send" aria-pressed="false" data-i18n="wsMessageSent">↑ Sent</button>
+              <button type="button" data-ws-direction="receive" aria-pressed="false" data-i18n="wsMessageReceived">↓ Received</button>
+            </div>
+          </div>
+          <div id="ws-message-find-row" class="ws-message-find-row" role="search" aria-label="Search messages" data-i18n-aria-label="wsSearchMessages" hidden>
+            <input id="ws-message-query" type="search" autocomplete="off" spellcheck="false" aria-label="Search captured message text" data-i18n-aria-label="wsSearchPayload" aria-controls="ws-timeline-scroll" />
+            <div class="ws-message-search-nav">
+              <span id="ws-message-results" role="status" aria-atomic="true"></span>
+              <button id="ws-message-prev" type="button" title="Previous matching message" data-i18n-title="wsSearchPrevious" aria-label="Previous matching message" data-i18n-aria-label="wsSearchPrevious" disabled>↑</button>
+              <button id="ws-message-next" type="button" title="Next matching message" data-i18n-title="wsSearchNext" aria-label="Next matching message" data-i18n-aria-label="wsSearchNext" disabled>↓</button>
+            </div>
+          </div>
+        </div>
+        <div id="ws-timeline-scroll" class="ws-timeline-scroll" role="region" aria-label="Message timeline" data-i18n-aria-label="wsTimelineLabel" tabindex="0">
+          <div id="ws-timeline-header" class="ws-timeline-header" hidden>
+            <span data-i18n="wsMessageTimeHeading">Time (UTC)</span>
+            <span data-i18n="wsMessageDirectionHeading">Direction</span>
+            <span data-i18n="wsMessagePreviewHeading">Message</span>
+          </div>
+          <p id="ws-messages-status" class="ws-messages-status" role="status" hidden></p>
+          <button id="wsMessagesReloadBtn" class="ws-capture-btn ws-messages-reload" type="button" data-i18n="wsReloadCapture" hidden>Reload and record</button>
+          <div id="ws-message-empty" class="ws-message-empty" hidden>
+            <p role="status" data-i18n="wsSearchNoMatches">No matching messages</p>
+            <button id="ws-message-reset" type="button" data-i18n="wsClearSearchFilters">Clear search and filters</button>
+          </div>
+          <ol class="ws-message-list" role="list"></ol>
+        </div>
+      </section>
+      <div class="inspector-panels" id="ws-details-panel">
+        <div class="inspector-half" id="inspector-request">
+          <button id="inspector-request-toggle" class="inspector-label" type="button" aria-expanded="true" aria-controls="inspector-request-content" title="Collapse the Request inspector to its tabs" aria-label="Request" data-i18n-aria-label="ariaInspectorRequestToggle">Request</button>
+          <div class="tab-bar" id="req-tab-bar" role="tablist" aria-label="Request details" data-i18n-aria-label="ariaRequestTabs">
+            <button id="req-tab-headers" class="tab-btn active" data-tab="req-headers" role="tab" aria-selected="true" aria-controls="req-headers" tabindex="0">Headers</button>
+            <button id="req-tab-body" class="tab-btn" data-tab="req-body" role="tab" aria-selected="false" aria-controls="req-body" tabindex="-1">Body</button>
+            <button id="req-tab-query" class="tab-btn" data-tab="req-query" role="tab" aria-selected="false" aria-controls="req-query" tabindex="-1">Query</button>
+            <button id="req-tab-cookies" class="tab-btn" data-tab="req-cookies" role="tab" aria-selected="false" aria-controls="req-cookies" tabindex="-1">Cookies</button>
+            <button id="req-tab-raw" class="tab-btn" data-tab="req-raw" role="tab" aria-selected="false" aria-controls="req-raw" tabindex="-1">Raw</button>
+          </div>
+          <div class="tab-content-area" id="inspector-request-content">
+            <div class="tab-pane active" id="req-headers" role="tabpanel" aria-labelledby="req-tab-headers"></div>
+            <div class="tab-pane" id="req-body" role="tabpanel" aria-labelledby="req-tab-body" hidden></div>
+            <div class="tab-pane" id="req-query" role="tabpanel" aria-labelledby="req-tab-query" hidden></div>
+            <div class="tab-pane" id="req-cookies" role="tabpanel" aria-labelledby="req-tab-cookies" hidden></div>
+            <div class="tab-pane" id="req-raw" role="tabpanel" aria-labelledby="req-tab-raw" hidden></div>
+          </div>
+        </div>
+        <div class="inspector-divider" id="inspector-divider" role="separator" tabindex="0" title="Resize request and response inspectors with arrow keys; double-click to restore 50/50" data-i18n-title="titleInspectorDivider" aria-label="Resize request and response inspectors" data-i18n-aria-label="ariaInspectorDivider" aria-controls="inspector-request inspector-response" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-valuetext="Request inspector 50 percent"></div>
+        <div class="inspector-half" id="inspector-response">
+          <button id="inspector-response-toggle" class="inspector-label" type="button" aria-expanded="true" aria-controls="inspector-response-content" title="Collapse the Response inspector to its tabs" aria-label="Response" data-i18n-aria-label="ariaInspectorResponseToggle">Response</button>
+          <div id="detailsTimingOverview" class="details-timing-overview" hidden></div>
+          <div class="tab-bar" id="res-tab-bar" role="tablist" aria-label="Response details" data-i18n-aria-label="ariaResponseTabs">
+            <button id="res-tab-headers" class="tab-btn active" data-tab="res-headers" role="tab" aria-selected="true" aria-controls="res-headers" tabindex="0">Headers</button>
+            <button id="res-tab-body" class="tab-btn" data-tab="res-body" role="tab" aria-selected="false" aria-controls="res-body" tabindex="-1">Body</button>
+            <button id="res-tab-timing" class="tab-btn" data-tab="res-timing" role="tab" aria-selected="false" aria-controls="res-timing" tabindex="-1">Timing</button>
+            <button id="res-tab-cookies" class="tab-btn" data-tab="res-cookies" role="tab" aria-selected="false" aria-controls="res-cookies" tabindex="-1">Cookies</button>
+            <button id="res-tab-raw" class="tab-btn" data-tab="res-raw" role="tab" aria-selected="false" aria-controls="res-raw" tabindex="-1">Raw</button>
+          </div>
+          <div class="tab-content-area" id="inspector-response-content">
+            <div class="tab-pane active" id="res-headers" role="tabpanel" aria-labelledby="res-tab-headers"></div>
+            <div class="tab-pane" id="res-body" role="tabpanel" aria-labelledby="res-tab-body" hidden></div>
+            <div class="tab-pane" id="res-timing" role="tabpanel" aria-labelledby="res-tab-timing" hidden></div>
+            <div class="tab-pane" id="res-cookies" role="tabpanel" aria-labelledby="res-tab-cookies" hidden></div>
+            <div class="tab-pane" id="res-raw" role="tabpanel" aria-labelledby="res-tab-raw" hidden></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+  <footer class="statusbar"><span id="offlineViewStatus" class="sample-capture-status" data-i18n="offlineViewScope" hidden>Offline · no live capture</span><span id="sampleCaptureStatus" class="sample-capture-status" hidden></span><button id="sampleGuideBtn" type="button" class="sample-guide-btn" aria-haspopup="dialog" aria-controls="sampleGuideDialog" aria-expanded="false" data-i18n="sampleGuideBtn" hidden disabled>Sample guide</button><button id="sampleExitBtn" type="button" class="sample-exit-btn" title="Remove the complete local sample and restore the prior recording state and column filters" data-i18n-title="titleSampleExit" data-i18n="sampleGuideExit" hidden disabled>Exit · restore prior recording state</button><button id="wsCaptureBtn" type="button" class="ws-capture-btn" title="Record WebSocket messages in the inspected tab while live recording is running" data-i18n-title="titleWsCapture" aria-pressed="false" hidden>WebSocket capture: Off</button><button id="wsReloadBtn" class="ws-capture-btn" type="button" data-i18n="wsReloadCapture" hidden>Reload and record</button><button id="undoClearBtn" type="button" class="undo-clear-btn" aria-label="Undo clear" data-i18n-aria-label="ariaUndoClear" data-i18n="undoClearBtn" hidden disabled>Undo clear</button><span id="statusText" role="status" aria-live="polite" aria-atomic="true">Loaded</span><span class="spacer"></span><span id="statusDetails" class="status-details" role="group" aria-label="Retention and aggregate status details"><span id="retentionStatus" title="Retention: 20,000 requests. body cache 0 B / 32 MB">cache 0 B / 32 MB</span><span id="statsSummary"></span><span id="selectedSize"></span><span id="totalSize"></span></span><span id="counter" aria-hidden="true">0 requests</span><button id="statusDetailsToggle" type="button" class="status-details-toggle" aria-controls="statusDetails" aria-expanded="false" data-i18n="statusDetailsToggle" hidden>More status</button><span id="requestCountStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span><span id="retentionAnnouncement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span></footer>
+  <dialog id="settingsDialog" aria-labelledby="settingsDialogTitle">
+    <form method="dialog" class="settings-form">
+      <h2 id="settingsDialogTitle" data-i18n="settingsTitle">Settings</h2>
+      <div class="settings-body">
+        <div class="settings-column">
+          <section class="settings-section" aria-labelledby="langSectionTitle">
+            <h3 id="langSectionTitle" data-i18n="settingsLanguageSection">🌐 Language</h3>
+            <select id="langSelect" aria-labelledby="langSectionTitle" aria-describedby="langHelp">
+              <option value="system" data-i18n="settingsOptionSystem">System</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+            </select>
+            <p id="langHelp" data-i18n="langHelp">Applies to explanations and to every dialog, item names included; toolbar buttons and column headers stay in English.</p>
+          </section>
+          <section class="settings-section" aria-labelledby="themeSectionTitle">
+            <h3 id="themeSectionTitle" data-i18n="settingsThemeSection">🌗 Theme</h3>
+            <select id="themeSelect" aria-labelledby="themeSectionTitle">
+              <option value="system" data-i18n="settingsOptionSystem">System</option>
+              <option value="dark" data-i18n="settingsOptionDark">Dark</option>
+              <option value="light" data-i18n="settingsOptionLight">Light</option>
+            </select>
+          </section>
+        </div>
+        <div class="settings-column">
+          <section class="settings-section" aria-labelledby="densitySectionTitle">
+            <h3 id="densitySectionTitle" data-i18n="settingsDensitySection">📏 Density</h3>
+            <select id="densitySelect" aria-labelledby="densitySectionTitle" aria-describedby="densityHelp">
+              <option value="auto" data-i18n="settingsDensityAuto">Auto</option>
+              <option value="standard" data-i18n="settingsDensityStandard">Standard</option>
+              <option value="compact" data-i18n="settingsDensityCompact">Compact</option>
+            </select>
+            <p id="densityHelp" data-i18n="densityHelp">Compact tightens the toolbars and rows so more requests fit. Auto uses it while the panel is 360 px tall or less, as when DevTools is docked at the bottom.</p>
+          </section>
+          <section id="sseCaptureSettings" class="settings-section" aria-labelledby="sseCaptureTitle" hidden>
+            <h3 id="sseCaptureTitle" data-i18n="settingsSseSection">Server-Sent Events (SSE)</h3>
+            <label id="sseCaptureOption" class="retention-unlimited">
+              <input id="sseCaptureToggle" type="checkbox" aria-describedby="sseCaptureHelp">
+              <span data-i18n="settingsSseCapture">Record SSE in this session</span>
+            </label>
+            <p id="sseCaptureHelp" data-i18n="settingsSseHelp">Records EventSource and fetch event streams. A stream the page opened before recording started appears only after a reload.</p>
+            <div id="sseReloadActions" class="retention-actions" hidden>
+              <button id="sseReloadBtn" type="button" data-i18n="wsReloadCapture">Reload and record</button>
+            </div>
+          </section>
+        </div>
+        <div class="settings-column">
+          <section class="settings-section retention-section" aria-labelledby="retentionSectionTitle">
+            <h3 id="retentionSectionTitle" data-i18n="settingsRetentionSection">🗃️ Retention</h3>
+            <label for="retentionLimit" data-i18n="settingsRetentionLimitLabel">Maximum retained requests</label>
+            <input id="retentionLimit" type="number" min="100" max="100000" step="100" inputmode="numeric" aria-describedby="retentionHelp retentionError" />
+            <p id="retentionHelp" data-i18n="retentionHelp">Oldest requests are removed after this limit. Response bodies use a separate 1 MiB per-body and 32 MiB total cache.</p>
+            <p id="retentionError" class="retention-error" role="alert" hidden></p>
+            <label class="retention-unlimited" for="retentionUnlimited">
+              <input id="retentionUnlimited" type="checkbox" />
+              <span data-i18n="settingsRetentionUnlimitedLabel">Keep unlimited requests</span>
+            </label>
+            <div class="retention-actions">
+              <button id="retentionSaveBtn" type="button" data-i18n="settingsRetentionSave">Save retention</button>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="settings-actions">
+        <button id="settingsCloseBtn" type="button" data-i18n="dialogClose">Close</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="dataSafetyDialog" aria-labelledby="dataSafetyDialogTitle" aria-describedby="dataSafetyDialogDetail">
+    <form method="dialog" class="data-safety-form">
+      <h2 id="dataSafetyDialogTitle" data-i18n="dataSafetyTitle">Export network data</h2>
+      <p id="dataSafetyDialogDetail" data-i18n="dataSafetyDetail">Sanitized output is the safe default.</p>
+      <fieldset id="dataSafetyScope" class="data-safety-scope" hidden>
+        <legend data-i18n="dataSafetyScopeLegend">Scope</legend>
+        <label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeDisplayed" value="displayed" checked> <span><span data-i18n="dataSafetyScopeDisplayed">All displayed requests</span> (<span id="dataSafetyScopeDisplayedCount">0</span>)</span></label>
+        <label><input type="radio" name="dataSafetyScopeChoice" id="dataSafetyScopeSelected" value="selected"> <span><span data-i18n="dataSafetyScopeSelected">Selected requests only</span> (<span id="dataSafetyScopeSelectedCount">0</span>)</span></label>
+      </fieldset>
+      <div id="dataSafetyExportChoices" class="data-safety-choices">
+        <button id="dataSafetySanitizedBtn" type="button" class="data-safety-primary" data-i18n="dataSafetyExportHar">Export sanitized HAR</button>
+        <button id="dataSafetyCsvBtn" type="button" data-i18n="dataSafetyExportCsv">Export sanitized CSV</button>
+        <button id="dataSafetyFullBtn" type="button" data-i18n="dataSafetyReviewFull">Review full HAR warning</button>
+      </div>
+      <div id="dataSafetyWarning" class="data-safety-warning" hidden>
+        <p data-i18n="dataSafetyWarnRedacts">Sanitized output redacts secret-shaped values wherever they appear, URL query values other than request settings such as api-version, form-like fragment values, both URL userinfo components, Cookie values, and every header value outside a small structural and diagnostic allowlist.</p>
+        <strong data-i18n="dataSafetyWarnExposeTitle">Full output bypasses those protections and can expose:</strong>
+        <ul>
+          <li data-i18n="dataSafetyWarnExposeHeaders">Authorization, proxy authorization, custom, security, and client-certificate headers</li>
+          <li data-i18n="dataSafetyWarnExposeCookies">Cookie and Set-Cookie values</li>
+          <li data-i18n="dataSafetyWarnExposeUrl">URL usernames, passwords, query values, and fragment values</li>
+          <li data-i18n="dataSafetyWarnExposeBodies">Request and response bodies, including base64 content</li>
+        </ul>
+        <p data-i18n="dataSafetyWarnOneTime">This confirmation applies only to this action. Network+ does not save a full-output preference.</p>
+      </div>
+      <div class="data-safety-actions">
+        <button id="dataSafetyCancelBtn" type="button" data-i18n="dialogCancel">Cancel</button>
+        <button id="dataSafetyConfirmBtn" type="button" class="data-safety-danger" data-i18n="dataSafetyConfirmFull" hidden>Confirm full output</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="resendDialog" aria-labelledby="resendDialogTitle" aria-describedby="resendDialogIntro">
+    <form method="dialog" class="resend-form">
+      <h2 id="resendDialogTitle" data-i18n="resendTitle">Edit and resend request</h2>
+      <p id="resendDialogIntro" data-i18n="resendIntro">Send replays this request to the same origin as the inspected page. Your browser may ask to allow site access for resend. Redirects are blocked.</p>
+      <label for="resendCurlInput" data-i18n="resendCurlLabel">Paste a cURL command (optional)</label>
+      <textarea id="resendCurlInput" name="resendCurlInput" rows="2" spellcheck="false" placeholder="curl -H 'Accept: application/json' https://api.example.com/v1/users"></textarea>
+      <button id="resendCurlFillBtn" type="button" class="resend-curl-fill" data-i18n="resendFillFromCurl">Fill fields from cURL</button>
+      <label for="resendMethod" data-i18n="resendMethodLabel">Method</label>
+      <input id="resendMethod" name="resendMethod" autocomplete="off" spellcheck="false">
+      <label for="resendUrl">URL</label>
+      <input id="resendUrl" name="resendUrl" autocomplete="off" spellcheck="false">
+      <label for="resendHeaders" data-i18n="resendHeadersLabel">Headers (one per line, Name: value)</label>
+      <textarea id="resendHeaders" name="resendHeaders" rows="6" spellcheck="false"></textarea>
+      <label for="resendBody" data-i18n="resendBodyLabel">Body (ignored for GET and HEAD)</label>
+      <textarea id="resendBody" name="resendBody" rows="4" spellcheck="false"></textarea>
+      <label class="resend-credentials"><input type="checkbox" id="resendCredentials" checked> <span data-i18n="resendCredentialsLabel">Send this site's cookies with the request</span></label>
+      <p class="resend-hint" data-i18n="resendManagedHeadersHint">Browser-managed headers (Host, Cookie, Content-Length, Origin, Referer, and the Sec-* and Proxy-* families) are set by the browser and cannot be overridden here.</p>
+      <p id="resendError" class="resend-error" role="alert" hidden></p>
+      <div class="resend-actions">
+        <button id="resendSendBtn" type="button" class="data-safety-primary" data-i18n="resendSend">Send request</button>
+        <button id="resendCancelBtn" value="cancel" data-i18n="dialogCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="undockHintDialog" aria-labelledby="undockHintDialogTitle" aria-describedby="undockHintIntro">
+    <form method="dialog" class="undock-hint-form">
+      <h2 id="undockHintDialogTitle" data-i18n="undockHintTitle">🪟 Keep DevTools open</h2>
+      <p id="undockHintIntro" data-i18n="undockHintIntro">Capture runs inside the original tab's DevTools — this tab is a live mirror of it.</p>
+      <p class="undock-hint-warning" data-i18n="undockHintWarning">⚠️ Closing DevTools stops capture and freezes this tab.</p>
+      <div class="undock-hint-steps-card">
+        <p class="undock-hint-steps-title" data-i18n="undockHintStepsTitle">DevTools is docked, so both stay visible. Tidy it away with a one-time setup:</p>
+        <ol class="undock-hint-steps">
+          <li data-i18n="undockHintStep1">Open the ⋮ menu at the top right of DevTools.</li>
+          <li data-i18n="undockHintStep2">Under "Dock side", choose "Undock into separate window".</li>
+        </ol>
+        <div class="undock-dockrow" aria-hidden="true">
+          <span class="undock-dockrow-label">Dock side</span>
+          <span class="undock-dockrow-icons">
+            <span class="undock-dock-icon undock-dock-target"><span class="dock-glyph dock-glyph-undock"></span></span>
+            <span class="undock-dock-icon"><span class="dock-glyph dock-glyph-left"></span></span>
+            <span class="undock-dock-icon"><span class="dock-glyph dock-glyph-bottom"></span></span>
+            <span class="undock-dock-icon"><span class="dock-glyph dock-glyph-right"></span></span>
+          </span>
+        </div>
+        <p class="undock-hint-pick" data-i18n="undockHintPick">It is the highlighted icon — the first of the four.</p>
+      </div>
+      <p class="undock-hint-outro" data-i18n="undockHintOutro">✅ DevTools remembers this choice: every future pop-out then minimizes the DevTools window automatically while capture keeps running.</p>
+      <label class="undock-hint-dismiss"><input type="checkbox" id="undockHintDontShowAgain"> Don't show this again</label>
+      <div class="undock-hint-actions">
+        <button id="undockHintCloseBtn" type="button" class="undock-hint-primary" data-i18n="undockHintGotIt">Got it</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="copyToast" class="copy-toast" aria-hidden="true"></div>
+  <span id="dataSafetyStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
+  <dialog id="shortcutDialog" aria-labelledby="shortcutDialogTitle">
+    <form method="dialog" class="shortcut-form">
+      <h2 id="shortcutDialogTitle" data-i18n="shortcutTitle">Keyboard Shortcuts</h2>
+      <table class="shortcut-table">
+        <thead>
+          <tr><th scope="col" data-i18n="shortcutColShortcut">Shortcut</th><th scope="col" data-i18n="shortcutColAction">Action</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td data-i18n="shortcutActionNavigateRows">Navigate rows</td></tr>
+          <tr><td><kbd>Enter</kbd> / <kbd>Space</kbd></td><td data-i18n="shortcutActionSelectRow">Select row / open details</td></tr>
+          <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd></td><td data-i18n="shortcutActionToggleSearch">Toggle search panel</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd> (Windows/Linux) / <kbd>⌘</kbd>+<kbd>K</kbd> (macOS)</td><td data-i18n="shortcutActionClear">Clear all requests</td></tr>
+          <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd></td><td data-i18n="shortcutActionPopout">Open the pop-out mirror tab (DevTools sessions only)</td></tr>
+          <tr><td><kbd>?</kbd></td><td data-i18n="shortcutActionShowShortcuts">Show keyboard shortcuts</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td data-i18n="shortcutActionClose">Close panel, popup, or search</td></tr>
+          <tr><td><kbd>ContextMenu</kbd> / <kbd>Shift+F10</kbd></td><td data-i18n="shortcutActionContextMenu">Row context menu</td></tr>
+          <tr><td><kbd>Alt+←</kbd> / <kbd>Alt+→</kbd></td><td data-i18n="shortcutActionReorderColumn">Reorder column left / right</td></tr>
+          <tr><td><kbd>←</kbd> / <kbd>→</kbd> <span data-i18n="shortcutWhereColumnResizer">on column resizer</span></td><td data-i18n="shortcutActionResizeColumn10">Resize column (±10 px)</td></tr>
+          <tr><td><kbd>Shift+←</kbd> / <kbd>Shift+→</kbd> <span data-i18n="shortcutWhereColumnResizer">on column resizer</span></td><td data-i18n="shortcutActionResizeColumn40">Resize column (±40 px)</td></tr>
+          <tr><td><kbd>←</kbd> / <kbd>→</kbd> <span data-i18n="shortcutWhereDividerHorizontal">on panel divider (horizontal)</span></td><td data-i18n="shortcutActionResizeSplit1">Resize panel split (±1%)</td></tr>
+          <tr><td><kbd>Shift+←</kbd> / <kbd>Shift+→</kbd> <span data-i18n="shortcutWhereDividerHorizontal">on panel divider (horizontal)</span></td><td data-i18n="shortcutActionResizeSplit10">Resize panel split (±10%)</td></tr>
+          <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> <span data-i18n="shortcutWhereDividerVertical">on panel divider (vertical ≤800 px)</span></td><td data-i18n="shortcutActionResizeHeight1">Resize panel height (±1%)</td></tr>
+          <tr><td><kbd>Shift+↑</kbd> / <kbd>Shift+↓</kbd> <span data-i18n="shortcutWhereDividerVertical">on panel divider (vertical ≤800 px)</span></td><td data-i18n="shortcutActionResizeHeight10">Resize panel height (±10%)</td></tr>
+          <tr><td><kbd>Enter</kbd> / <kbd>Space</kbd> <span data-i18n="shortcutWhereColumnHeader">on column header</span></td><td data-i18n="shortcutActionSort">Sort by column</td></tr>
+          <tr><td><kbd>↑</kbd> / <kbd>↓</kbd> / <kbd>Home</kbd> / <kbd>End</kbd> <span data-i18n="shortcutWhereMenu">in menu</span></td><td data-i18n="shortcutActionNavigateMenu">Navigate menu items</td></tr>
+        </tbody>
+      </table>
+      <section class="shortcut-support-summary" aria-labelledby="shortcutSupportSummaryTitle">
+        <h3 id="shortcutSupportSummaryTitle" data-i18n="shortcutSupportTitle">Safe support summary</h3>
+        <p id="shortcutSupportSummaryHelp" data-i18n="shortcutSupportSummaryHelp">Copies only the packaged version, Edge major, coarse OS family, theme, retention, recording and sample state, and display and motion preferences. Captured traffic is excluded. Review the summary before posting.</p>
+        <button id="copySafeSupportSummaryBtn" type="button" class="shortcut-primary-action" aria-describedby="shortcutSupportSummaryHelp" data-i18n="shortcutCopySupport">Copy safe support summary</button>
+        <p id="shortcutSupportSummaryStatus" class="shortcut-support-summary-status" role="status" aria-live="polite" aria-atomic="true"></p>
+      </section>
+      <div class="shortcut-actions">
+        <button id="shortcutCloseBtn" type="button" data-i18n="dialogClose">Close</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="sampleGuideDialog" aria-labelledby="sampleGuideDialogTitle" aria-describedby="sampleGuideIntro">
+    <form method="dialog" class="sample-guide-form">
+      <h2 id="sampleGuideDialogTitle" data-i18n="sampleGuideTitle">Sample evidence guide</h2>
+      <p id="sampleGuideIntro" data-i18n="sampleGuideIntro">Inspect the three local requests before revealing the evidence.</p>
+      <ol class="sample-guide-prompts">
+        <li data-i18n="sampleGuidePrompt1">Which request failed?</li>
+        <li data-i18n="sampleGuidePrompt2">Which Timing phase accounts for most of its duration?</li>
+        <li data-i18n="sampleGuidePrompt3">Which response header gives a retry hint?</li>
+        <li data-i18n="sampleGuidePrompt4">What limitation applies to what browser timing can prove?</li>
+      </ol>
+      <div id="sampleGuideEvidence" class="sample-guide-evidence" aria-live="polite" aria-atomic="true" hidden></div>
+      <p id="sampleGuideExitHelp" class="sample-guide-exit-help" hidden data-i18n="sampleGuideExitHelp">Exiting removes all three local sample requests and restores the recording state and column filters from before the sample.</p>
+      <div class="sample-guide-actions">
+        <button id="sampleGuideCloseBtn" type="button" data-i18n="dialogClose">Close</button>
+        <button id="sampleGuideExitBtn" type="button" class="sample-guide-exit-btn" aria-describedby="sampleGuideExitHelp" data-i18n="sampleGuideExit" hidden disabled>Exit · restore prior recording state</button>
+        <button id="sampleGuideRevealBtn" type="button" class="sample-guide-primary" data-i18n="sampleGuideReveal">Reveal evidence</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="supportDialog" aria-labelledby="supportDialogTitle" aria-describedby="supportDialogIntro">
+    <form method="dialog" class="support-form">
+      <div class="support-hero">
+        <div class="support-hero-art" aria-hidden="true">
+          <span class="support-otter-shadow"></span>
+          <div class="support-otter-motion">
+            <img class="support-otter-image" src="assets/support-otter.png" width="224" height="224" alt=""/>
+            <span class="support-steam"></span>
+            <span class="support-steam support-steam--b"></span>
+          </div>
+          <span class="support-otter-heart">♥</span>
+        </div>
+      </div>
+      <h2 id="supportDialogTitle" tabindex="-1" data-i18n="supportTitle">Buy the developer a coffee</h2>
+      <p id="supportDialogIntro">
+        <span data-i18n="supportIntroProject">Network+ is an independent, MIT-licensed project.</span>
+        <span data-i18n="supportIntroCoffee">If it made debugging a little easier, a coffee helps keep it going.</span>
+      </p>
+      <ul class="support-facts">
+        <li class="support-fact"><span class="support-fact-icon" aria-hidden="true">🔓</span><span data-i18n="supportFactFree">Every feature, free</span></li>
+        <li class="support-fact"><span class="support-fact-icon" aria-hidden="true">🛡️</span><span data-i18n="supportFactPrivate">No ads, telemetry, or account</span></li>
+        <li class="support-fact"><span class="support-fact-icon" aria-hidden="true">💛</span><span data-i18n="supportFactOptional">Optional, no perks</span></li>
+      </ul>
+      <ul class="support-options">
+        <li class="support-option">
+          <span class="support-option-badge" aria-hidden="true">💜</span>
+          <span class="support-option-body">
+            <span class="support-option-name">GitHub Sponsors</span>
+            <span class="support-option-hint" data-i18n="supportSponsorsHint">github.com/sponsors/himiyosh · one-time or monthly · no platform fee</span>
+          </span>
+          <a id="supportSponsorsLink" class="support-option-cta" href="https://github.com/sponsors/himiyosh" target="_blank" rel="noopener noreferrer" aria-label="Sponsor on GitHub Sponsors, opens a new browser tab" data-i18n-aria-label="ariaSupportSponsorsLink" data-i18n="supportSponsorsAction">Sponsor</a>
+        </li>
+        <li class="support-option">
+          <span class="support-option-badge" aria-hidden="true">☕</span>
+          <span class="support-option-body">
+            <span class="support-option-name">Gumroad Coffee</span>
+            <span class="support-option-hint" data-i18n="supportGumroadHint">himiyosh.gumroad.com/coffee · one-time support</span>
+          </span>
+          <a id="supportGumroadLink" class="support-option-cta" href="https://himiyosh.gumroad.com/coffee" target="_blank" rel="noopener noreferrer" aria-label="Buy a coffee on Gumroad, opens a new browser tab" data-i18n-aria-label="ariaSupportGumroadLink" data-i18n="supportGumroadAction">Buy a coffee</a>
+        </li>
+      </ul>
+      <div class="support-note">
+        <p data-i18n="supportNoteOptional">Contributing is optional and never unlocks, limits, or changes any feature.</p>
+        <p data-i18n="supportNotePayment">The buttons open the payment page in a browser tab; the payment itself happens on that site, never inside DevTools.</p>
+        <p data-i18n="supportNotePrivacy">Network+ sends them no captured traffic and no usage data, and cannot tell whether you contributed.</p>
+      </div>
+      <div class="support-actions">
+        <button id="supportCloseBtn" type="button" data-i18n="dialogClose">Close</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="web-boot.js"></script>
+  <script src="vendor/fflate.js"></script>
+  <script src="payload-search.js"></script>
+  <script src="diagnostics.js"></script>
+  <script src="panel.js"></script>
+  <script src="trace-import.js"></script>
+  <script src="web-app.js"></script>
+</body>
+</html>

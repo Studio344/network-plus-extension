@@ -1,0 +1,1707 @@
+/* ============================================================
+   Network+ for DevTools — Visual Theme
+   ============================================================ */
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font:13px 'Segoe UI',system-ui,-apple-system,Roboto,sans-serif;color:var(--fg);background:var(--bg)}
+body{display:flex;flex-direction:column;min-width:0;overflow:hidden}
+
+/* --- Light Theme --- */
+:root{
+  --bg:#f3f6fa;--surface:#e9eff6;--content-bg:#ffffff;--html-frame-bg:#ffffff;--fg:#172a40;--muted:#52677d;--text-muted:#425971;--text-strong:var(--fg);--request-meta:var(--fg);--search-match-ink:inherit;--overview-volume:var(--accent);
+  --border:#d0dce8;--control-border:#748598;--separator:#6d8196;--hover:rgba(9,105,154,0.06);--row-hover:rgba(9,105,154,0.08);
+  --selected:rgba(14,115,171,0.16);--accent:#096b9c;--text-accent:#075980;--accent-fill:#096187;--on-accent:#ffffff;--accent-dim:rgba(9,105,154,0.12);
+  --search-yellow:#fbbf24;--search-red:#ef4444;--search-green:#22c55e;--search-blue:#3b82f6;--search-purple:#a855f7;--search-orange:#f97316;
+  --search-yellow-badge:#854d0e;--search-red-badge:#b91c1c;--search-green-badge:#15803d;--search-blue-badge:#1d4ed8;--search-purple-badge:#7e22ce;--search-orange-badge:#c2410c;
+  --stripe:rgba(0,0,0,0.04);--row-rule:rgba(0,0,0,0.08);
+  --status-2xx-text:#065f46;--status-3xx-text:#92400e;--status-4xx-text:#9a3412;--status-5xx-text:#b91c1c;
+  --dur-ok-text:#3f6212;--dur-med-text:#854d0e;--dur-slow-text:#b91c1c;
+  --method-get-fg:#065f46;--method-post-fg:#92400e;--method-put-fg:#1d4ed8;
+  --method-patch-fg:#6d28d9;--method-delete-fg:#b91c1c;--method-head-fg:#0f766e;--method-options-fg:#4338ca;
+  --method-get-bg:#d1fae5;--method-post-bg:#fef3c7;--method-put-bg:#dbeafe;
+  --method-patch-bg:#ede9fe;--method-delete-bg:#fee2e2;--method-head-bg:#ccfbf1;--method-options-bg:#e0e7ff;--method-ws-fg:#0e7490;--method-ws-bg:#cffafe;--method-sse-fg:#075985;--method-sse-bg:#e0f2fe;
+  --syn-key:#6d28d9;--syn-str:#0369a1;--syn-num:#047857;--syn-bool:#4338ca;--syn-null:#526170;
+  --syn-status:#9a3412;--syn-hdr-name:#6d28d9;--syn-hdr-val:#334155;
+  --topbar-bg:#e1ebf5;
+  --th-bg:#e6eef7;--th-border:#c9d8e7;
+  --shadow-sm:0 1px 3px rgba(0,0,0,0.06);--shadow-md:0 4px 12px rgba(0,0,0,0.1);
+  --hl-primary-pct:40%;--hl-secondary-pct:30%;--hl-row-primary-pct:15%;--hl-row-secondary-pct:12%;--multi-selected-pct:15%;
+  --danger-tint:rgba(220,38,38,0.1);--shadow-context-menu:0 6px 18px rgba(15,23,42,0.12);
+  --diff-add-bg:rgba(34,197,94,0.10);--diff-add-border:rgba(34,197,94,0.40);
+  --diff-remove-bg:rgba(239,68,68,0.10);--diff-remove-border:rgba(239,68,68,0.40);
+  --diff-changed-bg:rgba(251,191,36,0.12);--diff-changed-border:rgba(251,191,36,0.45);
+  --diff-badge-a-color:#15803d;--diff-badge-b-color:#92400e;
+  --brew:#3a2416;--cat-blush:#e8848f;--cup:#fffdf7;--otter:#a9744f;--otter-deep:#8a5a3a;--otter-light:#c08a5f;--otter-muzzle:#ecd9c3
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#121110;--surface:#24211e;--content-bg:#1a1816;--html-frame-bg:#ffffff;--fg:#d8cdbf;--muted:#a59889;--text-muted:#b4a697;--text-strong:#eee2d0;--request-meta:var(--text-muted);--search-match-ink:var(--text-strong);--overview-volume:#a98a63;
+  --border:#413a33;--control-border:#8d8276;--separator:#776b5e;--hover:rgba(239,188,121,.08);--row-hover:rgba(239,188,121,.1);
+  --selected:rgba(215,155,88,.22);--accent:#efbc79;--text-accent:#f3cc99;--accent-fill:#805126;--on-accent:#fff7e9;--accent-dim:rgba(239,188,121,.13);
+  --search-yellow:#fbbf24;--search-red:#ef4444;--search-green:#22c55e;--search-blue:#3b82f6;--search-purple:#a855f7;--search-orange:#f97316;
+  --search-yellow-badge:#fbbf24;--search-red-badge:#ef4444;--search-green-badge:#22c55e;--search-blue-badge:#3b82f6;--search-purple-badge:#a855f7;--search-orange-badge:#f97316;
+  --stripe:rgba(255,255,255,0.045);--row-rule:rgba(255,255,255,0.09);
+  --status-2xx-text:#4ade80;--status-3xx-text:#facc15;--status-4xx-text:#fb923c;--status-5xx-text:#ff8992;
+  --dur-ok-text:#4ade80;--dur-med-text:#facc15;--dur-slow-text:#ff8992;
+  --method-get-fg:#95b9a6;--method-post-fg:#d9bd85;--method-put-fg:#93c5fd;
+  --method-patch-fg:#c4b5fd;--method-delete-fg:#fca5a5;--method-head-fg:#5eead4;--method-options-fg:#a5b4fc;
+  --method-get-bg:#064e3b;--method-post-bg:#78350f;--method-put-bg:#1e3a8a;
+  --method-patch-bg:#4c1d95;--method-delete-bg:#7f1d1d;--method-head-bg:#134e4a;--method-options-bg:#312e81;--method-ws-fg:#67e8f9;--method-ws-bg:#164e63;--method-sse-fg:#7dd3fc;--method-sse-bg:#0c4a6e;
+  --syn-key:#c4b5fd;--syn-str:#fdba74;--syn-num:#86efac;--syn-bool:#a5b4fc;--syn-null:#a8b4c5;
+  --syn-status:#fcd34d;--syn-hdr-name:#c4b5fd;--syn-hdr-val:#c6baad;
+  --topbar-bg:#201d1a;
+  --th-bg:#292622;--th-border:#4a423a;
+  --shadow-sm:0 1px 3px rgba(0,0,0,0.3);--shadow-md:0 4px 12px rgba(0,0,0,0.4);
+  --hl-primary-pct:30%;--hl-secondary-pct:25%;--hl-row-primary-pct:22%;--hl-row-secondary-pct:18%;--multi-selected-pct:12%;
+  --danger-tint:rgba(220,38,38,0.15);--shadow-context-menu:0 10px 22px rgba(2,6,23,0.35);
+  --diff-add-bg:rgba(34,197,94,0.14);--diff-add-border:rgba(34,197,94,0.50);
+  --diff-remove-bg:rgba(239,68,68,0.14);--diff-remove-border:rgba(239,68,68,0.50);
+  --diff-changed-bg:rgba(251,191,36,0.15);--diff-changed-border:rgba(251,191,36,0.55);
+  --diff-badge-a-color:#86efac;--diff-badge-b-color:#fde047;
+  --brew:#43291a;--cat-blush:#f0a0a9;--cup:#f5f1e8;--otter:#b57e57;--otter-deep:#96634a;--otter-light:#cf9068;--otter-muzzle:#e6d2b8
+}}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark}}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#121110;--surface:#24211e;--content-bg:#1a1816;--html-frame-bg:#ffffff;--fg:#d8cdbf;--muted:#a59889;--text-muted:#b4a697;--text-strong:#eee2d0;--request-meta:var(--text-muted);--search-match-ink:var(--text-strong);--overview-volume:#a98a63;
+  --border:#413a33;--control-border:#8d8276;--separator:#776b5e;--hover:rgba(239,188,121,.08);--row-hover:rgba(239,188,121,.1);
+  --selected:rgba(215,155,88,.22);--accent:#efbc79;--text-accent:#f3cc99;--accent-fill:#805126;--on-accent:#fff7e9;--accent-dim:rgba(239,188,121,.13);
+  --search-yellow:#fbbf24;--search-red:#ef4444;--search-green:#22c55e;--search-blue:#3b82f6;--search-purple:#a855f7;--search-orange:#f97316;
+  --search-yellow-badge:#fbbf24;--search-red-badge:#ef4444;--search-green-badge:#22c55e;--search-blue-badge:#3b82f6;--search-purple-badge:#a855f7;--search-orange-badge:#f97316;
+  --stripe:rgba(255,255,255,0.045);--row-rule:rgba(255,255,255,0.09);
+  --status-2xx-text:#4ade80;--status-3xx-text:#facc15;--status-4xx-text:#fb923c;--status-5xx-text:#ff8992;
+  --dur-ok-text:#4ade80;--dur-med-text:#facc15;--dur-slow-text:#ff8992;
+  --method-get-fg:#95b9a6;--method-post-fg:#d9bd85;--method-put-fg:#93c5fd;
+  --method-patch-fg:#c4b5fd;--method-delete-fg:#fca5a5;--method-head-fg:#5eead4;--method-options-fg:#a5b4fc;
+  --method-get-bg:#064e3b;--method-post-bg:#78350f;--method-put-bg:#1e3a8a;
+  --method-patch-bg:#4c1d95;--method-delete-bg:#7f1d1d;--method-head-bg:#134e4a;--method-options-bg:#312e81;--method-ws-fg:#67e8f9;--method-ws-bg:#164e63;--method-sse-fg:#7dd3fc;--method-sse-bg:#0c4a6e;
+  --syn-key:#c4b5fd;--syn-str:#fdba74;--syn-num:#86efac;--syn-bool:#a5b4fc;--syn-null:#a8b4c5;
+  --syn-status:#fcd34d;--syn-hdr-name:#c4b5fd;--syn-hdr-val:#c6baad;
+  --topbar-bg:#201d1a;
+  --th-bg:#292622;--th-border:#4a423a;
+  --shadow-sm:0 1px 3px rgba(0,0,0,0.3);--shadow-md:0 4px 12px rgba(0,0,0,0.4);
+  --hl-primary-pct:30%;--hl-secondary-pct:25%;--hl-row-primary-pct:22%;--hl-row-secondary-pct:18%;--multi-selected-pct:12%;
+  --danger-tint:rgba(220,38,38,0.15);--shadow-context-menu:0 10px 22px rgba(2,6,23,0.35);
+  --diff-add-bg:rgba(34,197,94,0.14);--diff-add-border:rgba(34,197,94,0.50);
+  --diff-remove-bg:rgba(239,68,68,0.14);--diff-remove-border:rgba(239,68,68,0.50);
+  --diff-changed-bg:rgba(251,191,36,0.15);--diff-changed-border:rgba(251,191,36,0.55);
+  --diff-badge-a-color:#86efac;--diff-badge-b-color:#fde047;
+  --brew:#43291a;--cat-blush:#f0a0a9;--cup:#f5f1e8;--otter:#b57e57;--otter-deep:#96634a;--otter-light:#cf9068;--otter-muzzle:#e6d2b8
+}
+html[data-theme="light"]{
+  --bg:#f3f6fa;--surface:#e9eff6;--content-bg:#ffffff;--html-frame-bg:#ffffff;--fg:#172a40;--muted:#52677d;--text-muted:#425971;--text-strong:var(--fg);--request-meta:var(--fg);--search-match-ink:inherit;--overview-volume:var(--accent);
+  --border:#d0dce8;--control-border:#748598;--separator:#6d8196;--hover:rgba(9,105,154,0.06);--row-hover:rgba(9,105,154,0.08);
+  --selected:rgba(14,115,171,0.16);--accent:#096b9c;--text-accent:#075980;--accent-fill:#096187;--on-accent:#ffffff;--accent-dim:rgba(9,105,154,0.12);
+  --search-yellow:#fbbf24;--search-red:#ef4444;--search-green:#22c55e;--search-blue:#3b82f6;--search-purple:#a855f7;--search-orange:#f97316;
+  --search-yellow-badge:#854d0e;--search-red-badge:#b91c1c;--search-green-badge:#15803d;--search-blue-badge:#1d4ed8;--search-purple-badge:#7e22ce;--search-orange-badge:#c2410c;
+  --stripe:rgba(0,0,0,0.04);--row-rule:rgba(0,0,0,0.08);
+  --status-2xx-text:#065f46;--status-3xx-text:#92400e;--status-4xx-text:#9a3412;--status-5xx-text:#b91c1c;
+  --dur-ok-text:#3f6212;--dur-med-text:#854d0e;--dur-slow-text:#b91c1c;
+  --method-get-fg:#065f46;--method-post-fg:#92400e;--method-put-fg:#1d4ed8;
+  --method-patch-fg:#6d28d9;--method-delete-fg:#b91c1c;--method-head-fg:#0f766e;--method-options-fg:#4338ca;
+  --method-get-bg:#d1fae5;--method-post-bg:#fef3c7;--method-put-bg:#dbeafe;
+  --method-patch-bg:#ede9fe;--method-delete-bg:#fee2e2;--method-head-bg:#ccfbf1;--method-options-bg:#e0e7ff;--method-ws-fg:#0e7490;--method-ws-bg:#cffafe;--method-sse-fg:#075985;--method-sse-bg:#e0f2fe;
+  --syn-key:#6d28d9;--syn-str:#0369a1;--syn-num:#047857;--syn-bool:#4338ca;--syn-null:#526170;
+  --syn-status:#9a3412;--syn-hdr-name:#6d28d9;--syn-hdr-val:#334155;
+  --topbar-bg:#e1ebf5;
+  --th-bg:#e6eef7;--th-border:#c9d8e7;
+  --shadow-sm:0 1px 3px rgba(0,0,0,0.06);--shadow-md:0 4px 12px rgba(0,0,0,0.1);
+  --hl-primary-pct:40%;--hl-secondary-pct:30%;--hl-row-primary-pct:15%;--hl-row-secondary-pct:12%;--multi-selected-pct:15%;
+  --danger-tint:rgba(220,38,38,0.1);--shadow-context-menu:0 6px 18px rgba(15,23,42,0.12);
+  --diff-add-bg:rgba(34,197,94,0.10);--diff-add-border:rgba(34,197,94,0.40);
+  --diff-remove-bg:rgba(239,68,68,0.10);--diff-remove-border:rgba(239,68,68,0.40);
+  --diff-changed-bg:rgba(251,191,36,0.12);--diff-changed-border:rgba(251,191,36,0.45);
+  --diff-badge-a-color:#15803d;--diff-badge-b-color:#92400e;
+  --brew:#3a2416;--cat-blush:#e8848f;--cup:#fffdf7;--otter:#a9744f;--otter-deep:#8a5a3a;--otter-light:#c08a5f;--otter-muzzle:#ecd9c3
+}
+
+/* === Top Bar === */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 12px;border-top:2px solid transparent;border-bottom:1px solid var(--separator);background:var(--topbar-bg);position:sticky;top:0;z-index:3;overflow-x:auto;overflow-y:hidden;scroll-padding-inline:2px;scrollbar-width:thin;flex:0 0 auto}
+.topbar .left,.topbar .right{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.topbar .separator{width:1px;height:22px;background:var(--border);margin:0 4px}
+.brand{position:relative;display:inline-flex;align-items:center;gap:6px;padding:3px 14px;white-space:nowrap;border-radius:8px;background:var(--accent-dim);min-height:32px;overflow:visible;cursor:pointer}
+.topbar button.brand{border-color:transparent;background:transparent;padding:3px 14px;font-size:14px}
+.topbar button.brand:hover{background:var(--hover);color:var(--fg)}
+.brand-support-mark{display:block;width:30px;height:24px;flex:none;color:var(--text-accent)}
+.brand-support-saucer{stroke:currentColor;stroke-width:1.3;opacity:.65}
+.brand-support-cup,.brand-support-cup-handle{fill:color-mix(in srgb,var(--text-accent) 19%,var(--surface));stroke:currentColor}
+.brand-support-coffee{fill:var(--brew);stroke:currentColor}
+.brand-support-coffee-shine{stroke:var(--otter-light);stroke-width:.7}
+.brand-support-glaze{stroke:currentColor;stroke-width:.8;opacity:.76}
+.brand-otter-fur{fill:var(--otter-light);stroke:var(--brew)}
+.brand-otter-muzzle{fill:var(--otter-muzzle)}
+.brand-otter-eyes,.brand-otter-nose{fill:var(--brew)}
+.brand-otter-eyes{transform-box:fill-box;transform-origin:center}
+.brand-otter-smile{stroke:var(--brew);stroke-width:.68}
+.brand-support-steam{opacity:.85;transform:translateY(0)}
+.brand-support-otter,.brand-support-paws{opacity:0;transform:translateY(4px)}
+.brand-support-drink{transform-origin:51% 80%}
+.topbar button.brand:is(:hover,:focus-visible) :is(.brand-support-otter,.brand-support-paws){opacity:1;transform:translateY(0)}
+.topbar button.brand:is(:hover,:focus-visible) .brand-support-otter{transform:translateY(-1.25px)}
+.topbar button.brand:is(:hover,:focus-visible) .brand-support-steam{opacity:0;transform:translateY(-3px)}
+@media (prefers-reduced-motion:no-preference){
+  .brand-support-steam{transition:transform .32s ease-out,opacity .22s ease}
+  .brand-support-otter{transition:transform .46s cubic-bezier(.18,.75,.32,1),opacity .32s ease}
+  .brand-support-paws{transition:transform .34s cubic-bezier(.18,.75,.32,1),opacity .24s ease}
+  .topbar button.brand:is(:hover,:focus-visible) .brand-support-paws{transition-delay:.1s}
+  .topbar button.brand:is(:hover,:focus-visible) .brand-support-drink{animation:brand-support-lift .57s ease-in-out .12s}
+  .topbar button.brand:is(:hover,:focus-visible) .brand-otter-eyes{animation:brand-support-blink .23s ease-in-out .96s}
+}
+@keyframes brand-support-lift{0%,100%{transform:none}44%{transform:translateY(-1.35px) rotate(-6deg)}72%{transform:translateY(-.3px) rotate(2deg)}}
+@keyframes brand-support-blink{0%,100%{transform:scaleY(1)}48%,62%{transform:scaleY(.18)}}
+.brand-text{font-size:14px;font-weight:800;letter-spacing:-0.3px;color:var(--fg);line-height:1}
+.brand-plus{color:var(--text-accent);font-weight:900;font-size:16px}
+.brand-sub{position:relative;display:inline-flex;align-items:center;font-size:11px;color:var(--text-muted);font-weight:500;letter-spacing:normal;text-transform:none;align-self:flex-end;margin-bottom:2px;margin-left:2px}
+.topbar button{min-height:32px;padding:5px 12px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer;font-size:12px;line-height:1.5;display:inline-flex;align-items:center;justify-content:center;transition:background-color 0.15s,border-color 0.15s,color 0.15s;white-space:nowrap;scroll-margin-inline:2px}
+.topbar button[hidden]{display:none}
+.topbar button.icon-btn{padding:5px 8px;font-size:16px;border-color:transparent;background:transparent}
+.topbar button:hover{background:var(--hover);border-color:var(--accent);color:var(--text-accent)}
+.topbar button.icon-btn:hover,.topbar button.brand:hover{border-color:var(--control-border);background:var(--hover)}
+.topbar button.active{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+.topbar #webSocketOnlyBtn[aria-pressed="true"]{border-color:var(--accent-fill);background:var(--accent-fill);color:var(--on-accent);font-weight:700}
+.topbar #webSocketOnlyBtn[aria-pressed="true"]:focus-visible{outline-color:var(--on-accent)}
+.topbar button.icon-btn:focus-visible,.topbar button.brand:focus-visible{border-color:var(--control-border)}
+.topbar button:focus-visible,.details-close-btn:focus-visible,.tab-btn:focus-visible,.context-menu-item:focus-visible,.filter-btn:focus-visible,.filter-clear-btn:focus-visible,.filter-add-btn:focus-visible,.filter-remove-btn:focus-visible,.copy-btn:focus-visible,.link-btn:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.topbar button.clear-btn-danger{color:var(--text-muted)}
+.topbar button.clear-btn-danger:hover{background:var(--danger-tint);border-color:var(--status-5xx-text);color:var(--status-5xx-text)}
+.topbar.paused{border-top:2px solid var(--border)}
+.topbar.recording{border-top:2px solid var(--status-5xx-text)}
+.topbar.recording #pauseBtn{color:var(--status-5xx-text)}
+@media (max-width:1254px){
+  .topbar button.brand{padding:3px 8px}
+  .brand-sub{display:none}
+}
+
+/* === Unified Search Area === */
+.search-count{font-size:11px;color:var(--text-muted);white-space:nowrap;flex:0 0 70px;width:70px;overflow:hidden;text-overflow:ellipsis}
+
+/* === Search Panel (collapsible below topbar) === */
+.search-panel{padding:6px 10px;border-bottom:1px solid var(--border);background:var(--surface);z-index:3;flex:0 0 auto}
+.search-panel-rows{display:flex;flex-direction:column;gap:4px}
+.search-keyword-row{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.search-color-btn{width:24px;height:24px;border-radius:50%;border:2px solid var(--control-border);cursor:pointer;flex-shrink:0;transition:transform 0.1s,box-shadow 0.1s}
+.search-color-btn:hover{transform:scale(1.15);box-shadow:0 0 0 2px var(--accent)}
+.search-keyword-input{flex:1;min-width:0;min-height:24px;padding:4px 8px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font-size:12px;transition:border-color 0.2s}
+.search-keyword-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-dim)}
+.search-keyword-error{flex:0 0 100%;box-sizing:border-box;padding-inline-start:30px;font-size:11px;font-weight:600;color:var(--status-5xx-text);overflow-wrap:anywhere}
+.search-keyword-error:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.search-kw-count{font-size:11px;color:var(--text-muted);min-width:36px;text-align:center;white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums}
+.search-kw-nav{min-width:24px;min-height:24px;padding:1px 5px;border:1px solid var(--control-border);border-radius:4px;background:var(--bg);color:var(--fg);cursor:pointer;font-size:9px;line-height:1;transition:background-color 0.15s,border-color 0.15s,color 0.15s;flex-shrink:0;text-align:center}
+.search-kw-nav:hover{background:var(--accent-dim);border-color:var(--accent);color:var(--text-accent)}
+.search-kw-nav:disabled{opacity:0.4;cursor:not-allowed}
+.search-remove-btn{min-width:24px;min-height:24px;background:none;border:1px solid var(--control-border);color:var(--text-muted);border-radius:4px;cursor:pointer;padding:2px 6px;font-size:13px;line-height:1;transition:border-color 0.15s,color 0.15s;flex-shrink:0}
+.search-remove-btn:hover{color:var(--status-5xx-text);border-color:var(--status-5xx-text)}
+.search-panel-footer{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}
+.search-panel-notice{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--text-muted);text-align:right}
+.search-add-btn{min-height:24px;background:var(--accent-dim);border:1px solid var(--accent);color:var(--text-accent);border-radius:6px;cursor:pointer;padding:3px 10px;font-size:11px;font-weight:500;transition:background-color 0.15s,color 0.15s;white-space:nowrap}
+.search-add-btn:hover{background:var(--accent-fill);color:var(--on-accent)}
+.search-scope-btn{min-height:24px;background:var(--bg);border:1px solid var(--control-border);color:var(--text-muted);border-radius:6px;cursor:pointer;padding:3px 10px;font-size:11px;transition:border-color 0.15s,color 0.15s;white-space:nowrap}
+.search-scope-btn:hover{border-color:var(--accent);color:var(--text-accent)}
+.search-matches-only{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--text-muted);cursor:pointer;white-space:nowrap;user-select:none}
+.search-matches-only input{position:absolute;width:1px;height:1px;opacity:0}
+.search-toggle-track{position:relative;width:26px;height:14px;border-radius:7px;background:var(--bg);border:1px solid var(--control-border);transition:background 0.15s,border-color 0.15s;flex-shrink:0}
+.search-toggle-track::after{content:"";position:absolute;top:1px;left:1px;width:10px;height:10px;border-radius:50%;background:var(--control-border);transition:transform 0.15s,background 0.15s}
+.search-matches-only input:checked + .search-toggle-track{background:var(--accent-fill);border-color:var(--accent-fill)}
+.search-matches-only input:checked + .search-toggle-track::after{transform:translateX(12px);background:var(--on-accent)}
+.search-matches-only input:focus-visible + .search-toggle-track{outline:2px solid var(--accent);outline-offset:1px}
+.search-matches-only:hover{color:var(--text-accent)}
+.search-opt-group{display:inline-flex}
+.search-opt-btn{min-width:27px;min-height:24px;padding:2px 7px;background:var(--bg);border:1px solid var(--control-border);color:var(--text-muted);border-radius:0;margin-left:-1px;cursor:pointer;font-size:11px;font-family:monospace}
+.search-opt-btn:first-child{border-radius:6px 0 0 6px;margin-left:0}
+.search-opt-btn:last-child{border-radius:0 6px 6px 0}
+.search-opt-btn[aria-pressed="true"]{position:relative;z-index:1}
+.search-opt-btn:hover{border-color:var(--accent);color:var(--text-accent)}
+.search-opt-btn[aria-pressed="true"]{background:var(--accent-dim);border-color:var(--accent);color:var(--text-accent)}
+.search-keyword-input-error,.pane-search-input-error{border-color:var(--status-5xx-text) !important;outline-color:var(--status-5xx-text)}
+.search-matches-only input:checked ~ .search-matches-only-label{color:var(--text-accent)}
+/* Color picker popup for search keyword */
+.search-color-popup{display:none;position:fixed;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow-md);padding:6px;z-index:25;gap:4px}
+.search-color-popup.show{display:flex}
+.search-color-swatch{width:24px;height:24px;border-radius:50%;border:2px solid var(--control-border);cursor:pointer;transition:transform 0.1s,box-shadow 0.1s}
+.search-color-swatch:hover{transform:scale(1.2);box-shadow:0 0 0 2px var(--accent)}
+.search-color-swatch.active{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+/* Per-keyword text highlights */
+.search-hl-0{background:color-mix(in srgb,var(--search-yellow) var(--hl-primary-pct),transparent);color:inherit;padding:1px 2px;border-radius:3px}
+.search-hl-1{background:color-mix(in srgb,var(--search-red) var(--hl-secondary-pct),transparent);color:inherit;padding:1px 2px;border-radius:3px}
+.search-hl-2{background:color-mix(in srgb,var(--search-green) var(--hl-secondary-pct),transparent);color:inherit;padding:1px 2px;border-radius:3px}
+.search-hl-3{background:color-mix(in srgb,var(--search-blue) var(--hl-secondary-pct),transparent);color:inherit;padding:1px 2px;border-radius:3px}
+.search-hl-4{background:color-mix(in srgb,var(--search-purple) var(--hl-secondary-pct),transparent);color:inherit;padding:1px 2px;border-radius:3px}
+.search-hl-5{background:color-mix(in srgb,var(--search-orange) var(--hl-secondary-pct),transparent);color:inherit;padding:1px 2px;border-radius:3px}
+/* Scope dropdown */
+.search-scope-popup{display:none;position:fixed;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow-md);padding:8px;z-index:20;min-width:min(160px,calc(100vw - 16px))}
+.search-scope-popup.show{display:block}
+.search-scope-popup label{display:flex;align-items:center;gap:6px;padding:4px 6px;font-size:12px;cursor:pointer;border-radius:4px;white-space:nowrap}
+.search-scope-popup label:hover{background:var(--accent-dim)}
+.search-scope-popup input{width:24px;height:24px;margin:0;accent-color:var(--accent)}
+input[type="checkbox"]:not(:disabled){outline:1px solid var(--control-border);outline-offset:-1px}
+
+/* === Layout === */
+.analysis-bar{flex:0 0 auto;padding:5px 8px;background:var(--topbar-bg);border-bottom:1px solid var(--separator);min-width:0}
+.analysis-bar[hidden],.analysis-bar [hidden]{display:none}
+.analysis-actions,.analysis-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.analysis-status{display:flex;flex-wrap:wrap;max-width:100%;align-items:center;gap:4px}
+.analysis-bar button{display:inline-flex;min-height:27px;align-items:center;gap:5px;white-space:nowrap;padding:3px 8px;font:inherit;font-size:12px;font-weight:650;cursor:pointer;color:var(--fg);background:var(--bg);border:1px solid var(--control-border);border-radius:7px}
+.analysis-bar button:hover{background:var(--hover)}
+.analysis-bar button:focus-visible{outline:2px solid var(--accent);outline-offset:1px;z-index:1}
+.analysis-bar button:is([aria-pressed="true"],[aria-expanded="true"],.analysis-compare){background:var(--accent-dim);box-shadow:inset 0 0 0 1px var(--accent);color:var(--text-accent)}
+[data-status-facet="2xx"]{--facet-ink:var(--status-2xx-text)}
+[data-status-facet="3xx"]{--facet-ink:var(--status-3xx-text)}
+[data-status-facet="4xx"]{--facet-ink:var(--status-4xx-text)}
+[data-status-facet="5xx"]{--facet-ink:var(--status-5xx-text)}
+[data-status-facet="pending"]{--facet-ink:var(--status-3xx-text)}
+#responseBodyIssuesFilter:not([aria-pressed="true"]){color:var(--status-4xx-text)}
+.analysis-status button:not([aria-pressed="true"])>span:first-child{color:var(--facet-ink,var(--fg))}
+.analysis-bar button:disabled{opacity:.62;cursor:default}
+.analysis-chips{margin-top:5px;max-height:68px;overflow-y:auto;padding:2px;scrollbar-width:thin}
+.analysis-chips button{max-width:100%;min-width:0;min-height:25px;border-radius:999px;font-weight:500}
+.analysis-chips button span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.analysis-chips .analysis-clear{font-weight:650;color:var(--text-accent)}
+.analysis-outside-view{padding:4px 9px;border-bottom:1px solid var(--border);background:var(--accent-dim);color:var(--text-accent);font-size:11px;line-height:1.35}
+.compact-request-host{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);font-size:10px;line-height:1.3}
+.traffic-overview{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:14px;padding:9px 10px;flex:0 0 auto;max-height:min(36vh,260px);overflow:auto;scrollbar-width:thin;background:var(--surface);border-bottom:1px solid var(--separator)}
+.traffic-overview[hidden],.traffic-overview [hidden]{display:none}
+.overview-time,.overview-latency{min-width:0}
+.overview-latency{border-inline-start:1px solid var(--border);padding-inline-start:14px}
+.overview-heading{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:3px 8px;margin-bottom:5px}
+.overview-heading h2{margin:0;font:inherit;font-size:12px;font-weight:700;color:var(--text-strong)}
+.overview-heading-actions{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
+.overview-legend{display:flex;flex-wrap:wrap;gap:2px 7px;font-size:11px}
+.overview-legend span{color:var(--overview-status);white-space:nowrap}
+.overview-legend span::before{content:'';display:inline-block;width:7px;height:5px;border-radius:2px;margin-inline-end:3px;background:currentColor;vertical-align:middle}
+.traffic-overview [data-status-class="2xx"]{--overview-status:var(--status-2xx-text)}
+.traffic-overview :is([data-status-class="3xx"],[data-status-class="pending"]){--overview-status:var(--status-3xx-text)}
+.traffic-overview [data-status-class="4xx"]{--overview-status:var(--status-4xx-text)}
+.traffic-overview :is([data-status-class="5xx"],[data-status-class="failed"]){--overview-status:var(--status-5xx-text)}
+.overview-waterfall{--overview-columns:minmax(55px,30%) minmax(88px,1fr) minmax(60px,22%);margin-top:6px;max-height:188px;overflow:auto;overflow-anchor:none;scrollbar-width:thin;scrollbar-gutter:stable}
+.overview-ruler,.overview-request{display:grid;grid-template-columns:var(--overview-columns);gap:0 7px}
+.overview-ruler{position:sticky;top:0;z-index:2;background:var(--surface)}
+.overview-ruler>*{grid-column:2}
+.overview-timeline{position:relative;display:flex;align-items:stretch;min-height:22px;border-block:1px solid var(--control-border);touch-action:none;user-select:none}
+.overview-bin{position:relative;flex:var(--overview-bin-width) 1 0;min-width:0;padding:0;border:0;background:var(--bg);cursor:crosshair}
+.overview-bin+.overview-bin{box-shadow:inset 1px 0 var(--control-border)}
+.overview-bin:hover{background:var(--hover)}
+.overview-bin[aria-pressed="true"],.overview-bin--partial{background:var(--accent-dim)}
+.overview-timeline::after,.overview-request-track::before{content:'';position:absolute;inset:0 auto 0 var(--overview-selection-start,0%);width:var(--overview-selection-width,0%);background:var(--accent-dim);pointer-events:none}
+.overview-timeline::after{box-shadow:inset 2px 0 var(--accent),inset -2px 0 var(--accent)}
+.overview-bin:focus-visible,.overview-action:focus-visible,.overview-request:focus-visible{outline:2px solid var(--accent);outline-offset:-1px;z-index:1}
+.overview-time-bounds{display:grid;grid-template-columns:1fr auto 1fr;color:var(--text-muted);font-size:10px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.overview-time-bounds span:last-child{text-align:end}
+.overview-requests{list-style:none;margin:0;padding:0}
+.overview-request{align-items:center;position:relative;width:100%;height:25px;padding:0;border:0;border-bottom:1px solid var(--border);background:none;color:var(--fg);font:inherit;font-size:11px;text-align:start;cursor:pointer}
+.overview-request:hover{background:var(--row-hover)}
+.overview-request[aria-current="true"]{background:var(--selected);color:var(--text-strong)}
+.overview-request-name,.overview-request-time{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.overview-request-info{display:flex;justify-content:flex-end;gap:5px;min-width:0;color:var(--text-muted);font-variant-numeric:tabular-nums;text-align:end}
+.overview-request[aria-current="true"] .overview-request-info{color:var(--fg)}
+.overview-request-status{flex:none;color:var(--overview-status);font-weight:700}
+.overview-request[data-status-class="pending"] .overview-request-time{color:var(--overview-status)}
+.overview-request-track{position:relative;display:block;align-self:stretch;background:linear-gradient(90deg,transparent calc(50% - .5px),var(--border) calc(50% - .5px),var(--border) calc(50% + .5px),transparent calc(50% + .5px));border-inline:1px solid var(--border)}
+.overview-request-bar{position:absolute;top:50%;left:var(--overview-start);width:var(--overview-width);min-width:1px;height:7px;border-radius:2px;background:var(--overview-status,var(--overview-volume));transform:translateY(-50%)}
+.overview-request-bar:is(.overview-request-bar--zero,.overview-request-bar--unknown,.overview-request-bar--pending){width:7px;height:7px;transform:translate(-50%,-50%);border-radius:50%}
+.overview-request-bar--unknown,.overview-request-bar--pending{border:1px solid var(--text-muted);background:var(--bg)}
+.overview-request-bar--pending{border-style:dashed;border-color:var(--overview-status)}
+@media(max-width:400px){
+  .overview-waterfall{--overview-columns:minmax(55px,29%) minmax(88px,1fr) minmax(72px,25%)}
+  .overview-time-bounds span:nth-child(2){visibility:hidden}
+}
+.overview-muted,.overview-readout{margin:3px 0;color:var(--text-muted);font-size:11px;line-height:1.35;overflow-wrap:anywhere}
+.overview-range-controls{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;margin-top:6px}
+.overview-readout{min-width:0;margin:0;color:var(--text-strong);font-variant-numeric:tabular-nums;font-weight:650}
+.overview-bin-readout{font-variant-numeric:tabular-nums}
+.overview-bin-readout:empty{display:none}
+.overview-action{max-width:100%;margin:3px 3px 0 0;padding:3px 7px;border:1px solid var(--control-border);border-radius:5px;min-height:24px;background:var(--bg);color:var(--text-accent);font:inherit;font-size:11px;text-align:start;overflow-wrap:anywhere;cursor:pointer}
+.overview-action:hover{border-color:var(--accent);background:var(--hover)}
+.overview-range-controls .overview-action{margin:0}
+.overview-range-controls .overview-action[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-dim)}
+@media(max-width:400px){.overview-range-controls .overview-readout{flex-basis:100%}}
+.overview-peak{color:var(--status-5xx-text)}
+.overview-latency-bands{display:grid;gap:3px}
+.overview-latency-band{display:grid;grid-template-columns:11ch minmax(24px,1fr) 4ch;align-items:center;gap:6px;min-height:13px;color:var(--text-muted);font-size:11px;font-variant-numeric:tabular-nums}
+.overview-latency-band span:first-child{white-space:nowrap}
+.overview-latency-band span:last-child{text-align:end;color:var(--request-meta)}
+.overview-latency-track{height:5px;border-radius:3px;background:var(--bg);outline:1px solid var(--border)}
+.overview-latency-track::after{content:'';display:block;width:var(--overview-share,0%);height:100%;border-radius:3px;background:var(--overview-latency-color,var(--dur-ok-text))}
+.overview-latency-band[data-latency-band="2"]{--overview-latency-color:var(--dur-med-text)}
+.overview-latency-band[data-latency-band="3"]{--overview-latency-color:var(--status-4xx-text)}
+.overview-latency-band[data-latency-band="4"]{--overview-latency-color:var(--dur-slow-text)}
+@media (max-width:680px){.traffic-overview{grid-template-columns:minmax(0,1fr);gap:7px}.overview-latency{border-inline-start:0;border-top:1px solid var(--border);padding:5px 0 0}}
+@media(max-width:460px){
+  .analysis-bar{padding-inline:5px}
+  .analysis-actions,.analysis-chips{gap:4px}
+  .analysis-bar button{padding-inline:5px;gap:3px}
+}
+#domainSummary{display:flex;flex-wrap:wrap;align-items:center;gap:5px;flex:0 0 auto;max-height:106px;overflow-y:auto;padding:5px 8px;border-bottom:1px solid var(--separator);background:var(--surface)}
+#domainSummary[hidden]{display:none}
+.domain-summary-row{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:2px 8px;border:1px solid var(--control-border);border-radius:10px;background:var(--bg);color:var(--fg);font:inherit;font-size:11px;cursor:pointer;max-width:100%}
+.domain-summary-row:hover{background:var(--hover);border-color:var(--accent)}
+.domain-summary-row:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.domain-summary-row.active{background:var(--accent-dim);border-color:var(--accent);color:var(--text-accent)}
+.domain-summary-row--static{cursor:default;color:var(--text-muted)}
+.domain-summary-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}
+.domain-summary-meta{color:var(--text-muted);white-space:nowrap}
+.domain-summary-row.active .domain-summary-meta{color:inherit}
+.domain-summary-errors{color:var(--status-5xx-text);font-weight:600;white-space:nowrap}
+.domain-summary-empty{color:var(--text-muted);font-size:11px;padding:2px 4px}
+.content{display:flex;flex:1 1 auto;min-width:0;min-height:0}
+.tableWrap{overflow:auto;flex:1 1 0%;min-width:0;scroll-padding-top:30px}
+/* The panel keeps a windowed list in place itself; anchoring to its rows would scroll twice. */
+.tableWrap.is-windowed{overflow-anchor:none}
+.resizer{flex:0 0 4px;cursor:col-resize;background:var(--separator);z-index:2;transition:background 0.15s}
+.resizer[hidden],.details[hidden]{display:none}
+/* Nothing selected (details-empty, set with the inspector's empty state in panel.js): the pane and its divider stay hidden, and the list takes the whole width, or the whole height when stacked, until a row opens the details. */
+.content.details-empty .tableWrap{flex:1 1 100%;min-height:0}
+.content.details-empty .resizer,.content.details-empty .details{display:none}
+.resizer:hover,.resizer:focus-visible{background:var(--accent)}
+.content .resizer:focus-visible,.inspector-panels .inspector-divider:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* === Details Panel === */
+/* Side by side the pane holds a clamped default (or the dragged px basis the script persists) and the grid absorbs the rest.
+   container-type makes the pane the size container for the .kv key/value stacking query and for the
+   short-pane column below. It is size, not inline-size: the pane's height comes from the viewport
+   (html,body{height:100%}), never from its own content, so containing it in both axes changes nothing
+   about the flex sizing or the persisted width and buys the max-height query. */
+.details{display:flex;flex-direction:column;flex:0 0 clamp(440px,49%,780px);min-width:400px;min-height:0;overflow:hidden;border-left:1px solid var(--separator);container-type:size}
+.details-header{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 10px;border-bottom:1px solid var(--border);background:var(--content-bg);font-weight:600;font-size:13px}
+/* The title is a flex row of [METHOD] host/path [?N] [· Operation]: the host never shrinks (up to 60%), the
+   pathname takes what is left and is middle-ellipsised by script so its last segment stays visible. */
+#detailsTitle{flex:1;min-width:0;display:flex;align-items:center;gap:0;white-space:nowrap;overflow:hidden}
+.details-title-text{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.details-title-method{flex:0 0 auto;margin-right:6px;padding:1px 0;font-size:11px;font-weight:600;line-height:1.5;color:var(--text-muted)}
+.details-title-method.method-GET{color:var(--method-get-fg)}
+.details-title-method.method-POST{color:var(--method-post-fg)}
+.details-title-method.method-PUT{color:var(--method-put-fg)}
+.details-title-method.method-DELETE{color:var(--method-delete-fg)}
+.details-title-method.method-PATCH{color:var(--method-patch-fg)}
+.details-title-method.method-OPTIONS{color:var(--method-options-fg)}
+.details-title-method.method-HEAD{color:var(--method-get-fg)}
+.details-title-method.method-WS{color:var(--method-sse-fg)}
+.details-title-method.method-SSE{color:var(--method-sse-fg)}
+.details-title-host{flex:0 0 auto;max-width:60%;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:600;color:var(--fg)}
+/* text-overflow is the backstop: if a sub-pixel rounding difference ever leaves the fitted path one pixel too wide, the row still shows a truncation mark instead of a silent clip. */
+.details-title-path{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:400;color:var(--text-muted)}
+.details-title-query{flex:0 0 auto;margin-left:6px;padding:0 5px;border-radius:999px;font-size:11px;font-weight:600;line-height:16px;background:var(--accent-dim);color:var(--text-accent)}
+.details-title-operation{flex:0 0 auto;margin-left:6px;font-weight:400;color:var(--text-muted)}
+.details-close-btn{flex:0 0 auto;min-width:24px;min-height:24px;padding:2px 6px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--text-muted);cursor:pointer;font:inherit;line-height:1}
+.details-close-btn:hover{background:var(--hover);border-color:var(--accent);color:var(--text-accent)}
+.details-close-btn[hidden]{display:none}
+/* Matches of the request search inside the selected request: same colours as the list's keyword chips; the current one adds the accent underline. */
+.details-search-nav{display:flex;flex:0 0 auto;align-items:center;gap:4px}
+.details-search-nav[hidden]{display:none}
+.details-search-count{min-width:3ch;color:var(--text-muted);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.details-search-step:disabled{opacity:.5;cursor:default}
+.details-search-step:disabled:hover{background:var(--bg);border-color:var(--control-border);color:var(--text-muted)}
+::highlight(np-keyword-0){background-color:color-mix(in srgb,var(--search-yellow) var(--hl-primary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-1){background-color:color-mix(in srgb,var(--search-red) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-2){background-color:color-mix(in srgb,var(--search-green) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-3){background-color:color-mix(in srgb,var(--search-blue) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-4){background-color:color-mix(in srgb,var(--search-purple) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-5){background-color:color-mix(in srgb,var(--search-orange) var(--hl-secondary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-ws-search){background-color:color-mix(in srgb,var(--search-yellow) var(--hl-primary-pct),transparent);color:var(--search-match-ink)}
+::highlight(np-keyword-current),::highlight(np-ws-search-current){background-color:color-mix(in srgb,var(--search-orange) 55%,transparent);color:var(--search-match-ink);text-decoration:underline 2px var(--accent);text-underline-offset:2px}
+/* A tab whose pane holds a match: a dot in the first keyword's colour, ringed so the light yellow stays visible on the light tab bar. */
+.tab-btn[data-search-hits]::before{content:'';display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:var(--tab-search-hit-color,var(--search-yellow));box-shadow:0 0 0 1px var(--text-muted);vertical-align:1px}
+/* One line of response facts that survives every tab change; chips wrap onto a second line at 440px rather than overflow. */
+.details-summary{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;padding:3px 10px;border-bottom:1px solid var(--border);background:var(--content-bg);font-size:12px;line-height:18px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+.details-summary[hidden]{display:none}
+.details-summary-item{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The separator travels with the item before it: as a leading ::before it
+   started every wrapped line with a dangling middot at the 440px pane. */
+.details-summary-item:has(+ .details-summary-item)::after{content:'·';margin-left:6px;color:var(--text-muted)}
+.details-summary-status{font-weight:700;font-variant-numeric:tabular-nums;color:var(--fg)}
+.details-summary-status--2xx{color:var(--status-2xx-text)}
+.details-summary-status--3xx{color:var(--status-3xx-text)}
+.details-summary-status--4xx{color:var(--status-4xx-text)}
+.details-summary-status--5xx{color:var(--status-5xx-text)}
+.details-summary-status--pending{color:var(--status-3xx-text)}
+.details-summary-status--3xx::before,.details-summary-status--4xx::before,.details-summary-status--5xx::before{content:'';display:inline-block;width:5px;height:5px;margin-right:6px;border-radius:50%;background:currentColor;vertical-align:middle}
+/* The header chip is a bordered pill; the trailing separator sits on the item before it, outside the pill. */
+.details-summary-chip{padding:0 6px;border:1px solid var(--border);border-radius:999px;background:var(--content-bg);color:var(--fg)}
+/* The likely cause of a failed or slow request, below the summary strip. Without a finding it takes no space. */
+.details-diagnosis{flex:0 0 auto;padding:3px 10px;border-bottom:1px solid var(--border);background:var(--surface);font-size:12px;line-height:18px;color:var(--text-muted);overflow-wrap:anywhere}
+.details-diagnosis-item{margin:0}
+.details-diagnosis-cause{font-weight:600;color:var(--fg)}
+.details-diagnosis-evidence{font-variant-numeric:tabular-nums}
+/* Before any selection: one line of guidance instead of two empty tab strips. */
+.inspector-empty{margin:0;padding:12px 10px;color:var(--text-muted);font-size:12px;line-height:1.5}
+.inspector-empty[hidden]{display:none}
+.inspector-panels{display:flex;flex-direction:column;flex:1;overflow:hidden}
+/* display:flex outranks the UA [hidden] rule — the trap that has now shipped three times. */
+.inspector-panels[hidden]{display:none}
+.ws-detail-tabs{flex:none}
+.ws-capture-prompt{display:flex;flex:0 0 auto;flex-wrap:wrap;align-items:center;gap:3px 9px;padding:5px 8px;border-bottom:1px solid var(--separator);background:var(--surface);color:var(--text-muted);font-size:11px}
+.ws-capture-prompt[hidden]{display:none}
+.ws-detail-tabs[hidden],.ws-messages-panel[hidden],.ws-messages-status[hidden],
+.ws-message-find-row[hidden],.ws-message-empty[hidden],.ws-message[hidden],
+.details.is-ws-messages>.inspector-panels{display:none}
+.ws-messages-panel{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;background:var(--content-bg)}
+.ws-timeline-scroll{flex:1;min-width:0;min-height:0;overflow:auto;overflow-anchor:auto;scroll-padding-block-start:26px}
+.ws-messages-panel:focus-visible,.ws-timeline-scroll:focus-visible,.ws-message-summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ws-message-tools{flex:none;padding:5px 10px;border-bottom:1px solid var(--border);background:var(--surface)}
+.ws-message-tool-row,.ws-message-find-row,.ws-message-direction-filters{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.ws-message-tool-row{justify-content:space-between;gap:4px 8px}
+.ws-message-find-row{margin-top:5px}
+.ws-message-tools button,.ws-message-empty button{min-height:24px;padding:2px 8px;border:1px solid var(--control-border);border-radius:5px;background:var(--content-bg);color:var(--fg);font:inherit;font-size:11px;font-weight:600;line-height:1.4;white-space:nowrap;cursor:pointer}
+.ws-message-tools button:not(:disabled):hover,.ws-message-empty button:hover{border-color:var(--accent);background:var(--hover);color:var(--text-accent)}
+.ws-message-tools button:is([aria-pressed="true"],[aria-expanded="true"]){border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent);box-shadow:inset 0 -1px 0 var(--accent)}
+.ws-message-tools button:disabled{opacity:.55;cursor:not-allowed}
+.ws-message-tools button:focus-visible,.ws-message-empty button:focus-visible,#ws-message-query:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#ws-message-query{flex:1 1 124px;min-width:0;min-height:26px;padding:3px 7px;border:1px solid var(--control-border);border-radius:5px;background:var(--content-bg);color:var(--fg);font:inherit;font-size:12px}
+#ws-message-query::placeholder{color:var(--text-muted);opacity:1}
+#ws-message-results{min-width:0;color:var(--text-muted);font-size:11px;font-variant-numeric:tabular-nums}
+#ws-message-prev,#ws-message-next{min-width:24px;padding-inline:5px}
+.ws-message-empty{margin:10px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text-muted);font-size:12px;overflow-wrap:anywhere}
+.ws-message-empty p{margin:0 0 6px}
+.ws-message-empty button{color:var(--text-accent)}
+.ws-timeline-header,.ws-message-summary{display:grid;grid-template-columns:10px 12ch 70px minmax(0,1fr);gap:8px;align-items:center;padding:0 10px;font-size:11px}
+.ws-timeline-header{position:sticky;top:0;z-index:1;min-height:26px;border-bottom:1px solid var(--th-border);background:var(--th-bg);color:var(--text-muted);font-weight:600;overflow-anchor:none}
+.ws-timeline-header[hidden]{display:none}
+.ws-timeline-header>:first-child{grid-column:2}
+.ws-timeline-header>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-messages-status{margin:0;padding:10px 12px;color:var(--text-muted);font-size:12px}
+.ws-messages-reload{margin:0 12px 10px}
+.ws-message-list{list-style:none;margin:0;padding:0}
+.ws-message{min-width:0;border-bottom:1px solid var(--border)}
+.ws-message:nth-child(even){background:var(--bg)}
+.ws-message-summary{min-height:28px;list-style:none;cursor:pointer}
+.ws-message-summary::-webkit-details-marker{display:none}
+.ws-message-summary::before{content:'';width:5px;height:5px;margin-inline-start:1px;border:solid var(--text-muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.ws-message-summary:hover{background:var(--row-hover)}
+.ws-message-disclosure[open]>.ws-message-summary{background:var(--selected)}
+.ws-message.is-current-match>details>summary{outline:2px solid var(--accent);outline-offset:-2px;background:var(--selected)}
+.ws-message.is-current-match>details>summary:focus-visible{outline-style:double;outline-width:3px;outline-offset:-3px}
+.ws-message-disclosure[open]>.ws-message-summary::before{transform:rotate(45deg)}
+.ws-message-time{color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ws-message-direction{justify-self:start;min-width:44px;padding:2px 5px;border-radius:4px;color:var(--method-options-fg);background:var(--method-options-bg);font-weight:700;line-height:14px;text-align:center;white-space:nowrap}
+.ws-message[data-direction="receive"] .ws-message-direction{color:var(--status-2xx-text);background:var(--method-get-bg)}
+.ws-message-snippet{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ws-message-payload{margin:0;padding:8px 12px 8px 26px;max-block-size:min(38vh,260px);overflow:auto;scrollbar-width:thin;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg);font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ws-message-payload:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ws-message-note{margin:0;padding:0 12px 8px 26px;color:var(--text-muted);font-size:11px}
+.ws-message-search-excerpt{margin:0;padding:8px 12px 8px 26px;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}
+.ws-message-search-excerpt mark{background:var(--accent);color:var(--content-bg)}
+.ws-message-actions{display:flex;flex-wrap:wrap;gap:4px 6px;padding:0 12px 10px 26px}
+.large-payload-notice{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:7px 9px;margin-bottom:6px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text-muted);font-size:12px}
+.large-payload-notice p{flex:1 1 160px;margin:0}
+.pane-search-full-results{margin:0;padding:6px 12px;list-style:none;max-block-size:45vh;overflow:auto;background:var(--surface);border-block-end:1px solid var(--border)}
+.pane-search-full-results li{padding:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.pane-search-offset{display:block;color:var(--text-muted);font-size:11px}
+.inspector-half{display:flex;flex-direction:column;flex:1;min-height:80px;overflow:hidden}
+/* A quiet caption row that is also the half's collapse toggle: the accent-dim fill is reserved for the active tab. */
+.inspector-label{display:block;width:100%;margin:0;border:0;border-radius:0;text-align:left;font-family:inherit;line-height:inherit;cursor:pointer;font-size:12px;font-weight:600;padding:5px 10px;background:var(--surface);color:var(--fg);border-bottom:1px solid var(--border)}
+.inspector-label::before{content:'▾';display:inline-block;width:12px;margin-right:2px;color:var(--text-muted)}
+.inspector-label:hover{color:var(--fg)}
+.inspector-label:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* Collapsed: the half keeps its label and tab bar (~50px) and the other half takes the rest. */
+.inspector-half.is-collapsed{flex:0 0 auto;min-height:0}
+.inspector-half.is-collapsed>.inspector-label::before{content:'▸'}
+.inspector-half.is-collapsed>.details-timing-overview{display:none}
+.inspector-divider{flex:0 0 3px;background:var(--separator);cursor:row-resize}
+.inspector-divider:hover,.inspector-divider:focus-visible{background:var(--accent)}
+/* With a half collapsed there is nothing to drag; the divider still takes focus for the double-click reset. */
+.inspector-panels.has-collapsed>.inspector-divider{cursor:default}
+.inspector-panels.has-collapsed>.inspector-divider:hover{background:var(--separator)}
+.details-timing-overview{display:grid;gap:5px;padding:7px 10px 8px;background:var(--content-bg);border-bottom:1px solid var(--border);font-size:12px}
+.details-timing-overview[hidden]{display:none}
+.details-timing-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;color:var(--fg)}
+.details-timing-value{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.details-timing-rail{display:flex;height:7px;border-radius:3px;overflow:hidden;background:var(--border)}
+.details-timing-segment{height:100%;flex:0 0 auto}
+.details-timing-segment--unaccounted{background:var(--text-muted)}
+
+/* === Tabs === */
+.tab-bar{display:flex;flex-wrap:nowrap;overflow-x:auto;background:var(--surface);border-bottom:1px solid var(--border);gap:0;padding:0;scrollbar-width:thin}
+/* One weight avoids reflow; text snaps to its AA-safe state without a low-contrast crossfade. */
+.tab-btn{padding:5px 10px;border:none;border-bottom:2px solid transparent;background:none;color:var(--text-muted);cursor:pointer;font-size:12px;white-space:nowrap;transition:background-color 0.15s,border-color 0.15s;font-weight:600}
+.tab-btn:hover{color:var(--fg);background:var(--hover)}
+.tab-btn.active{color:var(--text-accent);border-bottom-color:var(--accent);background:var(--accent-dim)}
+/* Compact framed signals keep counts separate from tab labels in both themes. */
+.tab-btn[data-count]::after,.tab-btn.is-empty:not([data-count])::after,.analysis-count{display:inline-block;box-sizing:border-box;min-width:18px;margin-left:6px;padding:0 4px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--text-muted);font-size:10px;font-weight:700;line-height:14px;text-align:center;font-variant-numeric:tabular-nums}
+.analysis-status .analysis-count{margin-left:0;color:var(--facet-ink,var(--text-muted))}
+.tab-btn[data-count]::after{content:attr(data-count)}
+.tab-btn[data-count]:not(.is-empty)::after{color:var(--text-accent)}
+/* Empty tabs stay clickable at full text opacity; an uncounted pane uses a dashed en dash, not a numeric zero. */
+.tab-btn.is-empty:not(.active){color:var(--text-muted)}
+.tab-btn.is-empty:not([data-count])::after{content:'\2013';border-style:dashed}
+.pane-empty{margin:0;font-size:12px;color:var(--text-muted)}
+/* scroll-padding only acts on the scrollport itself; on a non-scrolling child it is inert. */
+.tab-content-area{flex:1;overflow:auto;position:relative;scroll-padding-top:var(--pane-bar-height,36px)}
+/* A collapsed half keeps only its label and tab bar. */
+.inspector-half.is-collapsed>.tab-content-area{display:none}
+/* Short pane (bottom-docked DevTools, or the stacked layout below 800px): the two
+   inspectors are peepholes four rows tall each, so the split stops being a split and
+   the pane becomes ONE scrolling column with both halves laid out in full — a 503's
+   response headers are reached by scrolling past the request, not by resizing a second
+   peephole. The query is on .details, the pane's own size container, so a tall
+   side-by-side layout never sees it. panel.js reads the mode back from the computed
+   display of .inspector-panels rather than repeating 480 as a constant.
+   Ordering matters more than usual here: a container query adds no specificity, so
+   every single-class rule below only wins by coming after the base rule it replaces. */
+@container (max-height:480px){
+  /* One scrollport for both halves. The (0,2,0) .inspector-panels[hidden] rule above
+     still out-ranks this (0,1,0) display, so the comparison view still hides the column.
+     The inset is font-relative: it clears the sticky label, whatever height it renders at. */
+  .inspector-panels{display:block;overflow:auto;scroll-padding-top:2.5em}
+  /* flex:none and height:auto are what the halves fall back to; the inline px heights a
+     drag leaves behind out-rank them, which is why panel.js clears those in this mode.
+     overflow:visible matters as much: the base overflow:hidden would make the half its
+     own scroll container and the caption below would stick to a box that never scrolls. */
+  .inspector-half{display:block;flex:none;height:auto;min-height:0;overflow:visible}
+  /* Still the collapse toggle from the split layout; now it also captions the section it
+     leads while that section scrolls past under it. */
+  .inspector-label{position:sticky;top:0;z-index:4}
+  /* Nothing to drag: the halves no longer share a fixed height. The element keeps its
+     markup, tabindex and focus ring — only its box is gone. */
+  .inspector-divider{display:none}
+  /* .tab-content-area and .pane-search-bar are deliberately left alone. The pane keeps
+     its overflow:auto and, laid out inside a block half, simply takes its content's
+     height and never scrolls — so each pane's sticky toolbar sticks to a box that stays
+     put and rides up with the content, one pixel per pixel scrolled. Forcing the pane to
+     overflow:visible instead frees that toolbar to stick to the COLUMN, where it pins
+     itself under this caption (measured: 20px of overlap at three of five scroll
+     positions) and then needs a second rule to undo. Two rules to stand still. */
+}
+/* Values wrap at word boundaries; break-all split UUIDs and tokens mid-word. Raw dumps keep break-all in .code-block. */
+.tab-pane{display:none;padding:10px;white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere;font-size:13px}
+.tab-pane.active{display:block}
+.tab-pane.pane-search-host.active{display:flex;flex-direction:column;min-height:100%}
+.tab-pane.pane-search-host.active[hidden]{display:none}
+.tab-pane[hidden]{display:none}
+.response-preview-heading{display:block;margin:0 0 7px;color:var(--fg);font-size:13px;font-weight:600;line-height:1.4}
+
+/* === Code Blocks & Syntax === */
+.code-block{background:var(--content-bg);border:1px solid var(--border);border-radius:6px;padding:10px;font-family:'Cascadia Code',Consolas,'Courier New',monospace;font-size:12px;overflow:auto;max-height:none;white-space:pre-wrap;word-break:break-all;line-height:1.6}
+.syn-key{color:var(--syn-key)}.syn-str{color:var(--syn-str)}.syn-num{color:var(--syn-num)}
+.syn-bool{color:var(--syn-bool);font-weight:600}.syn-null{color:var(--syn-null);font-style:italic}
+.syn-status-line{color:var(--syn-status);font-weight:700}
+.syn-hdr-name{color:var(--syn-hdr-name);font-weight:600}.syn-hdr-val{color:var(--syn-hdr-val)}
+/* Raw view: a hairline between the header block and the body. */
+.raw-body-divider{display:block;height:0;border-top:1px solid var(--border);margin:6px 0}
+/* A hex dump only reads as columns if the columns survive: no soft wrapping,
+   no break-all, and horizontal scrolling instead. */
+.code-block.hex-dump{white-space:pre;word-break:normal;overflow-wrap:normal}
+.body-notice{color:var(--text-muted);font-size:11px;line-height:1.5;margin-bottom:6px}
+
+/* === Image Preview === */
+/* The checkerboard is what makes a transparent tracking pixel visible at all;
+   without it the pane renders an empty box and reads as broken. */
+.image-preview{display:inline-flex;flex-direction:column;align-items:flex-start;gap:6px;max-width:100%}
+.image-preview-stage{display:inline-flex;align-items:center;justify-content:center;min-width:64px;min-height:64px;padding:8px;border:1px solid var(--border);border-radius:6px;background-color:var(--content-bg);background-image:linear-gradient(45deg,var(--border) 25%,transparent 25%),linear-gradient(-45deg,var(--border) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,var(--border) 75%),linear-gradient(-45deg,transparent 75%,var(--border) 75%);background-size:12px 12px;background-position:0 0,0 6px,6px -6px,-6px 0}
+.image-preview-stage img{max-width:100%;height:auto;image-rendering:pixelated}
+.image-preview-caption{color:var(--text-muted);font-size:11px;font-family:'Cascadia Code',Consolas,'Courier New',monospace;word-break:break-all}
+
+/* === JSON Tree (collapsible) === */
+.json-tree{font-family:'Cascadia Code',Consolas,'Courier New',monospace;font-size:12px;line-height:1.6}
+.json-tree-node{margin:0;border:none}
+.json-tree-node[open] > .json-tree-summary .json-tree-preview{display:none}
+.json-tree-node:not([open]) > .json-tree-children{display:none}
+.json-tree-node:not([open]) > .json-tree-close{display:inline}
+.json-tree-node[open] > .json-tree-close{display:block}
+.json-tree-summary{cursor:pointer;list-style:none;outline:none;padding:1px 0;border-radius:3px;display:list-item}
+.json-tree-summary::-webkit-details-marker{display:none}
+.json-tree-summary::before{content:'';display:inline-block;width:0;height:0;border-style:solid;border-width:5px 0 5px 7px;border-color:transparent transparent transparent var(--muted);margin-right:4px;vertical-align:middle;transition:transform 0.15s}
+.json-tree-node[open] > .json-tree-summary::before{transform:rotate(90deg)}
+.json-tree-summary:hover{background:var(--hover)}
+.json-tree-summary:focus-visible{outline:2px solid var(--accent);outline-offset:-1px;border-radius:3px}
+/* The controls and the collapsed-node summary are chrome, not JSON: without this a drag
+   down a folded body copied ' 3 items ', 'Expand all' and the fold caret into the payload,
+   the same defect the URL row's user-select rule closes. */
+.json-tree-ctl,.json-tree-str-toggle,.json-tree-preview{user-select:none;-webkit-user-select:none}
+.json-tree-preview{color:var(--text-muted);font-style:italic;font-size:11px}
+.json-tree-children{padding-left:18px;border-left:1px solid var(--border)}
+/* Summaries start with a 7px marker + 4px gap; plain lines and open closing braces inset the same 11px so sibling keys align. */
+.json-tree-line{padding:1px 0 1px 11px}
+.json-tree-close{padding:1px 0}
+.json-tree-node[open] > .json-tree-close{padding-left:11px}
+.json-tree-more{margin:2px 0;font-size:11px}
+.json-tree-controls{display:flex;gap:10px;margin:0 0 4px 11px;font-size:11px}
+.json-tree-ctl{background:none;border:none;padding:0;color:var(--text-accent);cursor:pointer;font:inherit;text-decoration:underline}
+.json-tree-ctl:hover{opacity:0.8}
+/* A long or multi-line string folds to its first line; the row becomes a flex line so key, value and comma stay together. */
+.json-tree-line--long{display:flex;align-items:flex-start}
+.json-tree-line--long > .syn-key{flex:none}
+/* The separator is an element, not a bare text node: a flex container drops the trailing space of an anonymous text item, so the folded row lost the space after the colon its siblings keep. */
+.json-tree-sep{flex:none;white-space:pre}
+/* flex:0 1 auto, never 1 1 auto: the value box takes its content width and may shrink, so the comma sits immediately after the text instead of being pushed to the far right of a box grown to fill the row. */
+.json-tree-str{flex:0 1 auto;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+.json-tree-str--expanded{display:block;-webkit-line-clamp:unset;overflow:visible}
+.json-tree-str-toggle{flex:none;background:none;border:none;padding:0 4px;margin-left:2px;color:var(--text-muted);cursor:pointer;font:inherit;line-height:inherit}
+.json-tree-str-toggle:hover{color:var(--text-accent)}
+
+/* === Timing Table === */
+/* The seven phase colours. Shared with the request grid's waterfall column
+   (.wf-seg carries the same classes), so the two surfaces cannot drift. */
+.timing-phase-blocked{background:var(--text-muted)}.timing-phase-dns{background:var(--search-blue)}
+.timing-phase-connect{background:var(--search-orange)}.timing-phase-ssl{background:var(--search-purple)}
+.timing-phase-send{background:var(--search-green)}.timing-phase-wait{background:var(--search-yellow)}
+.timing-phase-receive{background:var(--text-accent)}
+/* One row per phase: swatch, name, the phase's bar in a track shared down the
+   column, duration, share. The separate bar and its 10px legend are gone — a
+   reader had to match a colour back to a key before either said anything.
+   Every cell states its own column, the way a kv row does: a row with nothing
+   to copy has five items, and auto-placement would otherwise slide the next
+   row's swatch into the track this one left empty.
+   No track is a fixed px width and no cell forbids wrapping: on a wide
+   fallback font the name and the words wrap instead of clipping or pushing
+   the pane into a horizontal overflow. The name column's floor is its longest
+   word: at minmax(0,1fr) the fr split handed the track the room and 'Connect'
+   broke mid-word under a large face while the rail beside it sat half empty. */
+.timing-table{display:grid;grid-template-columns:auto minmax(min-content,1fr) minmax(28px,1.4fr) auto auto auto;gap:0;margin:4px 0 0;font-size:13px}
+.timing-table > .timing-swatch{grid-column:1}
+.timing-table > .timing-name{grid-column:2}
+.timing-table > .timing-track{grid-column:3}
+.timing-table > .timing-duration{grid-column:4}
+.timing-table > .timing-share{grid-column:5}
+.timing-table > .kv-copy-btn{grid-column:6}
+/* Six named cells, not `> *`: the row-end control is also a .link-btn, and that rule
+   sits later in the file at the same specificity a universal selector has, so it took
+   the cell's padding and hairline with it. The line-height is font-relative: pinned at
+   18px, a 22px face overflowed every cell. */
+.timing-table > .timing-swatch,.timing-table > .timing-name,.timing-table > .timing-track,.timing-table > .timing-duration,.timing-table > .timing-share,.timing-table > .kv-copy-btn{padding:3px 0;line-height:1.4;border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
+.timing-swatch{display:flex;align-items:center;width:18px}
+.timing-dot{width:10px;height:10px;border-radius:3px}
+/* The name is the row's key: muted and 12px, so the duration beside it reads
+   as the brightest text in the table. */
+/* The selector matches the shared cell rule's specificity so its padding wins by
+   source order: as a bare .timing-name the rule's padding:3px 0 silently zeroed it. */
+.timing-table > .timing-name{color:var(--text-muted);padding-right:8px;overflow-wrap:normal;font-weight:600;font-size:12px}
+/* The shared track. Each row's bar is offset by every phase before it, so the
+   column reads down as one waterfall rather than seven bars from zero. */
+/* The rail is a child of the cell, not the cell itself: a margin on a grid item
+   would carry its hairline out of line with the rest of the row. */
+.timing-track{min-width:0}
+/* The rail clips: a phase too small to draw is held at a 2px minimum so it stays
+   visible, and at a high offset that minimum ran past the rail's end. */
+.timing-rail{position:relative;height:8px;margin:5px 8px;border-radius:3px;background:color-mix(in srgb,var(--border) 60%,transparent);overflow:hidden}
+.timing-bar-seg{position:absolute;top:0;bottom:0;min-width:2px;border-radius:3px}
+/* The unaccounted remainder has no phase colour; its bar and its swatch share this one. */
+.timing-bar-seg--rest,.timing-dot--rest{background:color-mix(in srgb,var(--text-muted) 45%,transparent)}
+/* Durations line up digit under digit against the share beside them. */
+.timing-duration{color:var(--fg);text-align:right;font-variant-numeric:tabular-nums}
+/* Same specificity fix as the name: the gap before the share was never applied, and
+   right-alignment inside the column hid it until the widest value, 100.0%, filled
+   its cell and touched the duration beside it ("2.45 s100.0%"). */
+.timing-table > .timing-share{color:var(--text-muted);padding-left:10px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px}
+/* A phase reported as zero, or never reported at all, is dimmed and carries no
+   bar: there is nothing to draw and nothing to compare it against. */
+.timing-table > .timing-row--muted{color:var(--text-muted);opacity:0.7}
+/* The Total row is the pane's answer: bold, over a rule of its own. */
+.timing-table > .timing-row--total{border-top:1px solid var(--border);border-bottom:0;font-weight:700}
+.timing-table > .timing-name.timing-row--total,.timing-table > .timing-duration.timing-row--total{color:var(--fg)}
+/* The row-end copy control, in the track the row reserves for it — revealed
+   from any cell of the row, and unselectable, so a drag across a duration
+   never carries the word "Copy" with it. */
+.timing-table > .kv-copy-btn{display:flex;align-items:flex-start;justify-content:flex-end;align-self:start;padding:3px 0 3px 10px;font:inherit;font-size:11px;line-height:1.4;text-align:right;opacity:0;pointer-events:none;user-select:none;-webkit-user-select:none}
+.timing-table > .timing-swatch:hover + .timing-name + .timing-track + .timing-duration + .timing-share + .kv-copy-btn,.timing-table > .timing-name:hover + .timing-track + .timing-duration + .timing-share + .kv-copy-btn,.timing-table > .timing-track:hover + .timing-duration + .timing-share + .kv-copy-btn,.timing-table > .timing-duration:hover + .timing-share + .kv-copy-btn,.timing-table > .timing-share:hover + .kv-copy-btn,.timing-table > .kv-copy-btn:hover,.timing-table > .kv-copy-btn:focus-within{opacity:1;pointer-events:auto}
+/* Folded into the guide as its first paragraph, so the table is what the pane
+   shows first and the caveat travels with the explanation of the phases. */
+.timing-evidence-note{margin:0 8px 8px;padding:6px 8px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface);color:var(--fg);font-size:11px;line-height:1.4}
+.timing-guidance{margin-top:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface)}
+.timing-guidance-summary{cursor:pointer;padding:6px 8px;color:var(--fg);font-size:11px;font-weight:700;line-height:1.4}
+.timing-guidance-summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
+.timing-guidance-list{display:grid;grid-template-columns:minmax(84px,auto) minmax(0,1fr);gap:4px 8px;margin:0;padding:0 8px 8px;font-size:11px;line-height:1.4}
+.timing-guidance-list dt{font-weight:700;color:var(--fg)}
+.timing-guidance-list dd{min-width:0;margin:0;color:var(--text-muted)}
+
+/* === Table Grid === */
+.grid{border-collapse:separate;border-spacing:0;table-layout:fixed}
+/* Header labels clip inside their column: a wide fallback font (Linux, Verdana)
+   otherwise spills the last label past the table edge and forces a horizontal
+   scrollbar even when the grid exactly fills the wrap. */
+.title-row th{position:sticky;top:0;height:29px;background:var(--bg);border-bottom:1px solid var(--separator);font-weight:600;text-align:left;padding:6px 8px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:2;font-size:12px;color:var(--text-muted)}
+.title-row th.sortable-header{cursor:pointer;-webkit-user-select:none;user-select:none}
+.title-row th.waterfall-header{cursor:default;-webkit-user-select:none;user-select:none}
+.title-row th.sortable-header:hover{background:var(--bg);color:var(--text-accent);box-shadow:inset 0 -2px 0 var(--accent)}
+.title-row th.sortable-header:focus-visible,.title-row th.waterfall-header:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;color:var(--text-accent);box-shadow:inset 0 -2px 0 var(--accent)}
+/* The sort arrow is the whole on-screen explanation of the row order, so it is never
+   the part the ellipsis eats — and it annotates the label, so it stays beside it at
+   every column width rather than parked at the far edge of a 1200px Path. A sorted
+   header therefore wraps its label and arrow in a flex row: the label is the only item
+   allowed to shrink and carries the ellipsis itself (the th's own no longer reaches
+   it), and the arrow is a rigid sibling immediately after it. The th stays a table
+   cell: as a flex box it left the header row, and position:sticky let it scroll away
+   with the rows. Unsorted headers stay plain cells with the ellipsis they always had.
+   The gap is em because the label it separates is text and a wide fallback font makes
+   it wider. */
+.title-row th.is-sorted .column-header-content{display:flex;align-items:center;gap:0.25em;min-width:0}
+.title-row th.is-sorted .column-header-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.title-row th.is-sorted .sort-indicator{flex:none}
+.title-row th.drag-over-left{box-shadow:inset 3px 0 0 var(--accent)}
+.title-row th.drag-over-right{box-shadow:inset -3px 0 0 var(--accent)}
+.title-row th.dragging{opacity:0.4}
+.grid tbody td{border-bottom:1px solid transparent;padding:3px 8px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.grid tbody tr:not(.selected) td:is([data-col-id="id"],[data-col-id="domain"],[data-col-id="type"],[data-col-id="size"],[data-col-id="clientStart"],[data-col-id="serverDone"],[data-col-id="initiator"]),
+.grid tbody tr:not(.selected) .duration-cell:not(.dur-ok,.dur-med,.dur-slow){color:var(--request-meta)}
+.grid tbody tr.selected td[data-col-id="path"]{color:var(--text-strong)}
+/* Match is a 36px state gutter: chips only, no visible header text (the th
+   keeps its aria-label/title 'Match' for assistive tech and hover). The clip
+   follows the real width via .gutter-header, so a Match kept at its older
+   64px default by saved prefs still shows its label. */
+.title-row th.gutter-header .column-header-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+.grid tbody td[data-col-id="match"]{padding-left:2px;padding-right:2px}
+.grid tbody tr:nth-child(even){background:var(--stripe)}
+.grid tbody tr:hover{background:var(--row-hover)}
+/* Stand in for the rows a long list does not paint (syncGridWindow in panel.js). */
+.grid tbody tr.grid-spacer{background:none;pointer-events:none}
+.grid tbody tr.grid-spacer td{padding:0;border:0;line-height:0}
+/* Primary selection: the accent tint wins over hit and highlight tints, plus a 3px accent bar on the left and a 2px ring.
+   The ring colour is a custom property so the current search hit can recolour it without a second box-shadow rule. */
+.grid tbody tr.selected{background:var(--selected) !important;box-shadow:inset 3px 0 0 var(--accent),inset 0 0 0 2px var(--row-ring-color,var(--accent))}
+/* Keyboard focus is dashed and inside the selection ring, so a focused row
+   never reads as selected and a selected one shows both. */
+.grid tbody tr:focus-visible{outline:2px dashed var(--accent);outline-offset:-4px}
+
+/* Status code colors */
+/* Regular weight for the common 2xx; only redirects and errors go bold so
+   the Status column outranks the Method pill exactly where it matters. */
+.grid tbody tr .status-cell{font-variant-numeric:tabular-nums}
+.grid tbody tr.status-2xx .status-cell{color:var(--status-2xx-text)}
+.grid tbody tr.status-3xx .status-cell{color:var(--status-3xx-text);font-weight:700}
+.grid tbody tr.status-4xx .status-cell{color:var(--status-4xx-text);font-weight:700}
+.grid tbody tr.status-5xx .status-cell{color:var(--status-5xx-text);font-weight:700}
+.grid tbody tr.status-pending .status-cell{color:var(--status-3xx-text);font-weight:600}
+.grid tbody tr.request-failed .status-cell{color:var(--status-5xx-text);font-weight:700}
+/* A response that is still arriving: a dot after its status code, which pulses
+   unless reduced motion is asked for. The Status column is never auto-hidden. */
+.grid tbody tr .status-cell.status-receiving::after{content:'';display:inline-block;width:6px;height:6px;margin-inline-start:5px;border-radius:50%;background:currentColor;vertical-align:middle}
+@media (prefers-reduced-motion:no-preference){
+  .grid tbody tr .status-cell.status-receiving::after{animation:status-receiving-pulse 1.4s ease-in-out infinite}
+}
+@keyframes status-receiving-pulse{50%{opacity:.3}}
+/* Forced colors would paint the dot's background as Canvas and hide it. */
+@media (forced-colors:active){
+  .grid tbody tr .status-cell.status-receiving::after{forced-color-adjust:none;background:CanvasText}
+}
+
+/* Method colors */
+.grid tbody tr .method-cell{font-weight:600;font-size:11px}
+.method-badge{display:inline-block;text-align:left;padding:1px 0;font-weight:600;font-size:11px;line-height:1.5}
+/* A response that never came over the network: a short tag in the Size cell
+   (memory, disk, SW) that fits the 72px column; the tooltip spells it out. */
+.served-from-tag{display:inline-block;max-width:100%;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;vertical-align:top;padding:0 5px;border:1px solid var(--border);border-radius:999px;color:var(--text-muted);font-size:11px;line-height:14px}
+.grid tbody tr.method-GET .method-badge{color:var(--method-get-fg)}
+.grid tbody tr.method-POST .method-badge{color:var(--method-post-fg)}
+.grid tbody tr.method-PUT .method-badge{color:var(--method-put-fg)}
+.grid tbody tr.method-DELETE .method-badge{color:var(--method-delete-fg)}
+.grid tbody tr.method-PATCH .method-badge{color:var(--method-patch-fg)}
+.grid tbody tr.method-OPTIONS .method-badge{color:var(--method-options-fg)}
+/* Existing text-safe palette neighbors keep these unfilled labels readable on selected rows. */
+.grid tbody tr.method-HEAD .method-badge{color:var(--method-get-fg)}
+.grid tbody tr.method-WS .method-badge{color:var(--method-sse-fg)}
+.grid tbody tr.method-SSE .method-badge{color:var(--method-sse-fg)}
+.ws-capture-btn[aria-pressed="true"]{background:var(--accent-dim);border-color:var(--accent);color:var(--text-accent)}
+
+/* Duration colors */
+.duration-cell{font-variant-numeric:tabular-nums}
+.dur-ok{color:var(--dur-ok-text)}.dur-med{color:var(--dur-med-text);font-weight:500}.dur-slow{color:var(--dur-slow-text);font-weight:700}
+
+/* === Waterfall Column === */
+.waterfall-cell{padding:0 4px;vertical-align:middle;min-width:60px}
+.wf-track{position:relative;height:12px;background:var(--border);border-radius:3px;overflow:hidden}
+.wf-fill{position:absolute;top:0;bottom:0;display:flex;min-width:2px;border-radius:2px;overflow:hidden;background:var(--text-muted)}
+.wf-seg{height:100%;min-width:1px}
+
+/* === KV Grid === */
+/* One shared key track aligns every pair; the value and its copy control share the remaining width. */
+/* Keys are muted 12px so the 13px values read as the brightest text; a hairline under each cell gives rows a delimiter. */
+/* The key/value gap is the key's right padding, not a grid column-gap, so each row's hairline runs unbroken. */
+/* A third track holds the row-end copy control, so its width is reserved and no
+   line of a value can run underneath it. Every cell states its own column: a row
+   without a control has two items, and auto-placement would otherwise slide the
+   next row's key into the track this one left empty. */
+.kv{display:grid;grid-template-columns:minmax(104px,32%) minmax(0,1fr) auto;gap:0;font-size:13px}
+.kv > .key{grid-column:1}
+.kv > .val{grid-column:2}
+.kv > .kv-copy-btn{grid-column:3}
+.kv .key,.kv .val,.kv > .kv-copy-btn{padding:3px 0;line-height:18px;border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
+.kv .key{color:var(--text-muted);min-width:0;padding-right:16px;white-space:normal;overflow-wrap:anywhere;font-weight:600;font-size:12px}
+.kv .val{position:relative;color:var(--fg);overflow-wrap:anywhere;min-width:0}
+/* Under 360px of pane width the key sits above its value; the value keeps the row hairline.
+   The control stays beside the value rather than dropping to a line of its own, so the
+   stacked layout costs no extra height. */
+@container (max-width:360px){
+  .kv{grid-template-columns:minmax(0,1fr) auto;gap:0}
+  .kv > .key{grid-column:1 / -1}
+  .kv > .val{grid-column:1}
+  .kv > .kv-copy-btn{grid-column:2}
+  .kv .key{padding-bottom:0;padding-right:0;border-bottom:0}
+  .kv .val{padding-top:0;padding-left:8px}
+}
+/* Opaque values (tokens, cookies, URLs) in the code face at 12px/18px so the row rhythm is unchanged. */
+.kv .val--mono{font-family:'Cascadia Code',Consolas,'Courier New',monospace;font-size:12px;line-height:18px}
+/* A value past 240 characters shows four lines behind a per-row toggle; the full text stays in the DOM. */
+.kv .val-text.val--clamped{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+/* The controls inside a value cell are chrome, not value: selectable, a drag across
+   the URL row copied the URL plus "?N params - open Query" and "Show full URL". */
+.kv .val-clamp-toggle,.cookie-table .val-clamp-toggle,.url-breakdown .link-btn,.kv-nested-summary,.kv-cookie-open-btn{display:inline-block;padding:0;font:inherit;font-size:12px;line-height:18px;user-select:none;-webkit-user-select:none}
+/* A Query value that is itself a query string keeps its own text and files the pairs
+   inside it under a disclosure, collapsed, so the pane is still a list of parameters. */
+/* A JWT is three base64url segments, not one 900-character word: each '.' offers a
+   break and each segment takes its own tint, so the shape still reads while the value
+   is clamped. The tints are the JSON key/string colours the raw views already use. */
+/* The tints alone are a hue difference with almost no luminance behind them —
+   measured 1.09, 1.25 and 1.14 against each other in dark and 1.20, 1.07 and 1.12
+   in light — so to a reader who cannot separate those hues the token was one
+   undivided run. Each segment therefore also carries a weight or a mark of its own:
+   the header is bold, the payload is the plain body text, and the signature is
+   underlined the way it is muted. The tints stay; they are no longer the only cue. */
+.kv .jwt-seg--header{color:var(--syn-key);font-weight:700}
+.kv .jwt-seg--payload{color:var(--syn-str);font-weight:400}
+.kv .jwt-seg--signature{color:var(--text-muted);font-weight:400;text-decoration:underline dotted;text-underline-offset:2px}
+/* The one fact a reader wants from a token without opening the decoded section.
+   max-width instead of nowrap: on a wide fallback font the chip has to wrap inside
+   its own box rather than push the value cell into a horizontal overflow.
+   Unselectable, because it is derived text: a drag across the row carries the value. */
+.kv .jwt-chip{display:inline-block;max-width:100%;margin-left:6px;padding:0 6px;border:1px solid var(--control-border);border-radius:9px;color:var(--text-muted);font-family:'Segoe UI',system-ui,-apple-system,Roboto,sans-serif;font-size:11px;line-height:16px;user-select:none;-webkit-user-select:none}
+.kv .jwt-chip--expired{border-color:var(--status-5xx-text);color:var(--status-5xx-text)}
+/* The decoded token is filed under the header row that carries it, across both
+   columns, and stays after the key/value pair so a value cell is still the key's
+   next element sibling in both the two-column and the stacked layout. */
+.kv > .kv-subrow{grid-column:1 / -1;padding:0 0 4px}
+/* The Cookie header row leads with its count; the raw header follows under the
+   shared clamp, so the blob is not the first thing the pane shows. The count line
+   is chrome like every other control in a value cell, so a drag across the row
+   carries the header value and not "14 cookies — open Cookies" with it. */
+.kv-cookie-summary{margin-bottom:1px;user-select:none;-webkit-user-select:none}
+/* The row-end copy control, in the track the row reserves for it. It is revealed
+   rather than inserted, so no row moves; and it is unselectable for the same
+   reason the clamp toggle is — a drag across a token must not carry the word
+   "Copy" along with it. */
+/* padding, not margin: a 10px MARGIN left a dead zone between the value and the
+   button, and crossing it dropped .val:hover, so the control vanished before the
+   pointer arrived — the feature was keyboard-only in practice. align-self:start
+   keeps the focus ring around the label instead of around a 184px-tall row. */
+.kv > .kv-copy-btn{display:flex;align-items:flex-start;justify-content:flex-end;align-self:start;padding-left:10px;font:inherit;font-size:11px;line-height:18px;text-align:right;opacity:0;pointer-events:none;user-select:none;-webkit-user-select:none}
+.kv > .key:hover + .val + .kv-copy-btn,.kv > .val:hover + .kv-copy-btn,.kv > .kv-copy-btn:hover,.kv > .kv-copy-btn:focus-within{opacity:1;pointer-events:auto}
+.kv-nested-details{margin-top:2px}
+.kv-nested-summary{color:var(--text-muted);cursor:pointer;list-style:none}
+.kv-nested-summary::-webkit-details-marker{display:none}
+.kv-nested-summary::before{content:'';display:inline-block;width:0;height:0;margin-right:5px;border-left:4px solid currentColor;border-top:3px solid transparent;border-bottom:3px solid transparent;transform:translateY(-1px)}
+.kv-nested-details[open] > .kv-nested-summary::before{transform:translateY(-1px) rotate(90deg)}
+/* The sub-grid is one level in and hangs off a rule, so a nested pair is never read
+   as another parameter of the request. */
+/* The author `display:grid` on .kv outranks the UA rule that hides a closed details'
+   children, so the sub-grid has to be hidden here or it never collapses at all. */
+.kv-nested-details:not([open]) > .kv-nested{display:none}
+.kv .kv-nested{margin:2px 0 4px;padding-left:8px;border-left:1px solid color-mix(in srgb,var(--border) 60%,transparent);font-size:12px}
+.kv .kv-nested .key,.kv .kv-nested .val{padding-top:2px;padding-bottom:2px}
+.url-breakdown-line{display:block}
+/* The address is one block of inline spans: a block boundary between its parts put a
+   newline inside the URL, so a drag-select copied a string no tool would accept. Four
+   lines are clipped, not removed: the whole URL remains selectable, and the
+   Show full URL control reveals it beyond the clip. */
+.url-breakdown-address{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+/* Opened by a step to a search match past the fourth line. */
+.url-breakdown-address--expanded{display:block;-webkit-line-clamp:unset;overflow:visible}
+.url-breakdown-path,.url-breakdown-query-text{overflow-wrap:anywhere}
+/* Each query parameter is a name and a value, not one run of punctuation: the name
+   takes the header-name colour the raw views already use for a field name. */
+.url-breakdown-query-name{color:var(--syn-hdr-name);font-weight:600}
+.url-breakdown-query-value{overflow-wrap:anywhere}
+/* The decoded reading of an encoded query. Unselectable, because the address above it
+   is the string the request sent: a drag across the row must not carry a mixture. */
+/* Clipped to four lines like the address above it, so a long query cannot make the
+   reading twice the height of the thing it explains; the Query tab holds it in full. */
+.url-breakdown-decoded{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;color:var(--text-muted);font-size:12px;line-height:18px;overflow-wrap:anywhere;user-select:none;-webkit-user-select:none}
+.url-breakdown-decoded-label{margin-right:4px;font-weight:600}
+.url-breakdown-scheme{color:var(--text-muted)}
+/* Credentials read as address, not as the host: muted like the scheme, and breakable
+   because a token pasted into the userinfo can be longer than the pane is wide. */
+.url-breakdown-userinfo{color:var(--text-muted);overflow-wrap:anywhere}
+.url-breakdown-host{font-weight:600}
+/* The fragment is the last piece of the address and had no rule at all, so a long
+   one ran past the pane instead of wrapping inside it. */
+.url-breakdown-fragment{color:var(--text-muted);overflow-wrap:anywhere}
+.url-breakdown-full[hidden]{display:none}
+.kv-group-heading{display:block;margin:8px 0 2px;padding-bottom:3px;font-size:12px;font-weight:600;color:var(--fg);border-bottom:1px solid var(--border)}
+.tab-pane > .kv-group-heading:first-child{margin-top:0}
+
+/* === Cookies as tables === */
+/* One row per cookie, the attributes in columns of their own. Auto layout and
+   every cell wrapping at any character: no track is a fixed px width, so a
+   wide fallback font wraps inside its own cell instead of clipping a label or
+   pushing the pane sideways. The wrapper takes any residual overflow in a box
+   of its own, so the pane itself never scrolls horizontally. */
+.cookie-table-scroll{max-width:100%;overflow-x:auto}
+.cookie-table{width:100%;border-collapse:collapse;table-layout:auto;font-size:13px}
+.cookie-table th,.cookie-table td{padding:3px 8px 3px 0;border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent);vertical-align:top;text-align:left;line-height:18px;white-space:normal;overflow-wrap:break-word;word-break:keep-all}
+/* keep-all is what makes the headings hold in Japanese. CJK text offers a
+   break between every pair of characters whatever overflow-wrap says, so a
+   column's floor fell to ONE character: 'コピー' rendered down three lines and
+   made every row of the request table three lines tall. It suppresses nothing
+   in Latin, and the Value cell's overflow-wrap:anywhere still outranks it, so
+   an opaque token breaks wherever it has to. */
+/* Only the Value column breaks at any character. It is the one that holds an
+   opaque token with no break opportunity of its own, so it alone must never be
+   allowed to widen the table; every other column keeps its words whole, and
+   that is what sets each column's floor. The pane's own overflow-wrap:anywhere
+   inherits into every cell, and unqualified it did exactly the wrong thing:
+   a 320-character token has the same 1-character minimum as everything else,
+   so Value took the whole table and Name, Domain, Path and every heading
+   rendered one letter per line. */
+.cookie-table .cookie-cell--value{overflow-wrap:anywhere}
+/* ...and the same rule starved the column it was written for. An auto table sizes
+   by minimum content width, and 'anywhere' made Value's minimum ONE character while
+   every other column kept whole-label minimums: at the 538px pane Value got 79px of
+   509 and the in-cell "Show all" control wrapped into five lines. So Value has a real
+   floor, in ch so it scales with the face. The floor is also what keeps the control's
+   words whole: its longest word, "(N chars)", is 11ch of the same face, so 'anywhere'
+   never has to break inside it. Not nowrap: in the code face the control is 20ch wide,
+   and holding it to one line pushed the table 37px past the default 538px pane and the
+   row-end Copy off-screen. */
+.cookie-table .cookie-col--value,.cookie-table .cookie-cell--value{min-width:14ch}
+/* The column names read as keys, like a kv row's key does: muted and 12px, so
+   the values under them are the brightest text in the table. */
+.cookie-table thead th{border-bottom:1px solid var(--border);color:var(--text-muted);font-weight:600;font-size:12px}
+.cookie-table tbody th{color:var(--text-muted);font-weight:600;font-size:12px}
+.cookie-table .cookie-cell--value{color:var(--fg)}
+/* Opaque values in the code face, and the shared 240-character clamp — both
+   are scoped under .kv, so the table states them again for its own cells. */
+.cookie-table .val--mono{font-family:'Cascadia Code',Consolas,'Courier New',monospace;font-size:12px;line-height:18px}
+.cookie-table .val-text.val--clamped{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+/* An attribute the response never sent. The panel's word, not the header's,
+   so a drag down the column carries the values and not the gaps. */
+.cookie-absent{color:var(--text-muted);user-select:none;-webkit-user-select:none}
+/* The flags as chips, the same look the JWT chip uses: max-width instead of
+   nowrap, so on a wide fallback font a chip wraps inside its own cell rather
+   than pushing the table into a horizontal overflow. */
+.cookie-flag{display:inline-block;max-width:100%;padding:0 6px;border:1px solid var(--control-border);border-radius:9px;color:var(--text-muted);font-family:'Segoe UI',system-ui,-apple-system,Roboto,sans-serif;font-size:11px;line-height:16px}
+/* The literal the header sent, and under it the instant a Max-Age works out
+   to against the response date. The computed line is the panel's arithmetic:
+   labelled, muted, and unselectable, so a drag across the cell carries the
+   header's own words and the two can never be confused for one another. */
+.cookie-expiry-computed{color:var(--text-muted);font-size:12px;line-height:18px;user-select:none;-webkit-user-select:none}
+.cookie-expiry-computed-label{margin-right:4px;font-weight:600}
+/* The row-end copy control, in a column the table reserves for it — revealed
+   from anywhere in the row, and unselectable for the same reason every other
+   in-cell control is: a drag across a cookie must not carry the word "Copy".
+   align-self has no meaning in a table cell, so the button is a block of its
+   own inside a top-aligned cell. */
+.cookie-table .kv-copy-btn{display:block;padding:0 0 0 10px;overflow-wrap:normal;font:inherit;font-size:11px;line-height:18px;text-align:right;opacity:0;pointer-events:none;user-select:none;-webkit-user-select:none}
+.cookie-table tbody tr:hover .kv-copy-btn,.cookie-table .kv-copy-btn:hover,.cookie-table .kv-copy-btn:focus-within{opacity:1;pointer-events:auto}
+
+/* === Status Bar === */
+.statusbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:5px 10px;border-top:1px solid var(--border);background:var(--surface);font-size:11px;color:var(--text-muted);flex:0 0 auto;overflow-x:visible;white-space:normal}
+.statusbar .spacer{flex:1}
+.statusbar > span:not(.sr-only),.status-details > span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+/* The message shares its row in both layouts: it may shrink (min-width:0) and wraps a long message instead of pushing the counter down. */
+.statusbar #statusText{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;white-space:normal}
+.status-details{display:contents}
+/* display:contents also outranks the UA [hidden] rule; the guard must not live only inside the narrow media block. */
+.status-details[hidden]{display:none}
+.sample-capture-status{padding:2px 6px;border:1px solid var(--accent);border-radius:4px;background:var(--accent-dim);color:var(--text-accent);font-weight:700;white-space:nowrap}
+.sample-capture-status[hidden]{display:none}
+.sample-guide-btn,.sample-exit-btn,.status-details-toggle,.ws-capture-btn{min-height:24px;padding:2px 8px;border:1px solid var(--control-border);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit;font-weight:700;line-height:1.4;cursor:pointer;white-space:nowrap;transition:background-color 0.15s,border-color 0.15s,color 0.15s}
+.sample-guide-btn:hover,.sample-exit-btn:hover,.status-details-toggle:hover,.ws-capture-btn:hover{background:var(--accent-dim);border-color:var(--accent);color:var(--text-accent)}
+.sample-guide-btn:active,.sample-exit-btn:active,.status-details-toggle:active,.ws-capture-btn:active{background:var(--accent-fill);border-color:var(--accent);color:var(--on-accent)}
+.sample-guide-btn:focus-visible,.sample-exit-btn:focus-visible,.status-details-toggle:focus-visible,.ws-capture-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sample-guide-btn:disabled,.sample-exit-btn:disabled,.status-details-toggle:disabled{opacity:.5;cursor:not-allowed}
+.sample-guide-btn[hidden],.sample-exit-btn[hidden],.status-details-toggle[hidden],.ws-capture-btn[hidden]{display:none}
+.status-details-toggle{display:inline-flex;align-items:center}
+.undo-clear-btn{min-height:24px;padding:2px 8px;border:1px solid var(--accent);border-radius:4px;background:var(--accent-dim);color:var(--text-accent);font:inherit;font-weight:700;line-height:1.4;cursor:pointer;white-space:nowrap;transition:background-color 0.15s,border-color 0.15s,color 0.15s}
+.undo-clear-btn:hover{background:var(--accent-fill);border-color:var(--accent);color:var(--on-accent)}
+.undo-clear-btn:active{background:var(--accent-fill);color:var(--on-accent)}
+.undo-clear-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.undo-clear-btn:disabled{opacity:.5;cursor:not-allowed}
+.undo-clear-btn[hidden]{display:none}
+#retentionStatus{white-space:normal;font-variant-numeric:tabular-nums}
+#statsSummary{white-space:normal;font-variant-numeric:tabular-nums;color:var(--text-muted);flex:0 1 auto;min-width:0;max-width:100%}
+.status-summary-duration{min-width:0;overflow-wrap:anywhere}
+#totalSize{margin-right:12px;font-weight:600;color:var(--text-accent)}
+#selectedSize{margin-right:12px;font-weight:600;color:var(--status-3xx-text)}
+#counter{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:24px;padding:2px 5px;border:1px solid var(--control-border);border-radius:3px;background:var(--content-bg);line-height:18px;white-space:normal;font-variant-numeric:tabular-nums}
+#counter::before{content:'📋';display:inline-flex;align-items:center;justify-content:center;flex:0 0 14px;width:14px;height:18px;font-size:12px;line-height:1}
+
+/* === Settings (language, theme, retention) === */
+#settingsDialog{position:fixed;inset:0;margin:auto;width:min(420px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;padding:0;border:1px solid var(--control-border);border-radius:10px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-md)}
+#settingsDialog::backdrop{background:color-mix(in srgb,var(--fg) 35%,transparent)}
+.settings-form{display:grid;gap:10px;padding:16px}
+.settings-form h2{margin:0;font-size:15px;font-style:normal}
+.settings-section{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--bg)}
+#sseCaptureSettings[hidden]{display:none}
+#sseReloadActions[hidden],#sseCaptureOption[hidden]{display:none}
+.settings-section h3{margin:0;font-size:12px;font-style:normal;letter-spacing:0.2px}
+.settings-form select{min-height:32px;width:100%;padding:5px 8px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface);color:var(--fg);font:inherit}
+.settings-form select:hover{background:var(--content-bg)}
+.settings-form label{font-size:12px;font-weight:600}
+.settings-form input[type="number"]{min-height:32px;width:100%;padding:5px 8px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface);color:var(--fg)}
+.settings-form p{margin:0;color:var(--text-muted);font-size:11px;line-height:1.4}
+.retention-unlimited{display:flex;align-items:center;gap:8px}
+.settings-form input[type="number"]:hover{background:var(--content-bg)}
+.settings-form input[type="number"][aria-invalid="true"]{border-color:var(--status-5xx-text)}
+.settings-form input[type="number"]:disabled{opacity:.5;cursor:not-allowed}
+.settings-form .retention-error{color:var(--status-5xx-text);font-weight:600}
+.retention-unlimited input{width:24px;height:24px;margin:0;accent-color:var(--accent)}
+.retention-actions,.settings-actions{display:flex;justify-content:flex-end;gap:8px}
+.retention-actions button,.settings-actions button{min-height:32px;padding:5px 12px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+.retention-actions button:hover,.settings-actions button:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+
+.retention-actions button:active,.settings-actions button:active{background:var(--accent-dim);color:var(--text-accent)}
+/* The section groups take no box of their own: a tall panel gets the one-column
+   dialog with Close at the bottom. Below 880 px (the one-column dialog needs about
+   870 px of panel with the SSE section and its help, in Japanese) the title and
+   Close share a top row that stays in view while the sections scroll under it.
+   Controls keep a 24px target. */
+.settings-body,.settings-column{display:contents}
+@media (max-height:880px){
+  .settings-form{grid-template:auto minmax(0,1fr)/minmax(0,1fr) auto;gap:6px 10px;max-height:calc(100vh - 18px);padding:8px 12px 10px;box-sizing:border-box}
+  .settings-form h2{grid-area:1/1;align-self:center}
+  .settings-actions{grid-area:1/2}
+  .settings-body{grid-area:2/1/3/3;display:grid;align-content:start;gap:6px;min-height:0;overflow:auto}
+  .settings-section{gap:4px;padding:6px 10px}
+  .settings-form select,.settings-form input[type="number"]{min-height:26px;padding-block:2px}
+  .retention-actions button,.settings-actions button{min-height:26px;padding-block:2px}
+}
+/* Wide enough, the groups become three columns (Language and Theme, Density and
+   SSE, Retention), the retention label sits beside its field and Save beside the
+   checkbox, so a bottom-docked 272px panel shows the whole dialog. */
+@media (max-height:880px) and (min-width:720px){
+  #settingsDialog{width:min(1120px,calc(100vw - 16px))}
+  .settings-body{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;column-gap:8px}
+  .settings-column{display:grid;gap:6px}
+  .retention-section{grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:row dense;align-items:center;column-gap:8px}
+  .retention-section>*{grid-column:1/-1}
+  .retention-section>label[for="retentionLimit"],.retention-section>.retention-unlimited{grid-column:1}
+  .retention-section>#retentionLimit,.retention-section>.retention-actions{grid-column:2}
+  .retention-actions button{white-space:nowrap}
+}
+/* From 1000 px wide, Density and SSE split into columns of their own: with the
+   SSE help text the shared column was the tallest and ran past a 272px panel.
+   The groups size by their text (Language and Theme 1.5, Density and SSE 0.9
+   each, Retention 1.9), so every column stays about 15 px short of the space in
+   English and Japanese; without the SSE section the row has three columns. */
+@media (max-height:880px) and (min-width:1000px){
+  .settings-body{display:flex;align-items:flex-start;gap:8px}
+  .settings-column{flex:1.5 1 0;min-width:0}
+  .settings-column:nth-child(2){display:contents}
+  .settings-column:nth-child(2)>.settings-section{flex:.9 1 0;min-width:0}
+  .settings-column:last-child{flex-grow:1.9}
+}
+/* === Outbound Data Safety === */
+#dataSafetyDialog{position:fixed;inset:0;margin:auto;width:min(460px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;padding:0;border:1px solid var(--control-border);border-radius:10px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-md)}
+#dataSafetyDialog::backdrop{background:color-mix(in srgb,var(--fg) 35%,transparent)}
+.data-safety-form{display:grid;gap:10px;padding:16px}
+.data-safety-form h2{margin:0;font-size:15px;font-style:normal}
+.data-safety-form p{margin:0;color:var(--text-muted);font-size:11px;line-height:1.45}
+.data-safety-choices{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.data-safety-choices[hidden]{display:none}
+.data-safety-scope{margin:0 0 12px;padding:8px 12px;border:1px solid var(--control-border);border-radius:8px;display:flex;flex-direction:column;gap:6px}
+.data-safety-scope[hidden]{display:none}
+.data-safety-scope legend{font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--text-muted);padding:0 4px}
+.data-safety-scope label{display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer}
+.data-safety-form button,.data-safety-form select{min-height:32px;padding:5px 10px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
+.data-safety-form button{cursor:pointer}
+.data-safety-form button:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+.data-safety-form button:active{background:var(--accent-dim);color:var(--text-accent)}
+.data-safety-form button:disabled,.data-safety-form button[aria-busy="true"]{opacity:.5;cursor:not-allowed}
+.data-safety-form .data-safety-primary{border-color:var(--accent);background:var(--accent-fill);color:var(--on-accent)}
+.data-safety-form .data-safety-primary:hover{background:var(--accent-fill);color:var(--on-accent)}
+.data-safety-form .data-safety-danger{border-color:var(--status-5xx-text);color:var(--status-5xx-text);font-weight:700}
+.data-safety-warning{display:grid;gap:8px;padding:10px;border:1px solid var(--status-5xx-text);border-radius:8px;background:var(--bg)}
+.data-safety-warning[hidden]{display:none}
+.data-safety-warning strong{color:var(--status-5xx-text)}
+.data-safety-warning ul{margin:0;padding-left:18px;color:var(--fg);font-size:11px;line-height:1.45}
+.data-safety-warning label{font-size:11px;font-weight:700}
+.data-safety-warning select{width:100%}
+.data-safety-actions{display:flex;justify-content:flex-end;gap:8px}
+@media (max-width:420px){.data-safety-choices{grid-template-columns:1fr}.data-safety-actions{flex-wrap:wrap}.data-safety-actions button{flex:1 1 auto}.timing-guidance-list{grid-template-columns:minmax(0,1fr)}}
+
+/* === Edit and resend === */
+#resendDialog{position:fixed;inset:0;margin:auto;width:min(560px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;padding:0;border:1px solid var(--control-border);border-radius:10px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-md)}
+#resendDialog::backdrop{background:color-mix(in srgb,var(--fg) 35%,transparent)}
+.resend-form{display:grid;gap:6px;padding:16px}
+.resend-form h2{margin:0;font-size:15px;font-style:normal}
+.resend-form p{margin:0;color:var(--text-muted);font-size:11px;line-height:1.45}
+.resend-form label{font-size:12px;font-weight:600}
+.resend-form input:not([type="checkbox"]),.resend-form textarea{min-height:28px;width:100%;padding:5px 8px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
+.resend-form textarea{font-family:'Cascadia Code',Consolas,'Courier New',monospace;font-size:11px;resize:vertical}
+.resend-form .resend-curl-fill{justify-self:start;min-height:28px;padding:4px 10px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+.resend-form .resend-curl-fill:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+.resend-credentials{display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer}
+.resend-credentials input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.resend-error{color:var(--status-5xx-text);font-weight:600}
+.resend-error[hidden]{display:none}
+.resend-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+.resend-actions button{min-height:32px;padding:5px 12px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer;font:inherit}
+.resend-actions button:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+.resend-actions button:active{background:var(--accent-dim);color:var(--text-accent)}
+.resend-actions .data-safety-primary{border-color:var(--accent);background:var(--accent-fill);color:var(--on-accent)}
+.resend-actions .data-safety-primary:hover{background:var(--accent-fill);color:var(--on-accent)}
+
+/* === Undock hint (mirror tab, docked DevTools) === */
+#undockHintDialog{position:fixed;inset:0;margin:auto;width:max-content;max-width:min(960px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;padding:0;border:1px solid var(--control-border);border-radius:10px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-md)}
+#undockHintDialog::backdrop{background:color-mix(in srgb,var(--fg) 35%,transparent)}
+.undock-hint-form{display:grid;gap:10px;padding:16px}
+.undock-hint-form h2{margin:0;font-size:15px;font-style:normal}
+.undock-hint-form p{margin:0;color:var(--text-muted);font-size:11px;line-height:1.45}
+.undock-hint-form .undock-hint-warning{padding:8px 10px;border:1px solid var(--status-5xx-text);border-radius:8px;background:color-mix(in srgb,var(--status-5xx-text) 10%,transparent);color:var(--status-5xx-text);font-weight:600;font-size:12px}
+.undock-hint-steps-card{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--bg)}
+.undock-hint-steps-card .undock-hint-steps-title{color:var(--fg);font-size:12px;font-weight:600}
+.undock-hint-steps{display:grid;gap:6px;margin:0;padding-left:20px;color:var(--fg);font-size:12px;line-height:1.45}
+.undock-dockrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);width:fit-content}
+.undock-dockrow-label{color:var(--text-muted);font-size:11px}
+.undock-dockrow-icons{display:flex;gap:6px}
+.undock-dock-icon{display:flex;align-items:center;justify-content:center;width:26px;height:22px;border:1px solid var(--control-border);border-radius:4px;background:var(--bg)}
+.undock-dock-target{border-color:var(--accent);background:var(--accent-dim);box-shadow:0 0 0 2px var(--accent-dim)}
+.dock-glyph{position:relative;width:13px;height:10px;border:1.5px solid var(--fg);border-radius:1px}
+.dock-glyph-undock{margin:3px 0 0 3px}
+.dock-glyph-undock::before{content:"";position:absolute;top:-5px;left:-5px;width:11px;height:8px;border-top:1.5px solid var(--fg);border-left:1.5px solid var(--fg);border-top-left-radius:1px}
+.dock-glyph-left::before{content:"";position:absolute;top:1px;bottom:1px;left:1px;width:4px;background:var(--fg);opacity:.65}
+.dock-glyph-bottom::before{content:"";position:absolute;left:1px;right:1px;bottom:1px;height:3px;background:var(--fg);opacity:.65}
+.dock-glyph-right::before{content:"";position:absolute;top:1px;bottom:1px;right:1px;width:4px;background:var(--fg);opacity:.65}
+.undock-hint-pick{color:var(--text-accent)}
+.undock-hint-outro{color:var(--fg)}
+.undock-hint-dismiss{display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer}
+.undock-hint-dismiss input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.undock-hint-actions{display:flex;justify-content:flex-end;gap:8px}
+.undock-hint-actions button{min-height:32px;padding:5px 12px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer;font:inherit}
+.undock-hint-actions button:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+.undock-hint-actions button:active{background:var(--accent-dim);color:var(--text-accent)}
+.undock-hint-actions .undock-hint-primary{border-color:var(--accent);background:var(--accent-fill);color:var(--on-accent)}
+.undock-hint-actions .undock-hint-primary:hover{background:var(--accent-fill);color:var(--on-accent)}
+
+/* === JWT decode (header panes) === */
+.jwt-section{margin-top:8px}
+.jwt-details{margin-top:6px;border:1px solid var(--control-border);border-radius:8px;padding:6px 10px;background:var(--bg)}
+.jwt-details summary{cursor:pointer;font-size:12px;font-weight:600}
+.jwt-details summary.jwt-expired{color:var(--status-5xx-text)}
+.jwt-part-heading{display:block;margin-top:8px;font-size:11px}
+.jwt-note{margin:8px 0 2px;color:var(--text-muted);font-size:11px;line-height:1.45}
+
+/* === View preset (inside the Columns menu) === */
+/* Select all · Deselect all · Reset lead the Columns menu; the group hints below reuse the preset hint style. */
+.columns-header-actions{display:flex;gap:4px;padding:4px 4px 8px;border-bottom:1px solid var(--border);margin-bottom:4px}
+/* Three labels share the row: content-sized bases (outranking .context-menu-item's width:100%) so the menu widens to fit them instead of ellipsising "Deselect all". */
+.columns-header-actions>.columns-header-action{flex:1 1 auto;width:auto;min-width:0;text-align:center;font-size:11px;padding:4px 6px}
+.columns-group-hint{padding:0 4px;margin-top:6px}
+/* The grid differs from the boxes below it whenever the wrap dropped a column: this line says how many, and the dimmed boxes say which. */
+.columns-autohide-note{padding:2px 4px 6px;font-size:11px;line-height:1.4;color:var(--text-muted);white-space:normal}
+/* Dimmed, never unchecked — the box still carries the reader's own choice. */
+.context-menu-item.column-auto-hidden{color:var(--text-muted)}
+/* The opt-out sits under its own checkbox, indented past the ☑ glyph so the pair reads as one row of the list.
+   The indent is em, not px: a browser minimum font size lifts every computed size in this menu, glyph included,
+   and a fixed 18px would then leave the label sitting on top of the glyph it is supposed to clear. */
+.context-menu-item.columns-show-anyway{margin-left:1.7em;width:calc(100% - 1.7em);font-size:11px;padding:4px 9px;color:var(--text-accent)}
+/* Pinned: no longer an offer, a state — so it drops the accent it used as a call to action. */
+.context-menu-item.columns-show-anyway.column-pinned{color:var(--text-muted)}
+.columns-header-section{border-top:1px solid var(--border);margin-top:6px;padding:8px 4px 2px}
+.columns-header-row{display:flex;gap:4px}
+/* The name field keeps enough room for its placeholder: .context-menu-item's width:100%
+   resolved the Apply button's flex basis to the whole row and left the input 14px wide. */
+.columns-header-row input{flex:1 1 auto;min-width:110px;min-height:26px;padding:3px 6px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;font-size:11px}
+.columns-header-row .columns-preset-apply{flex:0 0 auto;width:auto}
+.columns-preset-section{border-top:1px solid var(--border);margin-top:6px;padding:8px 4px 2px}
+.columns-preset-hint{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;color:var(--text-muted);margin-bottom:6px}
+.columns-preset-actions{display:flex;gap:4px}
+.columns-preset-apply,.columns-preset-update{flex:1;text-align:center;font-size:11px;padding:4px}
+.columns-preset-reset{width:100%;text-align:center;font-size:10px;padding:3px;margin-top:4px;color:var(--text-muted)}
+.columns-preset-reset:hover{color:var(--text-accent)}
+
+/* === Shortcut Help Dialog === */
+#shortcutDialog{position:fixed;inset:0;margin:auto;width:min(480px,calc(100vw - 16px));max-height:min(calc(100vh - 16px),calc(100dvh - 16px));overflow:auto;padding:0;border:1px solid var(--control-border);border-radius:10px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-md)}
+#shortcutDialog::backdrop{background:color-mix(in srgb,var(--fg) 35%,transparent)}
+.shortcut-form{display:grid;gap:12px;padding:16px}
+.shortcut-form h2{margin:0;font-size:15px;font-style:normal}
+.shortcut-table{width:100%;border-collapse:collapse;font-size:11px}
+.shortcut-table th{text-align:left;padding:4px 8px;border-bottom:2px solid var(--border);color:var(--text-muted);font-weight:700;text-transform:uppercase;letter-spacing:0.4px;font-size:10px}
+.shortcut-table td{padding:5px 8px;border-bottom:1px solid var(--row-rule);vertical-align:middle}
+.shortcut-table td:first-child{color:var(--text-muted)}
+.shortcut-table td:last-child{color:var(--fg)}
+kbd{display:inline-block;padding:1px 5px;background:var(--bg);border:1px solid var(--control-border);border-radius:4px;font-family:monospace;font-size:10px;line-height:1.6;color:var(--fg);box-shadow:0 1px 0 var(--border)}
+.shortcut-support-summary{display:grid;gap:6px;min-width:0;padding:10px;border:1px solid var(--control-border);border-radius:8px;background:var(--content-bg)}
+.shortcut-support-summary h3{margin:0;font-size:12px;font-style:normal}
+.shortcut-support-summary p{margin:0;color:var(--text-muted);font-size:11px;line-height:1.45;word-break:auto-phrase;overflow-wrap:break-word}
+.shortcut-support-summary button{justify-self:start;max-width:100%;white-space:nowrap}
+.shortcut-support-summary .shortcut-support-summary-status{min-height:16px;color:var(--fg)}
+.shortcut-actions{display:flex;justify-content:flex-end}
+.shortcut-form button{min-height:28px;padding:4px 14px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+.shortcut-form button:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+.shortcut-form .shortcut-primary-action{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+
+/* === Support Dialog === */
+#supportDialog{position:fixed;inset:0;margin:auto;width:min(600px,calc(100vw - 16px));max-height:min(calc(100vh - 16px),calc(100dvh - 16px));overflow:auto;padding:0;border:1px solid var(--control-border);border-radius:10px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-md)}
+#supportDialog::backdrop{background:color-mix(in srgb,var(--fg) 35%,transparent)}
+.support-form{display:grid;gap:12px;padding:16px;min-width:0}
+.support-form h2{margin:0;font-size:15px;font-style:normal;text-align:center}
+/* Balance each introductory sentence and wrap at Japanese phrase boundaries.
+   Each disclosure paragraph uses normal wrapping. */
+.support-form p{margin:0;color:var(--text-muted);font-size:11px;line-height:1.45;word-break:auto-phrase;overflow-wrap:break-word;text-wrap:balance}
+#supportDialogIntro{display:grid;gap:2px;max-inline-size:38em;margin-inline:auto;text-align:center;font-size:12px;line-height:1.55}
+.support-hero{display:flex;align-items:center;justify-content:center;padding:4px 0;border-radius:10px;background:radial-gradient(48% 82% at 50% 62%,var(--accent-dim) 0%,transparent 72%)}
+.support-hero-art{position:relative;width:82px;height:82px}
+.support-otter-shadow{position:absolute;inset-inline:11% 8%;bottom:5%;height:9%;border-radius:50%;background:var(--accent);opacity:.13;filter:blur(2px)}
+.support-otter-motion{position:absolute;inset:0;transform-origin:54% 87%}
+.support-otter-image{display:block;width:100%;height:100%}
+.support-steam{position:absolute;left:77%;top:25%;width:6px;height:10px;border-left:1px solid var(--text-accent);border-radius:52%;opacity:.6;transform:rotate(10deg)}
+.support-steam--b{left:83%;top:24%;height:9px;opacity:.45}
+.support-otter-heart{position:absolute;top:12%;right:-3%;color:var(--cat-blush);font-size:12px;line-height:1;opacity:0}
+#supportDialog[open] .support-form:has(.support-option-cta:is(:hover,:focus-visible)) .support-otter-heart{opacity:.85}
+@media (prefers-reduced-motion:no-preference){
+  #supportDialog[open] .support-otter-motion{animation:support-otter-settle 3.2s ease-in-out}
+  #supportDialog[open] .support-steam{animation:support-steam-drift 2.5s ease-in-out}
+  #supportDialog[open] .support-steam--b{animation-delay:.48s}
+  #supportDialog[open] .support-form:has(.support-option-cta:is(:hover,:focus-visible)) .support-otter-heart{animation:support-heart-lift .95s ease-in-out}
+}
+@keyframes support-otter-settle{0%,100%{transform:none}38%{transform:translateY(-3px) rotate(-3deg)}76%{transform:translateY(.5px) rotate(.75deg)}}
+@keyframes support-steam-drift{0%,100%{opacity:.55;transform:translateY(0) rotate(10deg)}40%{opacity:.85;transform:translateY(-2px) rotate(8deg)}75%{opacity:.16;transform:translateY(-5px) rotate(16deg)}}
+@keyframes support-heart-lift{0%,100%{opacity:.85;transform:none}48%{opacity:1;transform:translateY(-3px) scale(1.13)}}
+#supportDialog[open]{animation:support-dialog-in .3s cubic-bezier(.2,.8,.3,1)}
+#supportDialog[open]::backdrop{animation:support-backdrop-in .3s ease}
+@keyframes support-dialog-in{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes support-backdrop-in{from{opacity:0}to{opacity:1}}
+/* Three chips carry the disclosures the intro paragraph used to spell out.
+   Same facts, scannable in one pass instead of read as prose. */
+.support-facts{display:flex;flex-wrap:wrap;justify-content:center;gap:5px;margin:0;padding:0;list-style:none}
+.support-fact{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid var(--control-border);border-radius:999px;background:var(--content-bg);color:var(--text-muted);font-size:10px;line-height:1.3;white-space:nowrap}
+.support-fact-icon{font-size:11px;line-height:1}
+.support-options{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.support-option{display:flex;flex-wrap:wrap;align-items:center;gap:10px;min-width:0;padding:10px;border:1px solid var(--control-border);border-radius:8px;background:var(--content-bg);transition:transform .18s ease,border-color .18s ease,background-color .18s ease,box-shadow .18s ease}
+.support-option:hover{transform:translateY(-2px);border-color:var(--accent);background:var(--accent-dim);box-shadow:var(--shadow-sm)}
+.support-option:focus-within{border-color:var(--accent)}
+.support-option-badge{flex:0 0 auto;font-size:20px;line-height:1;transition:transform .18s ease}
+.support-option:hover .support-option-badge{transform:scale(1.18) rotate(-6deg)}
+.support-option-body{display:grid;gap:2px;flex:1 1 140px;min-width:0}
+.support-option-name{color:var(--fg);font-size:12px;font-weight:600;white-space:nowrap}
+.support-option-cta{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:6px;width:144px;min-height:30px;padding:5px 14px;border:1px solid var(--accent-fill);border-radius:999px;background:var(--accent-fill);color:var(--on-accent);font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap;transition:transform .18s ease,filter .18s ease}
+.support-option-cta::after{content:'→';font-weight:800}
+.support-option-cta:hover{transform:translateY(-1px) scale(1.04);filter:brightness(1.1)}
+.support-option-cta:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.support-option-hint{color:var(--text-muted);font-size:10px;line-height:1.35;word-break:auto-phrase;overflow-wrap:break-word}
+.support-note{display:grid;gap:4px;text-align:left}
+.support-form .support-note p{font-size:10px;line-height:1.5;text-wrap:wrap}
+.support-actions{display:flex;justify-content:flex-end}
+.support-form button{min-height:28px;padding:4px 14px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+.support-form button:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+
+/* === Sample Evidence Guide === */
+#sampleGuideDialog{position:fixed;inset:0;margin:auto;width:min(480px,calc(100vw - 16px));max-height:min(calc(100vh - 16px),calc(100dvh - 16px));overflow:auto;padding:0;border:1px solid var(--control-border);border-radius:10px;background:var(--surface);color:var(--fg);box-shadow:var(--shadow-md)}
+#sampleGuideDialog::backdrop{background:color-mix(in srgb,var(--fg) 35%,transparent)}
+.sample-guide-form{display:grid;gap:10px;padding:16px}
+.sample-guide-form h2,.sample-guide-evidence h3{margin:0;font-size:15px;font-style:normal}
+.sample-guide-form p{margin:0;color:var(--text-muted);font-size:11px;line-height:1.45;word-break:auto-phrase;overflow-wrap:break-word}
+.sample-guide-prompts{display:grid;gap:6px;margin:0;padding-left:20px;color:var(--fg);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.sample-guide-evidence{display:grid;gap:8px;padding:10px;border:1px solid var(--control-border);border-radius:8px;background:var(--content-bg);overflow-wrap:anywhere}
+.sample-guide-evidence[hidden]{display:none}
+.sample-guide-evidence h3:focus{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+.sample-guide-evidence-list{display:grid;grid-template-columns:minmax(110px,.45fr) minmax(0,1fr);gap:6px 10px;margin:0;font-size:11px;line-height:1.45}
+.sample-guide-evidence-list dt{color:var(--text-muted);font-weight:700}
+.sample-guide-evidence-list dd{min-width:0;margin:0;color:var(--fg);overflow-wrap:anywhere}
+.sample-guide-evidence-actions{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.sample-guide-evidence-actions button{flex:1 1 180px;min-width:0;white-space:nowrap}
+.sample-guide-navigation-status{min-height:16px;color:var(--text-muted)}
+.sample-guide-exit-help[hidden]{display:none}
+.sample-guide-actions{display:flex;justify-content:flex-end;gap:8px}
+.sample-guide-form button{min-height:32px;padding:5px 12px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit;cursor:pointer}
+.sample-guide-form .sample-guide-exit-btn{white-space:nowrap}
+.sample-guide-form button:hover{border-color:var(--accent);background:var(--accent-dim);color:var(--text-accent)}
+.sample-guide-form button:active{background:var(--accent-dim);color:var(--text-accent)}
+.sample-guide-form button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sample-guide-form .sample-guide-primary{border-color:var(--accent);background:var(--accent-fill);color:var(--on-accent)}
+.sample-guide-form .sample-guide-primary:hover{background:var(--accent-fill);color:var(--on-accent)}
+.sample-guide-form .sample-guide-primary:active{background:var(--accent-fill);color:var(--on-accent)}
+
+/* === Column Resizer === */
+.col-resizer{position:absolute;top:0;right:0;width:5px;height:100%;cursor:col-resize;z-index:1}
+.col-resizer:hover,.col-resizer:focus-visible{background:var(--accent-dim)}
+.title-row .col-resizer:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* === Buttons === */
+.copy-actions{display:flex;justify-content:flex-end;gap:6px;margin-bottom:6px;flex-wrap:wrap}
+/* The pane toolbar always keeps copy/view actions available. Search controls join it only in explicit search mode. */
+.pane-search-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:-10px -10px 8px;padding:4px 8px;background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:2}
+.pane-search-controls{display:contents}
+.pane-search-controls[hidden]{display:none}
+.pane-search-field{position:relative;flex:1 1 160px;min-width:120px}
+/* Last in the bar and right-aligned; when even the icon pair will not fit it drops to a second toolbar row instead of overflowing the pane. */
+.pane-search-bar .copy-actions{margin:0 0 0 auto;flex:0 1 auto}
+.pane-search-bar .copy-btn{white-space:nowrap}
+/* The count and the two nav buttons are one control: they wrap together or not at all.
+   It may shrink, though — the count is the part of the bar that gives way first. */
+.pane-search-nav-group{display:flex;flex:0 1 auto;min-width:0;flex-wrap:nowrap;align-items:center;gap:6px}
+/* The query field has a floor, and the count above gives way before it does: at
+   flex:1 1 60px the field was ~62px at the 440px pane and showed "BEACON" for a
+   typed "BEACONWORD". The basis is still the shrunk width, not the placeholder's:
+   a long Japanese placeholder claimed the whole first row when the lines were
+   formed and pushed the copy pair onto a second one before a query was typed. */
+.pane-search-input{width:100%;min-width:0;background:var(--content-bg);color:var(--fg);border:1px solid var(--control-border);border-radius:4px;padding:3px 28px 3px 6px;font:inherit;font-size:12px}
+.pane-search-input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.pane-search-count{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--text-muted);white-space:nowrap}
+.pane-search-error{flex:0 0 100%;box-sizing:border-box;font-size:11px;font-weight:600;color:var(--status-5xx-text);overflow-wrap:anywhere}
+.pane-search-error:empty{position:absolute;width:0;height:1px;overflow:hidden;clip-path:inset(50%)}
+.pane-search-nav{flex:none;min-height:22px;background:var(--bg);border:1px solid var(--control-border);color:var(--text-muted);border-radius:4px;cursor:pointer;padding:1px 7px;font-size:11px}
+.pane-search-nav:hover{border-color:var(--accent);color:var(--text-accent)}
+.pane-search-nav:disabled{opacity:.5;cursor:default}
+.pane-search-close{position:absolute;top:50%;right:2px;min-width:20px;min-height:18px;padding:0 5px;border:0;background:transparent;transform:translateY(-50%);font-size:14px;line-height:18px}
+.pane-search-close:hover{background:var(--hover)}
+.pane-search-expand{color:var(--text-accent);border-color:var(--accent)}
+/* The Body pane's renderer picker (Tree | Text, Rendered | Source), sitting in the same
+   toolbar. Sized by its own text and allowed to wrap with the bar: the labels translate,
+   and a fixed cell would clip them under a wider fallback font. */
+.body-view-toggle{display:flex;flex:none;align-items:center}
+.body-view-btn{min-height:22px;padding:1px 8px;background:var(--bg);border:1px solid var(--control-border);color:var(--text-muted);border-radius:0;margin-left:-1px;cursor:pointer;font-size:11px;white-space:nowrap}
+.body-view-btn:first-child{border-radius:4px 0 0 4px;margin-left:0}
+.body-view-btn:last-child{border-radius:0 4px 4px 0}
+.body-view-btn:hover{border-color:var(--accent);color:var(--text-accent)}
+.body-view-btn[aria-pressed="true"]{position:relative;z-index:1;background:var(--accent-dim);border-color:var(--accent);color:var(--text-accent)}
+/* The rendered HTML frame brings a light ground of its own in both themes. The captured
+   document paints its default black text on a transparent canvas, which on the dark theme sat
+   on --content-bg at about 1.2:1; --html-frame-bg is white in every theme block on purpose —
+   the frame shows the page as a browser would, not the panel — and the light scheme keeps the
+   embedded document from being asked to render dark against it. */
+.body-html-frame{background:var(--html-frame-bg);color-scheme:light}
+mark.pane-search-hit{background:color-mix(in srgb,var(--search-yellow) var(--hl-primary-pct),transparent);color:var(--search-match-ink);border-radius:2px}
+mark.pane-search-hit-current{background:color-mix(in srgb,var(--search-orange) var(--hl-primary-pct),transparent);box-shadow:inset 0 0 0 2px var(--accent)}
+/* The copy pair gives up its labels before the bar gives up a row, across the WHOLE band
+   where the bar really wraps — measured to 716px of pane in Japanese in the widest bar state
+   (a hit count with a collapsed suffix beside Expand all), not the 460px the icons used to
+   switch at, which left the toolbar one row at 440px and two rows at 538px.
+   730px, not 760px: .details is flex:0 0 clamp(440px,42%,760px) AND its own size container,
+   so a 760px threshold is the container's own ceiling and the labels were unreachable at
+   every width the panel can ship. 730 clears the Japanese wrap band by 14px and still leaves
+   the labels painted for every window from ~1741px up.
+   The .details pane is the size container; the tooltip and the accessible name keep the words. */
+@container (max-width: 730px){
+  .pane-search-bar .copy-btn{padding-left:7px;padding-right:7px}
+  .pane-search-bar .copy-btn .copy-btn-label{display:none}
+  .pane-search-bar .copy-btn::before{content:'\29C9';font-size:12px;line-height:16px}
+  /* Second in the pair is the one that opens the confirmation, the same "..." its label carries. */
+  .pane-search-bar .copy-actions .copy-btn+.copy-btn::before{content:'\29C9\2026'}
+}
+/* The Body pane's bar carries a fourth child, the renderer picker, and 730px was measured
+   for three. With the picker present the labelled bar wraps to 870px of pane in Japanese
+   (widest state: a hidden-source hit count, Show in Source, the picker and the pair) — past
+   the 760px ceiling .details can reach — so beside a picker the pair keeps its icons at
+   every shipped width and the labels return only above the measured band, with the same
+   margin the shared threshold keeps. The tooltip and the accessible name keep the words. */
+@container (max-width: 940px){
+  .pane-search-bar--with-view .copy-btn{padding-left:7px;padding-right:7px}
+  .pane-search-bar--with-view .copy-btn .copy-btn-label{display:none}
+  .pane-search-bar--with-view .copy-btn::before{content:'\29C9';font-size:12px;line-height:16px}
+  .pane-search-bar--with-view .copy-actions .copy-btn+.copy-btn::before{content:'\29C9\2026'}
+}
+/* Both thresholds above are container widths in px, and a px width was measured at
+   one face: under a 22px face the labelled Body bar still needed two rows at 960px
+   of pane, which is exactly where the 940px threshold paints the labels — the labels
+   came back on a wrapped bar. The queries stay as the coarse floor; the promise that
+   the labels are painted only beside a one-row bar is measured instead, and
+   syncPaneSearchCopyLabels puts this class on when they would cost a row. */
+.pane-search-bar--icon-copy .copy-btn{padding-left:7px;padding-right:7px}
+.pane-search-bar--icon-copy .copy-btn .copy-btn-label{display:none}
+.pane-search-bar--icon-copy .copy-btn::before{content:'\29C9';font-size:12px;line-height:16px}
+.pane-search-bar--icon-copy .copy-actions .copy-btn+.copy-btn::before{content:'\29C9\2026'}
+.copy-actions .copy-btn{float:none;margin-left:0}
+.copy-btn{float:right;padding:3px 10px;margin-left:8px;border:1px solid var(--control-border);border-radius:6px;background:var(--bg);color:var(--text-muted);cursor:pointer;font-size:11px;transition:background-color 0.15s,border-color 0.15s,color 0.15s}
+.copy-btn:hover{background:var(--accent-dim);color:var(--text-accent);border-color:var(--accent)}
+.link-btn{background:none;border:none;color:var(--text-accent);padding:0 4px;cursor:pointer;text-decoration:underline}
+.link-btn:hover{opacity:0.8}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.search-keyword-input:focus-visible,.filter-rule .filter-value:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
+
+/* === Filter UI === */
+.filter-rule{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.filter-rule .filter-op{flex:0 0 150px;width:150px;min-width:110px;border:1px solid var(--control-border);background:var(--bg);color:var(--fg);padding:3px;border-radius:6px;font-size:11px;-webkit-appearance:menulist;appearance:menulist}
+.filter-rule .filter-value{flex:1 1 140px;width:auto;min-width:120px;border:1px solid var(--control-border);background:var(--bg);color:var(--fg);padding:4px;border-radius:6px;font-size:11px;transition:border-color 0.2s}
+.filter-rule .filter-value:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-dim)}
+.filter-rule .filter-value:disabled{opacity:.5;cursor:not-allowed}
+.filter-rule .filter-value[aria-invalid="true"]{border-color:var(--status-5xx-text)}
+.filter-regex-error{flex:0 0 100%;font-size:11px;font-weight:600;color:var(--status-5xx-text);overflow-wrap:anywhere}
+.filter-regex-error:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.filter-rule input[type="time"]{width:auto;min-width:90px}
+.filter-rule > label{display:block;font-size:11px;color:var(--text-muted);margin-top:4px;width:100%}
+.filter-rule label input[type="text"]{width:100%;margin-top:2px}
+.filter-checkbox-grid{display:flex;flex-wrap:wrap;gap:2px 4px;width:100%}
+.filter-checkbox-inline{display:flex;align-items:center;gap:3px;font-size:11px;cursor:pointer;padding:2px 4px;border-radius:4px;white-space:nowrap;transition:background 0.1s}
+.filter-checkbox-inline:hover{background:var(--accent-dim)}
+.filter-checkbox-inline input[type="checkbox"]{width:14px;height:14px;margin:0;accent-color:var(--accent)}
+.filter-status-rule{display:grid;gap:0}
+.filter-status-row{--family-ink:var(--text-muted);display:grid;grid-template-columns:132px minmax(0,1fr);align-items:start;gap:10px;padding:4px 0}
+.filter-status-row+.filter-status-row{border-top:1px solid var(--row-rule)}
+.filter-status-row[data-family="2"]{--family-ink:var(--status-2xx-text)}
+.filter-status-row[data-family="3"]{--family-ink:var(--status-3xx-text)}
+.filter-status-row[data-family="4"]{--family-ink:var(--status-4xx-text)}
+.filter-status-row[data-family="5"]{--family-ink:var(--status-5xx-text)}
+.filter-status-category{display:flex;align-items:center;gap:6px;min-height:26px;color:var(--text-muted);font-size:11px;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
+.filter-status-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;column-gap:6px;min-width:0}
+.filter-status-actions{display:flex;flex-wrap:wrap;gap:4px;padding-bottom:2px}
+.filter-status-actions .filter-status-action{margin:0;padding:2px 5px;min-height:24px}
+.filter-status-action:first-child{color:var(--text-accent)}
+.filter-status-family{flex:0 0 27px;text-align:center;padding:2px 0;border-radius:4px;color:var(--family-ink);background:color-mix(in srgb,var(--family-ink) 10%,transparent);font-weight:700}
+.filter-status-row .filter-checkbox-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:2px;width:auto;min-width:0}
+.filter-status-row .filter-checkbox-inline{min-height:26px;gap:4px;padding:2px 3px;color:var(--fg);font-size:12px;font-variant-numeric:tabular-nums}
+.filter-status-row .filter-checkbox-inline:not(:has(input:checked)){color:var(--text-muted)}
+.filter-status-row .filter-checkbox-inline:has(input:focus-visible){background:var(--accent-dim)}
+@container (max-width:400px){
+  .filter-status-row{grid-template-columns:minmax(0,1fr);gap:1px}
+  .filter-status-category{min-height:21px}
+}
+.filter-inline-row{display:flex;align-items:center;gap:6px;width:100%;min-width:0}
+.filter-inline-row .filter-checkbox-grid{width:auto;flex:1;min-width:0}
+.filter-inline-action{margin-left:0;padding:2px 8px;flex-shrink:0}
+.filter-inline-field{display:flex;align-items:center;gap:6px;width:100%}
+.filter-inline-label{flex:0 0 76px;font-size:11px;color:var(--text-muted);font-weight:600;white-space:nowrap}
+.filter-inline-field .filter-value{flex:1;width:auto}
+.filter-time-input{border:1px solid var(--control-border);background:var(--bg);color:var(--fg);padding:3px 4px;border-radius:6px;font-size:11px}
+.filter-time-input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.filter-condition-row{display:flex;flex-wrap:wrap;gap:4px;align-items:center;width:100%}
+.filter-condition-row .filter-op{width:120px;min-width:110px;flex-shrink:0;-webkit-appearance:menulist;appearance:menulist}
+.filter-condition-row .filter-value{flex:1}
+.filter-remove-btn{background:none;border:1px solid var(--control-border);color:var(--text-muted);border-radius:4px;cursor:pointer;padding:2px 6px;font-size:11px;transition:border-color 0.15s,color 0.15s}
+.filter-remove-btn:hover{color:var(--status-5xx-text);border-color:var(--status-5xx-text)}
+.filter-add-btn{background:var(--accent-dim);border:1px solid var(--accent);color:var(--text-accent);border-radius:6px;cursor:pointer;padding:4px 10px;font-size:11px;margin-top:4px;width:100%;font-weight:500;transition:background-color 0.15s,color 0.15s}
+.filter-add-btn:hover{background:var(--accent-fill);color:var(--on-accent)}
+.filter-clear-btn{background:none;border:1px solid var(--control-border);color:var(--text-muted);border-radius:6px;cursor:pointer;padding:3px 10px;font-size:11px;margin-left:4px;transition:border-color 0.15s,color 0.15s}
+.filter-clear-btn:hover{border-color:var(--accent);color:var(--text-accent)}
+.filter-popup{display:none;position:fixed;min-width:0;width:min(570px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;scroll-padding-block:44px 6px;background:var(--surface);border:1px solid var(--control-border);border-radius:10px;box-shadow:var(--shadow-md);z-index:20}
+.filter-popup.show{display:block}
+.filter-popup-compact{width:min(420px,calc(100vw - 16px))}
+.filter-popup-body{container-type:inline-size}
+.filter-popup-header{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--surface)}
+.filter-popup-header h2{margin:0;min-width:0;overflow-wrap:anywhere;color:var(--text-strong);font-size:13px;font-weight:750}
+.filter-popup-count,.filter-section-state{max-width:100%;border-radius:5px;padding:2px 6px;font-size:10px;font-weight:650;line-height:1.3;white-space:nowrap}
+.filter-popup-count{color:var(--text-muted);background:var(--content-bg);font-variant-numeric:tabular-nums}
+.filter-popup-count.is-active,.filter-section-state{color:var(--text-accent);background:var(--accent-dim)}
+.filter-popup-list{display:flex;flex-direction:column;padding:5px 10px 7px}
+.filter-popup-single-rule{padding:8px 14px 12px}
+.filter-section{border-bottom:1px solid var(--row-rule)}
+.filter-section:last-child{border-bottom:0}
+.filter-section-toggle{display:grid;grid-template-columns:12px minmax(0,1fr) auto;align-items:center;gap:6px;width:100%;min-height:30px;background:transparent;border:0;padding:5px 8px;cursor:pointer;color:var(--fg);border-radius:5px;font:inherit;text-align:left}
+.filter-section-toggle:hover,.filter-section.open>.filter-section-toggle{background:var(--hover)}
+.filter-section-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.filter-section-caret{justify-self:center;width:6px;height:6px;color:var(--text-muted);border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}
+.filter-section.open .filter-section-caret{color:var(--text-accent);transform:rotate(45deg)}
+.filter-section-name{font-size:12px;font-weight:650;overflow-wrap:anywhere}
+.filter-section.open .filter-section-name{color:var(--text-strong)}
+.filter-section-state:empty{display:none}
+.filter-section-body{padding:4px 8px 8px 26px}
+.filter-btn{width:100%;text-align:left;background:var(--bg);color:var(--fg);border:1px solid var(--control-border);border-radius:6px;padding:4px;cursor:pointer;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.filter-dropdown{position:relative;display:inline-block;width:100%}
+#settings-th .filter-dropdown{width:auto}
+#settings-th .filter-btn{width:auto;padding:2px 8px}
+.filter-dropdown-content{display:none;position:fixed;background-color:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow-md);z-index:10;padding:8px;min-width:min(160px,calc(100vw - 16px))}
+.filter-dropdown-content.show{display:block}
+.filter-dropdown-content,.search-color-popup,.search-scope-popup,.context-menu{max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto}
+.filter-dropdown-content label{display:flex;width:100%;align-items:center;padding:3px 4px;margin-bottom:1px;cursor:pointer;border-radius:4px;transition:background 0.1s}
+.filter-dropdown-content label:hover{background:var(--accent-dim)}
+.filter-dropdown-content .check-container{width:28px;flex-shrink:0;text-align:center}
+.filter-dropdown-content .text-container{flex-grow:1;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.filter-dropdown-content input[type="checkbox"]{width:24px;height:24px;margin:0;accent-color:var(--accent)}
+
+/* === Empty State === */
+.empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0;padding:24px 16px;color:var(--text-muted);font-size:14px;line-height:1.5;text-align:center;gap:8px}
+.empty-state .icon{font-size:32px;opacity:0.5}
+.empty-state-title{margin:0;color:var(--fg);font:inherit;font-weight:700}
+.empty-state-description{max-width:380px;font-size:12px;overflow-wrap:anywhere}
+.empty-state-action{min-height:32px;max-width:100%;margin-top:4px;padding:5px 12px;border:1px solid var(--accent);border-radius:8px;background:var(--accent-dim);color:var(--text-accent);font:inherit;font-weight:600;line-height:1.5;white-space:nowrap;cursor:pointer;transition:background-color 0.15s,border-color 0.15s,color 0.15s}
+.empty-state-action:hover{background:var(--accent-fill);color:var(--on-accent)}
+.empty-state-action:active{background:var(--accent-fill);color:var(--on-accent);box-shadow:inset 0 0 0 1px var(--on-accent)}
+.empty-state-action:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.empty-state-action:disabled,.empty-state-action[aria-busy="true"]{opacity:.5;cursor:not-allowed}
+
+/* === Scrollbar === */
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:var(--muted)}
+
+/* === Search Highlight & Highlighted Row === */
+.search-highlight{background:color-mix(in srgb,var(--search-yellow) var(--hl-primary-pct),transparent);color:var(--search-match-ink);padding:1px 2px;border-radius:3px;font-weight:500}
+/* Manual highlight rows (right-click context menu): colour tint plus the ★ chip, no ring — rings mean selection or the current hit. */
+.hl-yellow{background:color-mix(in srgb,var(--search-yellow) var(--hl-row-primary-pct),transparent) !important}
+.hl-red{background:color-mix(in srgb,var(--search-red) var(--hl-row-secondary-pct),transparent) !important}
+.hl-green{background:color-mix(in srgb,var(--search-green) var(--hl-row-secondary-pct),transparent) !important}
+.hl-blue{background:color-mix(in srgb,var(--search-blue) var(--hl-row-secondary-pct),transparent) !important}
+.hl-purple{background:color-mix(in srgb,var(--search-purple) var(--hl-row-secondary-pct),transparent) !important}
+.hl-orange{background:color-mix(in srgb,var(--search-orange) var(--hl-row-secondary-pct),transparent) !important}
+/* Color swatches for highlight picker */
+.hl-swatch{width:22px;height:22px;border-radius:50%;border:2px solid var(--control-border);cursor:pointer;transition:transform 0.1s,box-shadow 0.1s}
+.hl-swatch:hover{transform:scale(1.2);box-shadow:0 0 0 2px var(--accent)}
+.hl-swatch.hl-yellow{background:var(--search-yellow)}.hl-swatch.hl-red{background:var(--search-red)}.hl-swatch.hl-green{background:var(--search-green)}
+.hl-swatch.hl-blue{background:var(--search-blue)}.hl-swatch.hl-purple{background:var(--search-purple)}.hl-swatch.hl-orange{background:var(--search-orange)}
+/* Search hits: keyword-colour tint only (per-keyword rules below); the current hit adds a 2px ring in that colour. */
+.search-row-0{background:color-mix(in srgb,var(--search-yellow) var(--hl-row-primary-pct),transparent) !important}
+.search-row-1{background:color-mix(in srgb,var(--search-red) var(--hl-row-secondary-pct),transparent) !important}
+.search-row-2{background:color-mix(in srgb,var(--search-green) var(--hl-row-secondary-pct),transparent) !important}
+.search-row-3{background:color-mix(in srgb,var(--search-blue) var(--hl-row-secondary-pct),transparent) !important}
+.search-row-4{background:color-mix(in srgb,var(--search-purple) var(--hl-row-secondary-pct),transparent) !important}
+.search-row-5{background:color-mix(in srgb,var(--search-orange) var(--hl-row-secondary-pct),transparent) !important}
+/* The current hit is usually also the primary selection: the ring colour property lets the accent bar and the keyword ring share one row. */
+.search-match-current.search-row-0{--row-ring-color:var(--search-yellow);box-shadow:inset 0 0 0 2px var(--row-ring-color)}
+.search-match-current.search-row-1{--row-ring-color:var(--search-red);box-shadow:inset 0 0 0 2px var(--row-ring-color)}
+.search-match-current.search-row-2{--row-ring-color:var(--search-green);box-shadow:inset 0 0 0 2px var(--row-ring-color)}
+.search-match-current.search-row-3{--row-ring-color:var(--search-blue);box-shadow:inset 0 0 0 2px var(--row-ring-color)}
+.search-match-current.search-row-4{--row-ring-color:var(--search-purple);box-shadow:inset 0 0 0 2px var(--row-ring-color)}
+.search-match-current.search-row-5{--row-ring-color:var(--search-orange);box-shadow:inset 0 0 0 2px var(--row-ring-color)}
+/* Multi-selection: accent tint plus the ✓ chip, no ring. */
+.multi-selected{background:color-mix(in srgb,var(--accent) var(--multi-selected-pct),transparent) !important}
+
+/* Subdued context menu */
+.context-menu{min-width:min(220px,calc(100vw - 16px));max-width:min(420px,calc(100vw - 16px));background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow-context-menu);padding:6px}
+
+.context-menu-item{display:block;width:100%;text-align:left;background:transparent;color:var(--fg);border:0;border-radius:6px;padding:7px 9px;font-size:12px;line-height:1.4;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.context-menu-item + .context-menu-item{margin-top:2px}
+.context-menu-item:hover{background:var(--hover);color:var(--fg)}
+.context-menu-label{padding:7px 9px 2px;color:var(--text-muted);font-size:11px;font-weight:600}
+.context-menu-submenu{margin-top:2px;padding-left:10px;border-left:1px solid var(--border)}
+.context-menu-disclosure{color:var(--text-muted)}
+.context-menu-colors{display:flex;gap:4px;padding:4px 9px 6px;flex-wrap:wrap}
+
+/* === Copy Toast === */
+.copy-toast{position:fixed;bottom:36px;left:50%;transform:translateX(-50%) translateY(20px);background:var(--accent-fill);color:var(--on-accent);padding:6px 18px;border-radius:8px;font-size:12px;font-weight:600;opacity:0;pointer-events:none;transition:opacity 0.2s,transform 0.2s;z-index:100;box-shadow:var(--shadow-md);white-space:nowrap}
+.copy-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+
+/* === Accessible row state cue === */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.row-state-badges{display:inline-flex;align-items:center;gap:1px;vertical-align:middle}
+.row-state-badge{display:inline-flex;align-items:center;justify-content:center;min-width:14px;height:15px;padding:0 2px;border:1px solid var(--accent);border-radius:3px;color:var(--text-accent);background:var(--content-bg);font-size:10.5px;font-weight:700;line-height:1}
+/* One chip per matched keyword, carrying that keyword’s own colour. */
+/* 10.5px bold text on --content-bg: the raw highlight palette fails AA in the
+   two light theme states, so badges use per-theme text-safe variants of it. */
+.row-state-badge--kw0{border-color:var(--search-yellow-badge);color:var(--search-yellow-badge)}
+.row-state-badge--kw1{border-color:var(--search-red-badge);color:var(--search-red-badge)}
+.row-state-badge--kw2{border-color:var(--search-green-badge);color:var(--search-green-badge)}
+.row-state-badge--kw3{border-color:var(--search-blue-badge);color:var(--search-blue-badge)}
+.row-state-badge--kw4{border-color:var(--search-purple-badge);color:var(--search-purple-badge)}
+.row-state-badge--kw5{border-color:var(--search-orange-badge);color:var(--search-orange-badge)}
+
+/* === Narrow workbench split === */
+/* Layout breakpoint (NARROW_PANEL_MAX_WIDTH in panel.js): the workbench stacks here. The status bar compacts earlier, in the 900px block below. */
+@media (max-width:800px){
+  .topbar{gap:6px;padding-inline:8px}
+  .topbar .left,.topbar .right{gap:5px}
+  .topbar .separator{margin-inline:2px}
+  .topbar .search-count:empty{display:none}
+  .topbar #filterBtn,.topbar #webSocketOnlyBtn{flex:none;padding-inline:8px}
+  /* Stacked: the details pane takes a little more than half; the request grid keeps a scrollable queue. A dragged share is restored from panel.js. */
+  .content{flex-direction:column}
+  .tableWrap{flex:1 1 45%;min-height:120px}
+  .resizer{flex:0 0 4px;width:100%;height:4px;cursor:row-resize}
+  .details{flex:1 1 55%;min-width:0;min-height:160px;border-left:0;border-top:1px solid var(--separator)}
+  .content.capture-empty .tableWrap{flex:1 1 100%;min-height:0}
+  .content.capture-empty .resizer,.content.capture-empty .details{display:none}
+}
+/* Narrow and tall enough (usually DevTools docked on the right): the toolbar wraps onto more rows so every action stays in view, both groups flowing as one sequence of controls. From 510px wide the toolbar takes two rows and the panel needs up to 508px of height, as the analysis bar below wraps too under about 540px (550px in Japanese); narrower, up to four rows need up to 578px. Each threshold keeps room for one more wrapped row: 610px at any narrow width, 540px from 510px wide (written without a max-width:509px bound, so a fractional width under zoom falls in one range or the other). A shorter narrow panel keeps one row that scrolls sideways: there the stacked list and details already sit at their minimum heights, and extra rows would push the details under the status bar. Wider panels keep one row too. */
+@media (max-width:800px) and (min-height:610px),(max-width:800px) and (min-width:510px) and (min-height:540px){
+  .topbar{flex-wrap:wrap;justify-content:flex-start;column-gap:5px;row-gap:4px}
+  .topbar .left,.topbar .right{display:contents}
+}
+/* === Compact status bar === */
+@media (max-width:460px){
+  .topbar{padding-inline:5px}
+  .topbar .left{gap:4px}
+  .topbar .left .separator{display:none}
+  .topbar button.brand,.topbar #searchToggleBtn,.topbar #filterBtn{padding-inline:5px}
+  .brand-support-mark{width:23px}
+}
+/* Status breakpoint (STATUS_DETAILS_MEDIA_QUERY in panel.js): side by side between 801 and 900px the full counter row no longer fits on one line, so the details go behind the toggle before the layout stacks. */
+@media (max-width:900px){
+  /* Status text and counter share the row with the disclosure toggle; #statusText keeps the shared shrink/wrap rule above. */
+  .statusbar .spacer{display:none}
+  .statusbar #counter{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .status-details{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;gap:4px 8px;padding-top:4px;border-top:1px solid var(--border)}
+  .status-details[hidden]{display:none}
+  .status-details > span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+}
+@media (max-width:420px){
+  .sample-guide-evidence-list{grid-template-columns:minmax(0,1fr)}
+  .sample-guide-actions{flex-wrap:wrap}
+  .sample-guide-actions button{flex:1 1 auto}
+}
+@media (max-width:440px){
+  .support-form{gap:10px;padding:12px}
+  .support-hero-art{width:70px;height:70px}
+  .support-option-cta{width:100%}
+}
+@media (max-width:280px){
+  .shortcut-support-summary button{white-space:normal;text-align:center}
+}
+
+/* === Compact density === */
+/* panel.js sets html[data-density="compact"] for Settings > Density: Compact, or for
+   Auto while the panel is at most 360px tall (SHORT_PANEL_MEDIA_QUERY). Vertical
+   padding shrinks: every control keeps a 24px target, nothing is hidden, and the filter
+   and status bar focus rings sit at offset 0 so the thinner padding still shows them
+   whole. The open search panel also puts its controls beside the keywords when it is
+   wide enough (below). Without the attribute none of this applies. */
+:root[data-density="compact"] .topbar{padding-block:2px}
+:root[data-density="compact"] .topbar .separator{height:16px}
+:root[data-density="compact"] .topbar button{min-height:24px;padding-block:1px}
+:root[data-density="compact"] .topbar button.icon-btn{padding-block:0;line-height:1.25}
+:root[data-density="compact"] .topbar button.brand{padding-block:0}
+:root[data-density="compact"] .brand-support-mark{height:20px}
+:root[data-density="compact"] .analysis-bar{padding-block:2px}
+:root[data-density="compact"] .analysis-bar button{min-height:24px;padding-block:1px}
+:root[data-density="compact"] .analysis-bar button:focus-visible{outline-offset:0}
+:root[data-density="compact"] .analysis-chips{margin-top:2px}
+:root[data-density="compact"] .statusbar{padding-block:2px}
+:root[data-density="compact"] :is(.sample-guide-btn,.sample-exit-btn,.status-details-toggle,.ws-capture-btn,.undo-clear-btn):focus-visible{outline-offset:0}
+:root[data-density="compact"] .title-row th{height:24px;padding-block:4px}
+:root[data-density="compact"] .grid tbody td{padding-block:2px}
+:root[data-density="compact"] .method-badge{padding-block:0}
+/* The open search panel: toggleSearchPanel leaves its display to this sheet. The
+   panel is a container of its own width, so the switch to one line follows the
+   panel's width and never the length of the note: at 980px the keyword rows keep
+   about 372px (an input of about 240px) and the footer its buttons plus about 220px
+   of note. Narrower panels keep the rows and the footer on two tighter lines. */
+:root[data-density="compact"] .search-panel{display:flex;flex-wrap:wrap;align-items:flex-start;column-gap:8px;row-gap:3px;padding-block:3px;container-type:inline-size}
+:root[data-density="compact"] .search-panel-rows{flex:1 1 100%;min-width:0;gap:3px}
+:root[data-density="compact"] .search-panel-footer{flex:1 1 100%;min-width:0;margin-top:0}
+:root[data-density="compact"] .search-keyword-input{padding-block:2px}
+@container (min-width:980px){
+  :root[data-density="compact"] .search-panel-rows{flex:1 1 372px}
+  :root[data-density="compact"] .search-panel-footer{flex:1 1 596px;flex-wrap:nowrap}
+}
+
+/* === Reduced motion === */
+@media (prefers-reduced-motion:reduce){
+  .search-color-btn,.search-color-swatch,.hl-swatch,.timing-bar-seg,.json-tree-summary::before,.copy-toast,.sample-guide-btn,.sample-exit-btn,.status-details-toggle{transition:none}
+  .topbar button,.details-close-btn,.tab-btn,.resizer,.inspector-divider,.copy-btn,.empty-state-action{transition:none}
+  .search-color-btn:hover,.search-color-swatch:hover,.hl-swatch:hover{transform:none}
+  .copy-toast,.copy-toast.show{transform:translateX(-50%)}
+  .support-option,.support-option-badge,.support-option-cta{animation:none;transition:none}
+  .support-option-cta:hover{transform:none;filter:none}
+  #supportDialog[open],#supportDialog[open]::backdrop{animation:none}
+  .support-option:hover{transform:none}
+  .support-option:hover .support-option-badge{transform:none}
+}
+
+/* === Two-request Diff Comparison Panel === */
+.compare-panel{display:flex;flex-direction:column;flex:1;overflow-y:auto;padding:10px 12px;gap:0;min-height:0;background:var(--content-bg)}
+.compare-panel[hidden]{display:none}
+.compare-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:8px;flex-shrink:0}
+.compare-title{font-size:13px;font-weight:700;margin:0;color:var(--fg)}
+.compare-close-btn{background:transparent;border:1px solid var(--border);border-radius:5px;color:var(--text-muted);cursor:pointer;font-size:11px;padding:3px 8px;flex-shrink:0}
+.compare-close-btn:hover{background:var(--hover);color:var(--fg)}
+.compare-close-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.compare-legend{display:flex;flex-direction:column;gap:3px;margin-bottom:10px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);flex-shrink:0}
+.compare-legend-item{display:flex;align-items:flex-start;gap:6px;font-size:11px;min-width:0}
+.compare-legend-badge{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:3px;font-size:10px;font-weight:700;flex-shrink:0;margin-top:1px}
+.compare-legend-badge--a{background:var(--diff-add-bg);border:1px solid var(--diff-add-border);color:var(--diff-badge-a-color)}
+.compare-legend-badge--b{background:var(--diff-changed-bg);border:1px solid var(--diff-changed-border);color:var(--diff-badge-b-color)}
+.compare-legend-text{color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;font-size:11px}
+.compare-section{margin-bottom:12px;flex-shrink:0}
+.compare-section-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--text-accent);margin:0 0 4px;padding-bottom:3px;border-bottom:1px solid var(--border)}
+.compare-subsection-title{font-size:10px;font-weight:600;color:var(--text-muted);margin:8px 0 3px}
+.diff-table{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}
+.diff-cell{padding:3px 5px;vertical-align:top;overflow-wrap:break-word;min-width:0;border:1px solid var(--border)}
+.diff-cell--header{background:var(--th-bg);color:var(--fg);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:0.3px}
+.diff-cell--name{width:28%;color:var(--syn-hdr-name);font-weight:600;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.diff-cell--a,.diff-cell--b{width:36%;word-break:break-all}
+.diff-row--only-a .diff-cell--a{background:var(--diff-add-bg);border-color:var(--diff-add-border)}
+.diff-row--only-b .diff-cell--b{background:var(--diff-add-bg);border-color:var(--diff-add-border)}
+.diff-row--only-a .diff-cell--absent,.diff-row--only-b .diff-cell--absent{background:var(--diff-remove-bg);border-color:var(--diff-remove-border);color:var(--text-muted)}
+.diff-row--changed .diff-cell--changed{background:var(--diff-changed-bg);border-color:var(--diff-changed-border)}
+.diff-empty{color:var(--text-muted);font-size:11px;font-style:italic;margin:4px 0}
+.compare-bodies{display:flex;gap:8px;flex-wrap:wrap}
+.diff-body-block{flex:1;min-width:200px;border:1px solid var(--border);border-radius:5px;overflow:hidden}
+.diff-body-header{padding:4px 8px;background:var(--th-bg);color:var(--fg);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.3px;border-bottom:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.diff-body-content{padding:6px 8px;max-height:200px;overflow:auto;background:var(--content-bg)}
+.diff-body-pre{margin:0;font-size:11px;white-space:pre-wrap;word-break:break-all}
+.diff-body-notice{margin:0;font-size:11px;font-style:italic;color:var(--text-muted)}
+.diff-body-notice--omitted,.diff-body-notice--evicted{color:var(--status-4xx-text)}
+
+.response-body-issue-badge{display:inline-flex;align-items:center;justify-content:center;min-width:13px;height:13px;margin-inline-end:5px;border:1px solid currentColor;border-radius:50%;color:var(--status-4xx-text);font-size:10px;font-weight:700;line-height:1;vertical-align:middle}
+.response-body-issue{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;flex-shrink:0;gap:6px 12px;padding:8px 10px;border-block-end:1px solid var(--border);border-inline-start:3px solid var(--status-4xx-text);background:var(--content-bg)}
+.response-body-issue[hidden],.response-body-issue button[hidden]{display:none}
+.response-body-issue-text{flex:1 1 16em;min-width:0;overflow-wrap:anywhere}
+.response-body-issue-text strong{color:var(--status-4xx-text)}
+.response-body-issue-text p{margin:2px 0 0}
+.response-body-issue .link-btn{flex-shrink:0;margin:0}
