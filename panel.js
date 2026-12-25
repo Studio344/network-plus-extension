@@ -2933,6 +2933,8 @@ const _NetworkPlus = (function () {
   const AUTH_SCHEME_WORD = /^(?:bearer|basic|digest|negotiate|ntlm)$/i;
   const MIN_RANDOM_TOKEN_LENGTH = 16;
   const MIN_RANDOM_SEGMENT_LENGTH = 12;
+  const MIN_EVEN_LETTERS_LENGTH = 24;
+  const MAX_EVEN_LETTERS_COINCIDENCE = 0.045;
 
   /**
    * @param {string} digits
@@ -2982,9 +2984,10 @@ const _NetworkPlus = (function () {
   // signals are required, so a single odd word stays readable.
   /**
    * @param {unknown} value
+   * @param {boolean} [joined] The caller took separators out of `value`.
    * @returns {boolean}
    */
-  function looksRandomToken(value) {
+  function looksRandomToken(value, joined) {
     const text = String(value == null ? '' : value);
     const length = text.length;
     if (length < MIN_RANDOM_SEGMENT_LENGTH || !/^[A-Za-z0-9]+$/.test(text)) return false;
@@ -2997,6 +3000,7 @@ const _NetworkPlus = (function () {
     let switches = 0;
     let consonantRun = 0;
     let longestConsonantRun = 0;
+    let consonantRunsOfFour = 0;
     let previous = '';
     for (let index = 0; index < length; index += 1) {
       const code = text.charCodeAt(index);
@@ -3018,6 +3022,7 @@ const _NetworkPlus = (function () {
           consonantRun = 0;
         } else {
           consonantRun += 1;
+          if (consonantRun === 4) consonantRunsOfFour += 1;
           if (consonantRun > longestConsonantRun) longestConsonantRun = consonantRun;
         }
       }
@@ -3038,7 +3043,37 @@ const _NetworkPlus = (function () {
     if (letters >= 12 && rareLetters / letters >= 0.15) signals += 1;
     // Upper case and digits with no separator: a base32 secret, not a constant.
     if (lowers === 0 && digits >= 2 && letters >= 6 && length >= 16) signals += 1;
+    // One signal short, with 24 or more letters, all of one case: a generated
+    // token draws on the whole alphabet evenly, written words lean on a few
+    // letters in any language. Words run together bring consonants together
+    // where they join, so a single run of consonants is no first signal
+    // here; a second run is. Pieces joined by the caller are not one run.
+    if (signals === 1 && !joined && letters >= MIN_EVEN_LETTERS_LENGTH && (lowers === 0 || lowers === letters)) {
+      const wordJoin = longestConsonantRun >= 5 && consonantRunsOfFour < 2;
+      if (!wordJoin && usesLettersEvenly(text, letters)) signals += 1;
+    }
     return signals >= 2;
+  }
+
+  // The index of coincidence: how often two letters picked from the text
+  // are the same one. About 0.038 for random letters and 0.065 or more for
+  // long written text; a few dozen letters of words scatter around that.
+  /**
+   * @param {string} text Letters and digits only.
+   * @param {number} letters How many of them are letters.
+   * @returns {boolean}
+   */
+  function usesLettersEvenly(text, letters) {
+    /** @type {number[]} */
+    const counts = new Array(26);
+    counts.fill(0);
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index) | 32;
+      if (code >= 97 && code <= 122) counts[code - 97] += 1;
+    }
+    let repeats = 0;
+    for (const count of counts) repeats += count * (count - 1);
+    return repeats / (letters * (letters - 1)) < MAX_EVEN_LETTERS_COINCIDENCE;
   }
 
   // A token written with - or _ is judged by its unbroken pieces: random
@@ -3057,7 +3092,7 @@ const _NetworkPlus = (function () {
     // separators. A slug of words and numbers must not qualify, so the
     // pieces themselves have to be mixed, not merely the whole.
     const mixedPieces = pieces.filter((piece) => /\d/.test(piece) && /[A-Za-z]/.test(piece)).length;
-    return mixedPieces >= Math.ceil(pieces.length / 2) && looksRandomToken(joined);
+    return mixedPieces >= Math.ceil(pieces.length / 2) && looksRandomToken(joined, true);
   }
 
   /**
@@ -3067,7 +3102,7 @@ const _NetworkPlus = (function () {
   function looksRandomBase64Token(value) {
     const body = value.replace(/=+$/, '');
     if (!/[+/]/.test(body)) return false;
-    return looksRandomToken(body.replace(/[+/]/g, ''));
+    return looksRandomToken(body.replace(/[+/]/g, ''), true);
   }
 
   // Replaces every secret-shaped span of `value` with the redaction marker.

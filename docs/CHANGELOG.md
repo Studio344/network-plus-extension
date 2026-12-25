@@ -8,6 +8,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **One-sided SAZ sessions** — Keep sessions that have only a request or only a response, such as aborted requests, instead of dropping them or failing the import.
 - 🔒 **Sanitized output** — Redacts tokens, API keys, card numbers and random secrets by shape in URL paths, JSON bodies and every copy; keeps error codes, request IDs and api-version.
 - 🔒 **Nameless values** — Sanitized copies, CSV and HAR now redact a URL query value that has no name and a JSON body sent as a form, instead of keeping them as field names.
+- 🔒 **Lower-case tokens** — Sanitized output now redacts more random tokens written in letters of one case only, which could pass for words under a neutral JSON key, in an array or in a URL path.
 - ✨ **Likely cause in the details** — Name the likely cause of a failed or slow request, such as DNS, TLS, proxy, CORS, sign-in, timeout or 5xx, with its evidence and a next step.
 - ✨ **More kept on import** — Keep the initiator, resource type and redirect target of a HAR.
 - ✨ **Network+ Web** — Add a web build of the panel that opens HAR, SAZ and Playwright trace files in the browser without uploading them; not published yet.
