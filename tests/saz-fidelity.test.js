@@ -167,19 +167,20 @@ describe('one-sided SAZ sessions', () => {
     ['c', 'CONNECT api.example.test:443 HTTP/1.1', 'HTTP/1.1'],
     ['c', 'GET https://api.example.test/ HTTP/2', 'HTTP/2'],
     ['c', 'GET https://api.example.test/日本 HTTP/1.0', 'HTTP/1.0'],
+    ['c', 'M-SEARCH * http/1.1', 'HTTP/1.1'],
     ['s', 'HTTP/2 204', 'HTTP/2'],
     ['s', 'HTTP/1.1 200 ', 'HTTP/1.1'],
     ['s', 'http/1.1 404 Not Found', 'HTTP/1.1'],
   ])('keep a lone %s half that starts with "%s"', (kind, startLine, protocol) => {
     // An empty value, a tab and text beyond ASCII are valid HTTP. The parser
     // skips the pseudo-header, so nothing of it can show.
-    const head = startLine + '\r\n:authority: api.example.test\r\nX-Empty:\r\nX-Note: a\tb é 日本\r\n\r\n';
+    const head = startLine + '\r\n:authority: api.example.test\r\nX-Empty:\r\nX.Note: a\tb é 日本\r\n\r\n';
     const entries = new Map([[`raw/1_${kind}.txt`, strToU8(head)]]);
     expect(np.listSazSessionIds(entries)).toEqual(['1']);
     const row = np.createSazRow(entries, '1', IMPORTED_AT);
     expect(row.protocol).toBe(protocol);
     expect(kind === 'c' ? row.requestHeaders : row.responseHeaders).toEqual([
-      { name: 'X-Empty', value: '' }, { name: 'X-Note', value: 'a\tb é 日本' },
+      { name: 'X-Empty', value: '' }, { name: 'X.Note', value: 'a\tb é 日本' },
     ]);
   });
 
@@ -304,6 +305,7 @@ describe('SAZ redaction', () => {
   const RESPONSE = 'HTTP/1.1 200 OK';
   test.each([
     ['a request without an HTTP version', 'c', 'GET https://api.example.test/cb?code=1 ' + PASSWORD + '\r\n\r\n'],
+    ['a request with text in its version', 'c', 'GET https://api.example.test/ HTTP/' + PASSWORD + '\r\n\r\n'],
     ['a request with text after its version', 'c', REQUEST + ' ' + PASSWORD + '\r\n\r\n'],
     ['a request with text after its URL', 'c', 'GET https://api.example.test/ X-Api-User: ' + PASSWORD + ' HTTP/1.1\r\n\r\n'],
     ['a request with a header as its method', 'c', 'X-Api-User:' + PASSWORD + ' https://api.example.test/ HTTP/1.1\r\n\r\n'],
@@ -315,6 +317,7 @@ describe('SAZ redaction', () => {
     ['a request with words before a colon', 'c', REQUEST + '\r\nlogin ' + PASSWORD + ' at 10:30\r\n\r\n'],
     ['a request with an LF inside a header name', 'c', REQUEST + '\r\n' + PASSWORD + '\nX-Request-Id: 7b1e\r\n\r\n'],
     ['a response without an HTTP version', 's', PASSWORD + ' 200 OK\r\n\r\n'],
+    ['a response with text in its version', 's', 'HTTP/' + PASSWORD + ' 200 OK\r\n\r\n'],
     ['a response with LF line ends', 's', RESPONSE + '\nX-Api-User: ' + PASSWORD + '\n\nbody'],
     ['a response with a vertical tab in its first line', 's', RESPONSE + '\vX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
     ['a response with an LF inside a kept header', 's', RESPONSE + '\r\nContent-Type: text/plain\nX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
@@ -324,10 +327,14 @@ describe('SAZ redaction', () => {
     ['a response without a blank line', 's', RESPONSE + '\r\nVary: a\r\n' + PASSWORD + ': body'],
   ])('keeps %s out when it has no other half', (_label, kind, text) => {
     const entries = new Map([[`raw/1_${kind}.txt`, strToU8(text)], ['raw/2_c.txt', strToU8(REQUEST + '\r\n\r\n')]]);
-    const rows = np.listSazSessionIds(entries).map((id) => np.createSazRow(entries, id, IMPORTED_AT));
-    const output = JSON.stringify([np.sanitizeHar(np.buildHarLogFromRows(rows)), sanitizedCopies(rows)]);
-    expect(output.toLowerCase()).not.toContain(PASSWORD);
-    // Only its own session is skipped.
-    expect(rows.map((row) => row.url)).toEqual(['https://api.example.test/']);
+    // The other half is missing first, then present as a file of zero bytes.
+    for (const other of [undefined, new Uint8Array(0)]) {
+      if (other) entries.set(`raw/1_${kind === 'c' ? 's' : 'c'}.txt`, other);
+      const rows = np.listSazSessionIds(entries).map((id) => np.createSazRow(entries, id, IMPORTED_AT));
+      const output = JSON.stringify([np.sanitizeHar(np.buildHarLogFromRows(rows)), sanitizedCopies(rows)]);
+      expect(output.toLowerCase()).not.toContain(PASSWORD);
+      // Only its own session is skipped.
+      expect(rows.map((row) => row.url)).toEqual(['https://api.example.test/']);
+    }
   });
 });
