@@ -5819,8 +5819,8 @@ const _NetworkPlus = (function () {
   }
 
   // The sessions an archive can show, oldest first. A lone half that is not
-  // valid HTTP is left out with its session; a malformed half of a complete
-  // session still fails the import.
+  // valid HTTP is left out with its session. In a complete session, a half that
+  // the parser rejects still fails the import.
   function listSazSessionIds(extractedEntries) {
     const ids = new Set(Array.from(extractedEntries.keys(), (key) => parseSazEntryPath(key)?.requestId).filter(Boolean));
     return Array.from(ids).filter((id) => {
@@ -16411,9 +16411,9 @@ const _NetworkPlus = (function () {
     timingTitle.className = 'kv-group-heading';
     resTimingPane.appendChild(timingTitle);
 
-    // An unknown duration is stored as 0, so the phases then total their own
-    // sum. A stream carries the same mark, to stay out of the overview, but its
-    // recorded duration is real.
+    // An unknown duration is never stored above 0, so the phases then total
+    // their own sum. A stream carries the same mark, to stay out of the
+    // overview, but its recorded duration is real.
     const plan = planTimingTable(row.timings, row._overviewUnknownDuration && !(row.duration > 0) ? undefined : row.duration);
     // Nothing reported: one line says so, instead of seven rows that each say
     // "not reported" under a bar that is 100% unaccounted. The guide stays,
