@@ -168,6 +168,7 @@
         <button id="detailsCloseBtn" class="details-close-btn" type="button" title="Close request details" data-i18n-title="titleDetailsClose" aria-label="Close request details" data-i18n-aria-label="titleDetailsClose">✕</button>
       </div>
       <div id="detailsSummary" class="details-summary" hidden></div>
+      <div id="detailsDiagnosis" class="details-diagnosis" role="group" aria-label="Diagnosis" data-i18n-aria-label="diagnosisRegionLabel" hidden></div>
       <div id="responseBodyIssue" class="response-body-issue" hidden>
         <div class="response-body-issue-text" role="status">
           <strong data-i18n="responseBodyIssueTitle">Could not read the response body</strong>
@@ -339,10 +340,10 @@
         <button id="dataSafetyFullBtn" type="button" data-i18n="dataSafetyReviewFull">Review full HAR warning</button>
       </div>
       <div id="dataSafetyWarning" class="data-safety-warning" hidden>
-        <p data-i18n="dataSafetyWarnRedacts">Sanitized output redacts every URL query and form-like fragment value, both URL userinfo components, Cookie values, and every header value outside a small structural allowlist.</p>
+        <p data-i18n="dataSafetyWarnRedacts">Sanitized output redacts secret-shaped values wherever they appear, URL query values other than request settings such as api-version, form-like fragment values, both URL userinfo components, Cookie values, and every header value outside a small structural and diagnostic allowlist.</p>
         <strong data-i18n="dataSafetyWarnExposeTitle">Full output bypasses those protections and can expose:</strong>
         <ul>
-          <li data-i18n="dataSafetyWarnExposeHeaders">Authorization, proxy authorization, custom, security, trace, request-ID, and client-certificate headers</li>
+          <li data-i18n="dataSafetyWarnExposeHeaders">Authorization, proxy authorization, custom, security, and client-certificate headers</li>
           <li data-i18n="dataSafetyWarnExposeCookies">Cookie and Set-Cookie values</li>
           <li data-i18n="dataSafetyWarnExposeUrl">URL usernames, passwords, query values, and fragment values</li>
           <li data-i18n="dataSafetyWarnExposeBodies">Request and response bodies, including base64 content</li>
@@ -520,6 +521,7 @@
   </dialog>
   <script src="vendor/fflate.js"></script>
   <script src="payload-search.js"></script>
+  <script src="diagnostics.js"></script>
   <script src="panel.js"></script>
 </body>
 </html>

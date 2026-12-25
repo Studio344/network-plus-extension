@@ -12,7 +12,7 @@ const ASSET_DIRECTORY = 'docs/store-assets';
 // Keep the dates separate so a privacy-text change does not imply the PNG
 // inventory was re-reviewed on the same day.
 const ASSET_REVIEW_DATE = '2026-11-19';
-const PRIVACY_REVIEW_DATE = '2026-11-17';
+const PRIVACY_REVIEW_DATE = '2026-12-25';
 const MIN_DESCRIPTION_CHARACTERS = 250;
 const MAX_DESCRIPTION_CHARACTERS = 10000;
 const MAX_SEARCH_TERMS = 7;
@@ -23,7 +23,7 @@ const EXPECTED_SUPPORT_URL = 'https://github.com/Studio344/network-plus-extensio
 const EXPECTED_PRIVACY_URL = 'https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md';
 const EXPECTED_REPOSITORY_URL = 'git+https://github.com/Studio344/network-plus-extension.git';
 const EXPECTED_CSP = "script-src 'self'; object-src 'self'";
-const EXPECTED_RELEASE_SHA256 = '7cf7364537d517076a775fbf8f15d6d3e90572acfe296010ee59b041b62a6331';
+const EXPECTED_RELEASE_SHA256 = '7ccaddcccc886c2aab175dcc6ac4ce13b430db5aa23fde1b53930548318422f8';
 const EXPECTED_PERMISSION_JUSTIFICATION =
   'Stores the user-selected System, Dark, or Light theme, the language for explanatory text (System, English, or Japanese), and boolean search preferences (scope checkboxes, case / whole-word / regular-expression options, and the Matches only state) in `chrome.storage.local` so these settings persist between DevTools sessions. This permission is not used to store search keyword text, captured URLs, headers, request bodies, response bodies, cookies, or request records.';
 const EXPECTED_SEARCH_TERMS = Object.freeze([

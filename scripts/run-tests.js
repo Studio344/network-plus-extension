@@ -46,7 +46,7 @@ function findSuites() {
 }
 
 function coverageFiles() {
-  return ['background.js', 'devtools.js', 'panel.js', ...findFiles('scripts', '.js')];
+  return ['background.js', 'devtools.js', 'diagnostics.js', 'panel.js', ...findFiles('scripts', '.js')];
 }
 
 function lineCoverage(file) {

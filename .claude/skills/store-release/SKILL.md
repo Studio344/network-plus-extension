@@ -39,6 +39,16 @@ and it must be compared with the dossier's description block on **every**
 release: through v1.13.0 both listings silently kept the first-submission text
 because it was only retyped when the dossier changed.
 
+Who types the text differs by store. Claude in Chrome can drive Edge Partner
+Center: open **Store listings**, edit the description, **Save draft**, and read
+it back. Chrome blocks every extension on `chrome.google.com/webstore`, so
+Claude in Chrome cannot touch the Chrome console at all, screenshots included
+("The extensions gallery cannot be scripted"). Computer use only reads
+browsers, too. Hand that edit to Muse, the owner's desktop orchestrator, through
+its chat with the exact before and after text and where to stop. Then read the
+result back yourself. Do not ask the owner to retype it. Ask the owner only for
+a password or for an explicit OK to submit for review (v1.21.0, 2026-12-09).
+
 ## Phase 0 — before cutting
 
 - Read back the existing branch, worktree, latest release, and store workflow runs. Work from verified green `main` in the designated checkout or an isolated worktree. Record any running or accepted submission before taking action.

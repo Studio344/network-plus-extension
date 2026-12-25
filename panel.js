@@ -4,6 +4,8 @@ const _NetworkPlus = (function () {
   'use strict';
   const { splitWsJsonRecord, decodeWsJsonDisplayEscapes } = typeof module !== 'undefined' && module.exports
     ? module.require('./payload-search.js') : globalThis.NetworkPlusPayloadSearch;
+  const { createDiagnosticContext, diagnoseRequest } = typeof module !== 'undefined' && module.exports
+    ? module.require('./diagnostics.js') : globalThis.NetworkPlusDiagnostics;
 
   // ============================================================
   // Section 1: Constants
@@ -58,13 +60,23 @@ const _NetworkPlus = (function () {
   const HAR_MAX_ENTRY_CHARS = 16 * 1024 * 1024;
   const HAR_MAX_RESPONSE_TEXT_CHARS = 8 * 1024 * 1024;
   const HAR_REREAD_RESPONSE_TEXT_CHARS = HAR_MAX_ENTRY_CHARS - 65536;
-  const HAR_MAX_RETAINED_METADATA_BYTES = 256 * 1024 * 1024;
+  // What the rows of one import may keep in memory. The browser's heap limit
+  // lowers it (getImportMemoryBudget); it is never below the minimum.
+  const HAR_MAX_RETAINED_METADATA_BYTES = 2.5 * 1024 * 1024 * 1024;
+  const HAR_MIN_RETAINED_METADATA_BYTES = 256 * 1024 * 1024;
+  // About 820 bytes per row were measured for small requests, strings included.
+  const HAR_ROW_BASE_BYTES = 1000;
+  const IMPORT_POOL_MAX_ENTRIES = 100000;
+  const IMPORT_POOL_MAX_CHARS = 16 * 1024 * 1024;
+  const IMPORT_POOL_MAX_STRING_CHARS = 4096;
   const HAR_OVERSIZED_BODY_REASON = 'The imported HAR response body exceeds the parser’s per-body memory budget.';
   const AUTOMATIC_RESPONSE_PREFETCH_FAILURE_DEBOUNCE_MS = 750;
   const AUTOMATIC_RESPONSE_PREFETCH_FAILURE_MAX_WAIT_MS = 5000;
   const AUTOMATIC_RESPONSE_PREFETCH_QUEUE_COMPACT_THRESHOLD = 512;
-  const DATA_SAFETY_POLICY_VERSION = 1;
+  const DATA_SAFETY_POLICY_VERSION = 2;
+  /** @type {NetworkPlus.RedactionMarker} */
   const REDACTION_MARKER = '[REDACTED]';
+  /** @type {NetworkPlus.OmissionMarker} */
   const OMISSION_MARKER = '[OMITTED BY NETWORK+]';
   const MAX_SANITIZED_BODY_BYTES = 256 * 1024;
   const MAX_SANITIZED_BODY_DEPTH = 12;
@@ -86,6 +98,10 @@ const _NetworkPlus = (function () {
   const MAX_SAZ_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
   const MAX_SAZ_CONCURRENT_EXTRACTIONS = 4;
   const SAZ_SOURCE_CHUNK_BYTES = 16 * 1024;
+  // Session metadata is optional: a file past these limits is left out, and its
+  // session imports without times.
+  const MAX_SAZ_METADATA_BYTES = 64 * 1024;
+  const MAX_SAZ_TOTAL_METADATA_BYTES = 8 * 1024 * 1024;
   const SAZ_ENTRY_PATH_PATTERN = /^raw\/(\d+)_([csm])\.(txt|xml)$/;
   const SAMPLE_CAPTURE_BASE_TIMESTAMP = Date.parse('2026-01-15T12:00:00.000Z');
   const SAMPLE_CAPTURE_SIGNATURES = Object.freeze([
@@ -115,6 +131,7 @@ const _NetworkPlus = (function () {
     path: '/v1/orders/preview',
     status: 503,
   });
+  /** @type {{ readonly [destination: string]: NetworkPlus.SampleEvidenceDestination | undefined }} */
   const SAMPLE_EVIDENCE_DESTINATIONS = Object.freeze({
     timing: Object.freeze({ tabId: 'res-timing', tabLabel: 'Timing' }),
     headers: Object.freeze({ tabId: 'res-headers', tabLabel: 'Headers' }),
@@ -137,6 +154,7 @@ const _NetworkPlus = (function () {
   const LANGS = ['system', 'en', 'ja'];
   const DENSITY_KEY = 'networkPlus.density';
   const DENSITIES = ['auto', 'standard', 'compact'];
+  /** @type {Record<NetworkPlus.DensityPref, UiTextKey>} */
   const DENSITY_LABEL_KEYS = {
     auto: 'settingsDensityAuto',
     standard: 'settingsDensityStandard',
@@ -160,6 +178,7 @@ const _NetworkPlus = (function () {
   const DETAILS_WIDTH_KEY = 'networkPlus.detailsWidth.v1'; // dragged side-by-side details pane width in px
   const STACKED_SPLIT_KEY = 'networkPlus.stackedSplit.v1'; // dragged stacked list share in percent
   const INSPECTOR_SPLIT_KEY = 'networkPlus.inspectorSplit.v1'; // request/response split percent + collapsed half
+  /** @type {NetworkPlus.InspectorHalf[]} */
   const INSPECTOR_HALVES = ['request', 'response'];
   const COL_PREF_VERSION_KEY = 'networkPlus.cols.v';
   const MATCH_GUTTER_PREF_VERSION = 4;
@@ -173,8 +192,10 @@ const _NetworkPlus = (function () {
   const STATUS_CLASS_KEYS = Object.freeze(['2xx', '3xx', '4xx', '5xx', 'other']);
   const NUMERIC_COLUMNS = ['id', 'status', 'duration', 'size'];
   const DATE_COLUMNS = ['clientStart', 'serverDone'];
+  /** @type {{ [Id in NetworkPlus.ColumnId]?: 'clientStartEpoch' | 'serverDoneEpoch' }} */
   const DATE_SORT_FIELDS = { clientStart: 'clientStartEpoch', serverDone: 'serverDoneEpoch' };
   const INVALID_REQUEST_EPOCH = Number.MAX_SAFE_INTEGER;
+  /** @type {NetworkPlus.TimingPhase[]} */
   const TIMING_PHASES = ['blocked', 'dns', 'connect', 'ssl', 'send', 'wait', 'receive'];
   const TIMING_PHASE_GUIDANCE = Object.freeze({
    blocked: Object.freeze({
@@ -207,7 +228,7 @@ const _NetworkPlus = (function () {
    }),
   });
   const TIMING_EVIDENCE_LIMITATION = 'Browser-observed timing phases help locate reported delay. They do not prove packet loss, cabling or RF faults, or a definitive root cause on the server.';
-  const TEST_EXTENSION_VERSION_FALLBACK = '1.21.0';
+  const TEST_EXTENSION_VERSION_FALLBACK = '1.22.0';
   const SAFE_SUPPORT_UNKNOWN = 'unknown';
   const SAFE_SUPPORT_OTHER_OS = 'Other/unknown';
   const SAFE_SUPPORT_REVIEW_NOTICE = 'This summary intentionally excludes captured traffic. Review it before posting to a public issue.';
@@ -225,6 +246,7 @@ const _NetworkPlus = (function () {
     'authorization',
     'proxyauthorization',
     'cookie',
+    'cookies',
     'setcookie',
     'password',
     'passwd',
@@ -301,6 +323,44 @@ const _NetworkPlus = (function () {
   // everywhere, and the body agrees with the copies instead of contradicting
   // them. Keep this set to keys that carry no payload value at all.
   const NON_SENSITIVE_KEY_NAMES = new Set(['operationname']);
+  // Credential names the suffix rules in isCredentialKey do not reach.
+  const CREDENTIAL_KEY_NAMES = new Set([
+    'pin',
+    'otp',
+    'totp',
+    'cvv',
+    'cvv2',
+    'cvc',
+    'pass',
+    'bearer',
+    'pan',
+    'iban',
+    'accountnumber',
+    'routingnumber',
+    'creditcard',
+    'creditcardnumber',
+    'sas',
+    'pw',
+    'psw',
+  ]);
+  // パスワード, 暗証番号, 密码, 비밀번호: the same names in other scripts.
+  // The name has to end the key: トークン数 is a count and パスワード変更 a status.
+  const LOCALIZED_CREDENTIAL_NAMES =
+    'パスワード|パスコード|パスフレーズ|暗証番号|暗証コード|秘密鍵|シークレット|トークン|認証コード|確認コード|合言葉|合い言葉|密码|密碼|口令|令牌|비밀번호|암호|토큰';
+  const LOCALIZED_CREDENTIAL_NAME_PATTERN = new RegExp('(?:' + LOCALIZED_CREDENTIAL_NAMES + ')$');
+  const TOKEN_COUNT_KEY_PATTERN =
+    /^(?:max|min|num|total|input|output|prompt|completion|cached|reasoning|used|remaining|available|audio|text|image)[a-z]*tokens$/;
+  // パスワード: hunter2, 密码="two words", 暗証番号：「…」. A quoted value runs to its closing quote.
+  const LOCALIZED_CREDENTIAL_ASSIGNMENT_PATTERN = new RegExp(
+    '((?:' + LOCALIZED_CREDENTIAL_NAMES + ')[^\\S\\r\\n]{0,4}[:=：＝][^\\S\\r\\n]{0,4})' +
+      '(?:(["\'])([^"\'\\r\\n]{1,256})\\2|([「“])([^」”\\r\\n]{1,256})[」”]|([^\\s"\'<>「“、。,;]{1,256}))',
+    'g',
+  );
+  // Keys that name a person or how to reach one. Their value is redacted in
+  // structured data; in free text only the shapes that can be recognised
+  // (an e-mail address, a card number) are.
+  const PII_KEY_PATTERN =
+    /(?:birth|birthdate|dateofbirth|dob|ssn|email|phone|mobile|address|socialsecurity|taxid|taxidentifier|nationalid|nationalidentifier|name)$/;
   const SAFE_OUTBOUND_HEADER_NAMES = new Set([
     'accept',
     'accept-encoding',
@@ -361,6 +421,7 @@ const _NetworkPlus = (function () {
   // first screen at 1280px with the details pane open, and the whole set fits
   // without horizontal scroll once the pane is closed. Match is a 36px state
   // gutter first (a ✓ chip plus one keyword chip fit without clipping).
+  /** @type {NetworkPlus.Column[]} */
   const DEFAULT_COLUMNS = [
     { id: 'match', label: 'Match', width: 36, visible: true },
     { id: 'id', label: 'ID', width: 60, visible: true },
@@ -400,12 +461,14 @@ const _NetworkPlus = (function () {
   // because planForcedVisibleColumnIds protects whatever column it points at:
   // out of the box that is ID, undroppable at every width, and changing this
   // changes which column the auto-hide may never drop.
+  /** @type {NetworkPlus.Sort} */
   const DEFAULT_SORT = { colId: 'id', direction: 'asc' };
   // Hiding a column removes the horizontal scrollbar, which can grow a
   // vertical one and take the width back. Restoring a column therefore asks
   // for more room than hiding it gave up, so the two cannot alternate.
   const AUTO_HIDE_HYSTERESIS_PX = 16;
 
+  /** @returns {{ [method: string]: boolean }} */
   const DEFAULT_METHOD_FILTERS = () => ({
     GET: true,
     POST: true,
@@ -416,8 +479,9 @@ const _NetworkPlus = (function () {
     OPTIONS: true,
   });
 
+  /** @returns {NetworkPlus.ColumnFilterRules} */
   const DEFAULT_COLUMN_FILTER_RULES = () => {
-    const rules = {};
+    const rules = /** @type {NetworkPlus.ColumnFilterRules} */ ({});
     for (const col of DEFAULT_COLUMNS) {
       rules[col.id] = {
         op: NUMERIC_COLUMNS.indexOf(col.id) > -1 ? 'equals' : 'contains',
@@ -427,6 +491,7 @@ const _NetworkPlus = (function () {
     return rules;
   };
 
+  /** @returns {NetworkPlus.SearchScope} */
   const DEFAULT_SEARCH_SCOPE = () => ({
     url: true,
     reqBody: true,
@@ -435,6 +500,7 @@ const _NetworkPlus = (function () {
     resHeaders: true,
   });
 
+  /** @returns {NetworkPlus.SearchOptions} */
   const DEFAULT_SEARCH_OPTIONS = () => ({
     caseSensitive: false,
     regex: false,
@@ -471,7 +537,10 @@ const _NetworkPlus = (function () {
   // ============================================================
   // Section 2: DOM Helpers
   // ============================================================
-  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $ = /** @type {NetworkPlus.ElementQuery} */ (
+    (/** @type {string} */ sel, /** @type {ParentNode | null | undefined} */ root) => (root || document).querySelector(sel)
+  );
+  /** @type {(selector: string, root?: ParentNode | null) => HTMLElement[]} */
   const $all = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
   function getMatchMediaApi() {
@@ -481,6 +550,10 @@ const _NetworkPlus = (function () {
   }
 
   let statusGeneration = 0;
+  /**
+   * @param {string} t
+   * @param {boolean} [forceAnnouncement]
+   */
   function setStatus(t, forceAnnouncement) {
     statusGeneration += 1;
     const el = $('#statusText');
@@ -525,7 +598,9 @@ const _NetworkPlus = (function () {
     }, RETENTION_ANNOUNCE_MS);
   }
 
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let dataSafetyAnnouncementTimer = null;
+  /** @param {string} text */
   function queueDataSafetyAnnouncement(text) {
     if (dataSafetyAnnouncementTimer) clearTimeout(dataSafetyAnnouncementTimer);
     dataSafetyAnnouncementTimer = setTimeout(() => {
@@ -534,7 +609,9 @@ const _NetworkPlus = (function () {
     }, DATA_SAFETY_ANNOUNCE_MS);
   }
 
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let copyFeedbackTimer = null;
+  /** @param {string} message */
   function showCopyFeedback(message) {
     const toast = $('#copyToast');
     if (!toast) return;
@@ -546,6 +623,14 @@ const _NetworkPlus = (function () {
     }, COPY_FEEDBACK_DURATION_MS);
   }
 
+  // #region typed: clipboard writer
+  /**
+   * The only function that writes to the clipboard.
+   *
+   * @param {NetworkPlus.OutboundText} text
+   * @param {string} message
+   * @returns {Promise<boolean>} Whether the text was copied.
+   */
   function writeClipboardPayload(text, message) {
     return Promise.resolve()
       .then(() => navigator.clipboard.writeText(text))
@@ -562,6 +647,7 @@ const _NetworkPlus = (function () {
         return false;
       });
   }
+  // #endregion typed: clipboard writer
 
   let pendingFullOutboundAction = null;
   let dataSafetyDialogTrigger = null;
@@ -782,6 +868,7 @@ const _NetworkPlus = (function () {
   // same chain the row context menu uses, so no close path strands keyboard
   // focus on <body>.
   function focusRowOrGridFallback(rowId) {
+    if (gridWindow) paintGridRow(findGridRowById(gridWindow.rows, rowId));
     const row = rowId ? document.querySelector('tbody tr[data-row-id="' + rowId + '"]') : null;
     const target = row || document.querySelector('tbody tr[data-row-id]');
     if (target) {
@@ -862,6 +949,11 @@ const _NetworkPlus = (function () {
   // ============================================================
   // Section 3: Pure Utility Functions (testable)
   // ============================================================
+  /**
+   * @param {string} outlineWidth
+   * @param {string} outlineOffset
+   * @returns {number}
+   */
   function calculateExternalOutlineFootprint(outlineWidth, outlineOffset) {
     const width = Number.parseFloat(outlineWidth);
     if (!Number.isFinite(width) || width <= 0) return 0;
@@ -869,6 +961,16 @@ const _NetworkPlus = (function () {
     return Math.max(0, width + (Number.isFinite(offset) ? offset : 0));
   }
 
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {number} popupWidth
+   * @param {number} popupHeight
+   * @param {number} viewportWidth
+   * @param {number} viewportHeight
+   * @param {number} [margin]
+   * @returns {{ left: number, top: number, maxWidth: number, maxHeight: number }}
+   */
   function clampPopupPosition(x, y, popupWidth, popupHeight, viewportWidth, viewportHeight, margin) {
     const edge = Number.isFinite(margin) && margin >= 0 ? margin : POPUP_VIEWPORT_MARGIN;
     const viewportW = Number.isFinite(viewportWidth) ? Math.max(0, viewportWidth) : 0;
@@ -889,6 +991,12 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {number} pointerPosition
+   * @param {number} totalSize
+   * @param {boolean} isNarrow
+   * @returns {NetworkPlus.MainSplit | null} Null when a pane would get too small.
+   */
   function calculateMainSplit(pointerPosition, totalSize, isNarrow) {
     if (!Number.isFinite(pointerPosition) || !Number.isFinite(totalSize) || totalSize <= RESIZER_WIDTH) {
       return null;
@@ -907,6 +1015,14 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {number} currentPrimarySize
+   * @param {number} totalSize
+   * @param {boolean} isNarrow
+   * @param {string} key
+   * @param {boolean} largeStep
+   * @returns {NetworkPlus.MainSplit | null}
+   */
   function adjustMainSplitByKeyboard(currentPrimarySize, totalSize, isNarrow, key, largeStep) {
     const negativeKey = isNarrow ? 'ArrowUp' : 'ArrowLeft';
     const positiveKey = isNarrow ? 'ArrowDown' : 'ArrowRight';
@@ -916,6 +1032,11 @@ const _NetworkPlus = (function () {
     return calculateMainSplit(currentPrimarySize + delta, totalSize, isNarrow);
   }
 
+  /**
+   * @param {number} primarySize
+   * @param {number} totalSize
+   * @returns {NetworkPlus.InspectorSplit | null} Null when a half would get too small.
+   */
   function calculateInspectorSplit(primarySize, totalSize) {
     if (!Number.isFinite(primarySize) || !Number.isFinite(totalSize) || totalSize <= INSPECTOR_DIVIDER_HEIGHT) {
       return null;
@@ -931,6 +1052,13 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {number} currentRequestSize
+   * @param {number} totalSize
+   * @param {string} key
+   * @param {boolean} largeStep
+   * @returns {NetworkPlus.InspectorSplit | null}
+   */
   function adjustInspectorSplitByKeyboard(currentRequestSize, totalSize, key, largeStep) {
     if (key !== 'ArrowUp' && key !== 'ArrowDown') return null;
     const step = largeStep ? KEYBOARD_RESIZE_LARGE_STEP : KEYBOARD_RESIZE_STEP;
@@ -940,9 +1068,14 @@ const _NetworkPlus = (function () {
 
   // Pure: which half is collapsed after its label is clicked. Only one half
   // may be collapsed at a time, so collapsing the second re-expands the first.
+  /**
+   * @param {NetworkPlus.InspectorHalf | null | undefined} collapsedHalf
+   * @param {string} clickedHalf
+   * @returns {NetworkPlus.InspectorHalf | null}
+   */
   function planInspectorCollapse(collapsedHalf, clickedHalf) {
     if (!INSPECTOR_HALVES.includes(clickedHalf)) return collapsedHalf || null;
-    return collapsedHalf === clickedHalf ? null : clickedHalf;
+    return collapsedHalf === clickedHalf ? null : /** @type {NetworkPlus.InspectorHalf} */ (clickedHalf);
   }
 
   // Pure: what a layout change should do with the halves' inline heights.
@@ -953,6 +1086,15 @@ const _NetworkPlus = (function () {
   // panel.css) is checked first and wins over everything: there the stylesheet
   // owns both heights, and an inline px height would out-rank its height:auto
   // and paint the request half straight through the response section.
+  /**
+   * @param {{
+   *   columnMode: boolean,
+   *   wasColumnMode: boolean,
+   *   collapsedHalf: NetworkPlus.InspectorHalf | null,
+   *   hasInlineHeight: boolean,
+   * }} state
+   * @returns {'clear' | 'restore' | 'rescale' | 'none'}
+   */
   function planInspectorSplitApplication(state) {
     if (state.columnMode) return 'clear';
     if (state.wasColumnMode) return 'restore';
@@ -963,18 +1105,36 @@ const _NetworkPlus = (function () {
   // Pure: the persisted split shape. Anything outside the allow-list (a
   // percent that leaves no room for either pane, an unknown half) degrades
   // to the default so a hand-edited or stale entry cannot wedge the pane.
+  /**
+   * @param {unknown} raw
+   * @returns {NetworkPlus.InspectorSplitPref}
+   */
   function normalizeInspectorSplitPref(raw) {
-    const source = raw && typeof raw === 'object' ? raw : {};
+    const source = /** @type {{ percent?: unknown, collapsed?: unknown }} */ (
+      raw && typeof raw === 'object' ? raw : {}
+    );
     const percent = Number(source.percent);
     return {
       percent: Number.isFinite(percent) && percent > 0 && percent < 100 ? Math.round(percent) : null,
-      collapsed: INSPECTOR_HALVES.includes(source.collapsed) ? source.collapsed : null,
+      collapsed: INSPECTOR_HALVES.includes(source.collapsed)
+        ? /** @type {NetworkPlus.InspectorHalf} */ (source.collapsed)
+        : null,
     };
   }
 
   // Pure: the row-state classes createTableRow stamps on a <tr>. The primary
   // selection, a multi-selection, a manual highlight, and a search hit each
   // carry their own look; the current hit adds the keyword-coloured ring.
+  /**
+   * @param {{
+   *   primary?: boolean,
+   *   multi?: boolean,
+   *   highlightColor?: string | null,
+   *   searchColorIdx?: number | null,
+   *   searchCurrent?: boolean,
+   * }} rowState
+   * @returns {string[]}
+   */
   function planRowStateClasses(rowState) {
     const classes = [];
     if (rowState.primary) classes.push('selected');
@@ -990,6 +1150,12 @@ const _NetworkPlus = (function () {
   // Pure: the status text to write when the details pane reopens. Only the
   // "closed" notice is replaced, and only by what it displaced; any other
   // message (a sample-capture summary, a copy result) stays untouched.
+  /**
+   * @param {string | null} currentText
+   * @param {string[] | null} closedTexts
+   * @param {string | undefined} savedText
+   * @returns {string | null} Null when the status has to stay as it is.
+   */
   function planDetailsReopenStatus(currentText, closedTexts, savedText) {
     if (!Array.isArray(closedTexts) || !closedTexts.includes(currentText)) return null;
     return typeof savedText === 'string' ? savedText : '';
@@ -999,6 +1165,10 @@ const _NetworkPlus = (function () {
   // the parts a row lacks left out. Reopening the pane by selecting a row
   // answers "select a request to reopen" with that row, so the bar describes
   // the new selection instead of replaying the message the notice displaced.
+  /**
+   * @param {Partial<NetworkPlus.RequestRow> | null | undefined} row
+   * @returns {string}
+   */
   function planRowSelectionStatus(row) {
     const source = row || {};
     const summary = planDetailsSummary(source);
@@ -1011,11 +1181,21 @@ const _NetworkPlus = (function () {
     return parts.join(' · ');
   }
 
+  /**
+   * @param {number} width
+   * @returns {number}
+   */
   function clampColumnWidth(width) {
     const numericWidth = Number.isFinite(width) ? width : DEFAULT_COL_WIDTH;
     return Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, Math.round(numericWidth)));
   }
 
+  /**
+   * @param {number} currentWidth
+   * @param {string} key
+   * @param {boolean} largeStep
+   * @returns {number | null}
+   */
   function adjustColumnWidth(currentWidth, key, largeStep) {
     if (key !== 'ArrowLeft' && key !== 'ArrowRight') return null;
     const step = largeStep ? KEYBOARD_RESIZE_LARGE_STEP : KEYBOARD_RESIZE_STEP;
@@ -1023,6 +1203,10 @@ const _NetworkPlus = (function () {
   }
 
   // 1 = never auto-hidden, 2 = dropped after 3, 3 = dropped first.
+  /**
+   * @param {NetworkPlus.ColumnId} colId
+   * @returns {1 | 2 | 3}
+   */
   function columnAutoHidePriority(colId) {
     if (COLUMN_PRIORITY_1_IDS.includes(colId)) return 1;
     if (COLUMN_PRIORITY_2_DROP_ORDER.includes(colId)) return 2;
@@ -1032,6 +1216,11 @@ const _NetworkPlus = (function () {
   // The width a column still needs once Path has given up everything it may.
   // The fit test runs on these, not on the stored widths, so a narrow wrap
   // squeezes Path first and only then starts dropping columns.
+  /**
+   * @param {Pick<NetworkPlus.Column, 'id' | 'width'> | null | undefined} column
+   * @param {boolean} [compactIdentity]
+   * @returns {number}
+   */
   function minRenderedColumnWidth(column, compactIdentity = false) {
     const width = clampColumnWidth(column ? column.width : DEFAULT_COL_WIDTH);
     const pathFloor = compactIdentity ? COMPACT_PATH_MIN_WIDTH : ELASTIC_PATH_MIN_WIDTH;
@@ -1041,9 +1230,15 @@ const _NetworkPlus = (function () {
   // Pure: which of the reader's visible columns have to step aside for the
   // wrap to fit. Never mutates a column and never looks at the DOM, so the
   // whole policy is testable against a width matrix without a browser.
-  // options: { pinnedIds, keepIds, previousHiddenIds, hysteresis }.
+  /**
+   * @param {NetworkPlus.Column[] | null | undefined} columns
+   * @param {number} wrapWidth
+   * @param {NetworkPlus.AutoHideOptions | null} [options]
+   * @returns {NetworkPlus.ColumnId[]}
+   */
   function planAutoHiddenColumns(columns, wrapWidth, options) {
     const opts = options || {};
+    /** @param {NetworkPlus.ColumnIds | undefined} value */
     const toSet = (value) => (value instanceof Set ? value : new Set(Array.isArray(value) ? value : []));
     const pinnedIds = toSet(opts.pinnedIds);
     const keepIds = toSet(opts.keepIds);
@@ -1054,6 +1249,10 @@ const _NetworkPlus = (function () {
     if (!Number.isFinite(wrapWidth) || wrapWidth <= 0) return [];
     // The reader's own pick and the two forced-visible sets are off limits;
     // everything else queues up in drop order.
+    /**
+     * @param {NetworkPlus.Column} column
+     * @param {number} index
+     */
     const dropRank = (column, index) => {
       const tier = columnAutoHidePriority(column.id);
       const listed = tier === 2
@@ -1072,6 +1271,7 @@ const _NetworkPlus = (function () {
       .sort((a, b) => a.rank - b.rank)
       .map((entry) => entry.column);
     let remaining = visibleColumns.reduce((sum, column) => sum + minRenderedColumnWidth(column, compactIdentity), 0);
+    /** @type {NetworkPlus.ColumnId[]} */
     const hiddenIds = [];
     for (const column of candidates) {
       const budget = previousHiddenIds.has(column.id) ? wrapWidth - hysteresis : wrapWidth;
@@ -1097,7 +1297,15 @@ const _NetworkPlus = (function () {
   // resizingColId is the column under an active keyboard resize. Dropping it
   // ends the gesture and strands the focus that was stepping its width, which
   // is the opposite of what the re-plan after a keyed step is for.
+  /**
+   * @param {NetworkPlus.Sort | null | undefined} sort
+   * @param {NetworkPlus.SearchKeyword[] | null | undefined} searchKeywords
+   * @param {NetworkPlus.ColumnId | null} [resizingColId]
+   * @param {Partial<NetworkPlus.SearchOptions>} [searchOptions]
+   * @returns {NetworkPlus.ColumnId[]}
+   */
   function planForcedVisibleColumnIds(sort, searchKeywords, resizingColId, searchOptions) {
+    /** @type {NetworkPlus.ColumnId[]} */
     const forcedIds = [];
     if (hasActiveSearchKeywords(searchKeywords, searchOptions)) forcedIds.push('match');
     const sortColId = sort && sort.direction ? sort.colId : null;
@@ -1112,10 +1320,15 @@ const _NetworkPlus = (function () {
   // builds a new one, and a flag cleared by the old element's own blur would
   // depend on whether that blur arrives before or after the new separator
   // takes the focus. Nothing orders those two.
+  /**
+   * @param {Element | null} activeElement
+   * @returns {NetworkPlus.ColumnId | null}
+   */
   function findKeyboardResizeColumnId(activeElement) {
     if (!activeElement || !activeElement.classList || !activeElement.classList.contains('col-resizer')) return null;
+    /** @type {HTMLElement | null} */
     const header = activeElement.closest ? activeElement.closest('th[data-col-id]') : null;
-    return header && header.dataset ? header.dataset.colId || null : null;
+    return /** @type {NetworkPlus.ColumnId | null} */ (header && header.dataset ? header.dataset.colId || null : null);
   }
 
   // Pure: where a header's focus goes when its own column is no longer
@@ -1124,6 +1337,12 @@ const _NetworkPlus = (function () {
   // and the reader loses their place in the grid entirely. The neighbour to
   // the right is the column that took the missing one's place on screen;
   // with nothing painted to the right, the nearest one to the left does.
+  /**
+   * @param {NetworkPlus.Column[] | null | undefined} columns
+   * @param {string} colId
+   * @param {NetworkPlus.ColumnIds} paintedIds
+   * @returns {NetworkPlus.ColumnId | null}
+   */
   function planHeaderFocusFallbackId(columns, colId, paintedIds) {
     if (!Array.isArray(columns)) return null;
     const painted = paintedIds instanceof Set ? paintedIds : new Set(Array.isArray(paintedIds) ? paintedIds : []);
@@ -1138,6 +1357,13 @@ const _NetworkPlus = (function () {
     return null;
   }
 
+  /**
+   * @param {Pick<NetworkPlus.Column, 'id' | 'visible'>[] | null | undefined} columns
+   * @param {string} colId
+   * @param {number} direction -1 is to the left, 1 to the right.
+   * @param {NetworkPlus.ColumnIds} [hiddenIds]
+   * @returns {NetworkPlus.ColumnId | null}
+   */
   function getAdjacentVisibleColumnId(columns, colId, direction, hiddenIds) {
     if (!Array.isArray(columns) || (direction !== -1 && direction !== 1)) return null;
     const skipped = hiddenIds instanceof Set ? hiddenIds : new Set(Array.isArray(hiddenIds) ? hiddenIds : []);
@@ -1151,6 +1377,12 @@ const _NetworkPlus = (function () {
       : null;
   }
 
+  /**
+   * @param {number} currentIndex
+   * @param {number} itemCount
+   * @param {string} key
+   * @returns {number} -1 when the menu is empty.
+   */
   function getNextMenuItemIndex(currentIndex, itemCount, key) {
     if (itemCount <= 0) return -1;
     const index = currentIndex >= 0 && currentIndex < itemCount ? currentIndex : 0;
@@ -1161,6 +1393,11 @@ const _NetworkPlus = (function () {
     return index;
   }
 
+  /**
+   * @param {NetworkPlus.Sort | null | undefined} sort
+   * @param {NetworkPlus.ColumnId} colId
+   * @returns {'none' | 'ascending' | 'descending'}
+   */
   function getAriaSortValue(sort, colId) {
     if (!sort || sort.colId !== colId) return 'none';
     if (sort.direction === 'asc') return 'ascending';
@@ -1168,6 +1405,11 @@ const _NetworkPlus = (function () {
     return 'none';
   }
 
+  /**
+   * @param {NetworkPlus.ShortcutEvent | null | undefined} event
+   * @param {string} platform
+   * @returns {boolean}
+   */
   function isClearNetworkLogShortcut(event, platform) {
     if (!event || typeof event.key !== 'string') return false;
     if (event.repeat === true || event.isComposing === true) return false;
@@ -1182,6 +1424,11 @@ const _NetworkPlus = (function () {
   // Panel-scoped: key events inside the DevTools panel iframe never reach
   // the DevTools application document, so the chord cannot collide with
   // DevTools' own bindings.
+  /**
+   * @param {NetworkPlus.ShortcutEvent | null | undefined} event
+   * @param {string} platform
+   * @returns {boolean}
+   */
   function isPopoutShortcut(event, platform) {
     if (!event || typeof event.key !== 'string') return false;
     if (event.repeat === true || event.isComposing === true) return false;
@@ -1193,6 +1440,10 @@ const _NetworkPlus = (function () {
       : key === 'm' && event.ctrlKey === true && event.metaKey !== true;
   }
 
+  /**
+   * @param {number | null | undefined} bytes
+   * @returns {string}
+   */
   function fmtBytes(bytes) {
     if (bytes == null || isNaN(bytes)) return '';
     const units = ['B', 'KB', 'MB', 'GB'];
@@ -1205,6 +1456,10 @@ const _NetworkPlus = (function () {
     return (v < 10 && i > 0 ? v.toFixed(1) : v.toFixed(0)) + ' ' + units[i];
   }
 
+  /**
+   * @param {number | null | undefined} ms
+   * @returns {string}
+   */
   function fmtTime(ms) {
     if (ms == null || isNaN(ms)) return '';
     return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(2) + ' s';
@@ -1215,6 +1470,7 @@ const _NetworkPlus = (function () {
   // response._fetchedViaServiceWorker is true when a service worker answered.
   // The order follows the DevTools Size column. A request the worker made
   // itself is an entry of its own.
+  /** @type {Record<Exclude<NetworkPlus.ServedFrom, ''>, { tag: UiTextKey, label: UiTextKey, title: UiTextKey }>} */
   const SERVED_FROM_TEXT_KEYS = {
     memory: { tag: 'sizeServedFromMemoryTag', label: 'sizeServedFromMemory', title: 'sizeServedFromMemoryTitle' },
     disk: { tag: 'sizeServedFromDiskTag', label: 'sizeServedFromDisk', title: 'sizeServedFromDiskTitle' },
@@ -1225,10 +1481,20 @@ const _NetworkPlus = (function () {
     },
   };
 
+  /**
+   * @param {NetworkPlus.ServedFrom | null | undefined} value
+   * @returns {NetworkPlus.ServedFrom}
+   */
   function normalizeServedFrom(value) {
-    return Object.prototype.hasOwnProperty.call(SERVED_FROM_TEXT_KEYS, value) ? value : '';
+    return Object.prototype.hasOwnProperty.call(SERVED_FROM_TEXT_KEYS, /** @type {string} */ (value))
+      ? /** @type {NetworkPlus.ServedFrom} */ (value)
+      : '';
   }
 
+  /**
+   * @param {NetworkPlus.CapturedEntry | null | undefined} entry
+   * @returns {NetworkPlus.ServedFrom}
+   */
   function getRequestServedFrom(entry) {
     const fromCache = entry && entry._fromCache;
     if (fromCache === 'memory') return 'memory';
@@ -1237,15 +1503,27 @@ const _NetworkPlus = (function () {
   }
 
   // The Chrome HAR fields again, for exports and the pop-out mirror.
+  /**
+   * @param {unknown} servedFrom
+   * @returns {{ _fromCache?: NetworkPlus.HarCacheSource }}
+   */
   function toHarFromCache(servedFrom) {
     return servedFrom === 'memory' || servedFrom === 'disk' ? { _fromCache: servedFrom } : {};
   }
 
+  /**
+   * @param {unknown} servedFrom
+   * @returns {{ _fetchedViaServiceWorker?: boolean }}
+   */
   function toHarServiceWorkerFlag(servedFrom) {
     return servedFrom === 'service-worker' ? { _fetchedViaServiceWorker: true } : {};
   }
 
   // Copies and comparisons are English like the rest of their text.
+  /**
+   * @param {{ servedFrom?: NetworkPlus.ServedFrom, size?: number } | null | undefined} row
+   * @returns {string}
+   */
   function formatRowSizeText(row) {
     const servedFrom = normalizeServedFrom(row && row.servedFrom);
     const size = fmtBytes(row && row.size);
@@ -1253,6 +1531,10 @@ const _NetworkPlus = (function () {
   }
 
   // The status bar counts what came over the network.
+  /**
+   * @param {{ servedFrom?: NetworkPlus.ServedFrom, size?: number }} row
+   * @returns {number}
+   */
   function getTransferredBytes(row) {
     return normalizeServedFrom(row.servedFrom) ? 0 : row.size || 0;
   }
@@ -1264,6 +1546,10 @@ const _NetworkPlus = (function () {
   // https://cdn.example/uuid), which is the URL the browser never requested.
   // Naming the scheme as the domain keeps the row honest and, unlike a blank,
   // gives the domain summary and the domain filters something to group on.
+  /**
+   * @param {string} url
+   * @returns {{ domain: string, path: string }}
+   */
   function extractUrlParts(url) {
     try {
       const u = new URL(url);
@@ -1277,6 +1563,7 @@ const _NetworkPlus = (function () {
   // Element ids the panel mints for aria-controls pairs. A counter, not a
   // random string, so the same render produces the same document twice.
   let domIdCounter = 0;
+  /** @returns {string} */
   function nextDomId() {
     domIdCounter += 1;
     return String(domIdCounter);
@@ -1291,6 +1578,7 @@ const _NetworkPlus = (function () {
   // hash reconstructs the URL. URL.host drops any credentials, so a row built
   // from host alone rendered — and copied — 'https://creds.example.test/vault'
   // for a request made as 'https://alice:s3cret@creds.example.test/vault'.
+  /** @param {string | null | undefined} url */
   function splitUrlForTitle(url) {
     const raw = String(url == null ? '' : url);
     try {
@@ -1318,6 +1606,13 @@ const _NetworkPlus = (function () {
   // The largest n in [0, max] whose candidate still measures inside `budget`,
   // or 0 when none does. Every caller builds a candidate that only grows with
   // n, so a bisection is exact and needs no retry.
+  /**
+   * @param {number} max
+   * @param {(length: number) => string} build
+   * @param {(text: string) => number} measure
+   * @param {number} budget
+   * @returns {number}
+   */
   function longestFittingLength(max, build, measure, budget) {
     let low = 0;
     let high = Math.max(0, max);
@@ -1339,6 +1634,12 @@ const _NetworkPlus = (function () {
   // fits at all and the head gives way instead. The result is total: it is
   // either the pathname itself or a string carrying a '…', so the header can
   // never assert a URL the request did not have.
+  /**
+   * @param {string} pathname
+   * @param {number} budget
+   * @param {(text: string) => number} measure
+   * @returns {string}
+   */
   function planTitlePathText(pathname, budget, measure) {
     const text = String(pathname == null ? '' : pathname);
     const limit = Number(budget) || 0;
@@ -1364,6 +1665,10 @@ const _NetworkPlus = (function () {
   // Values without whitespace can only wrap where the renderer is told to;
   // splitting after & ; / lets wrapped lines start at the delimiters instead
   // of mid-token. Text with whitespace already has natural break points.
+  /**
+   * @param {string | null | undefined} text
+   * @returns {string[]}
+   */
   function splitAtDelimiters(text) {
     const value = String(text == null ? '' : text);
     if (!value || /\s/.test(value) || !/[&;/]/.test(value)) return [value];
@@ -1383,11 +1688,16 @@ const _NetworkPlus = (function () {
   // A list may break after its commas, so a long one wraps as a list instead
   // of running past the pane. Two items read as one datum and stay whole, and
   // text that already has whitespace has break points of its own.
+  /**
+   * @param {string | null | undefined} text
+   * @returns {string[]}
+   */
   function splitCommaList(text) {
     const value = String(text == null ? '' : text);
     if (!value || /\s/.test(value)) return [value];
     const items = value.split(',');
     if (items.length < 3) return [value];
+    /** @type {string[]} */
     const segments = [];
     items.forEach((item, index) => {
       if (index < items.length - 1) segments.push(item + ',');
@@ -1399,6 +1709,10 @@ const _NetworkPlus = (function () {
   // Percent-encoding is how a URL carries a value, not how a reader reads one.
   // The decode is guarded: an isolated '%' makes decodeURIComponent throw, and
   // the token as captured is then the only honest thing to show.
+  /**
+   * @param {string | null | undefined} value
+   * @returns {string}
+   */
   function decodeQueryValue(value) {
     const raw = String(value == null ? '' : value);
     if (raw.indexOf('%') === -1 && raw.indexOf('+') === -1) return raw;
@@ -1428,6 +1742,7 @@ const _NetworkPlus = (function () {
   // itself as 'https://cb.example.test/return': an address the request never
   // used, with nothing on screen saying so. When the parts cannot spell the
   // source back, the caller renders `raw` and the reader sees the token.
+  /** @param {string} url */
   function planSegmentedUrl(url) {
     const parts = splitUrlForTitle(url);
     const raw = String(url == null ? '' : url);
@@ -1465,6 +1780,10 @@ const _NetworkPlus = (function () {
   // Two named pairs at minimum, so a lone 'a=b' is just a value with an '='.
   const NESTED_QUERY_VALUE_RE = /^[\w.-]+=[^&]*(&[\w.-]+=[^&]*)+$/;
 
+  /**
+   * @param {string | null | undefined} value
+   * @returns {boolean}
+   */
   function isNestedQueryValue(value) {
     return NESTED_QUERY_VALUE_RE.test(String(value == null ? '' : value));
   }
@@ -1472,6 +1791,10 @@ const _NetworkPlus = (function () {
   // The pairs inside such a value, decoded once more: the Query tab's values
   // arrive already decoded by searchParams, so what is nested inside them
   // carries a second layer of encoding.
+  /**
+   * @param {string} value
+   * @returns {NetworkPlus.NamedValue[]}
+   */
   function parseNestedQueryValue(value) {
     if (!isNestedQueryValue(value)) return [];
     return String(value)
@@ -1484,6 +1807,10 @@ const _NetworkPlus = (function () {
 
   // A value that is an absolute http(s) address — a redirect target, a
   // callback, a beacon — earns the segmented rendering the URL row uses.
+  /**
+   * @param {string | null | undefined} value
+   * @returns {boolean}
+   */
   function isAbsoluteHttpUrl(value) {
     try {
       const parsed = new URL(String(value == null ? '' : value));
@@ -1495,6 +1822,7 @@ const _NetworkPlus = (function () {
 
   const KV_CLAMP_CHARS = 240;
 
+  /** @param {string | null | undefined} value */
   function planKvValue(value) {
     const text = value == null ? '' : String(value);
     return {
@@ -1519,6 +1847,11 @@ const _NetworkPlus = (function () {
   ]);
   const MONO_VALUE_MIN_CHARS = 40;
 
+  /**
+   * @param {string | null | undefined} key
+   * @param {string | null | undefined} value
+   * @returns {boolean}
+   */
   function isMonoValue(key, value) {
     const normalizedKey = normalizeSensitiveKey(String(key == null ? '' : key).replace(/\s*#\d+$/, ''));
     if (normalizedKey && MONO_VALUE_KEYS.has(normalizedKey)) return true;
@@ -1529,6 +1862,7 @@ const _NetworkPlus = (function () {
   // One line of response facts the tabs never hide: status, media type, size,
   // duration, protocol, GraphQL operation, and the one header that explains
   // the status (Retry-After, Location, or the WWW-Authenticate scheme).
+  /** @param {Partial<NetworkPlus.RequestRow> | null | undefined} row */
   function planDetailsSummary(row) {
     const source = row || {};
     const status = Number(source.status);
@@ -1537,6 +1871,7 @@ const _NetworkPlus = (function () {
     const responseHeaders = Array.isArray(source.responseHeaders) ? source.responseHeaders : [];
     const contentTypeHeader = getHeaderValue(responseHeaders, 'content-type').split(';')[0].trim();
     const rowType = source.type && source.type !== 'x-unknown' ? String(source.type) : '';
+    /** @type {NetworkPlus.NamedValue | null} */
     let chip = null;
     if (hasStatus) {
       if (status === 429 || status === 503) {
@@ -1581,19 +1916,40 @@ const _NetworkPlus = (function () {
     );
   }
 
+  const INITIATOR_STACK_MAX_DEPTH = 8;
+  const INITIATOR_URL_MAX_CHARS = 8192;
+
+  // The newest frame that names a script. A timer or promise callback can
+  // start with frames that have no URL; its asynchronous parent then does.
+  function findInitiatorFrame(stack) {
+    let current = stack;
+    for (let depth = 0; current && depth < INITIATOR_STACK_MAX_DEPTH; depth++) {
+      const frames = Array.isArray(current.callFrames) ? current.callFrames : [];
+      const frame = frames.find((candidate) => candidate && typeof candidate.url === 'string' && candidate.url &&
+        candidate.url.length <= INITIATOR_URL_MAX_CHARS);
+      if (frame) return frame;
+      current = current.parent;
+    }
+    return null;
+  }
+
   function formatInitiator(initiator) {
     if (!initiator) return { text: '(unknown)', typeLabel: '' };
     switch (initiator.type) {
       case 'parser':
-        return { text: 'HTML Parser', typeLabel: 'HTML' };
-      case 'script':
-        if (initiator.stack && initiator.stack.callFrames && initiator.stack.callFrames.length > 0) {
-          const frame = initiator.stack.callFrames[0];
-          const fileName = frame.url.substring(frame.url.lastIndexOf('/') + 1) || '(internal)';
-          const text = 'JS: ' + fileName + ':' + frame.lineNumber;
-          return { text, url: frame.url, lineNumber: frame.lineNumber, typeLabel: 'JS' };
-        }
-        return { text: 'JavaScript', typeLabel: 'JS' };
+        return {
+          text: 'HTML Parser',
+          typeLabel: 'HTML',
+          ...(isAbsoluteHttpUrl(initiator.url) && initiator.url.length <= INITIATOR_URL_MAX_CHARS ? { url: initiator.url, lineNumber: initiator.lineNumber || 0 } : {}),
+        };
+      case 'script': {
+        const frame = findInitiatorFrame(initiator.stack);
+        if (!frame) return { text: 'JavaScript', typeLabel: 'JS' };
+        const path = frame.url.split(/[?#]/)[0];
+        const fileName = path.substring(path.lastIndexOf('/') + 1) || '(internal)';
+        const text = 'JS: ' + fileName + ':' + frame.lineNumber;
+        return { text, url: frame.url, lineNumber: frame.lineNumber, typeLabel: 'JS' };
+      }
       case 'preload':
         return { text: 'Preload', typeLabel: 'Preload' };
       case 'preflight':
@@ -1603,6 +1959,46 @@ const _NetworkPlus = (function () {
       default:
         return { text: initiator.type || '(unknown)', typeLabel: initiator.type || '' };
     }
+  }
+
+  // The initiator types of a HAR and the label each has on a row.
+  const HAR_INITIATOR_LABELS = {
+    parser: 'HTML',
+    script: 'JS',
+    preload: 'Preload',
+    preflight: 'CORS',
+    SignedExchange: 'SXG',
+    other: 'other',
+  };
+  // Chromium's resource types. Anything else in a HAR is not kept.
+  const HAR_RESOURCE_TYPES = new Set([
+    'document', 'stylesheet', 'image', 'media', 'font', 'script', 'texttrack', 'xhr', 'fetch', 'prefetch',
+    'eventsource', 'websocket', 'webtransport', 'manifest', 'signed-exchange', 'ping', 'csp-violation-report',
+    'preflight', 'webbundle', 'other',
+  ]);
+
+  function createHarInitiator(type, url, lineNumber) {
+    if (typeof url !== 'string' || url.length > INITIATOR_URL_MAX_CHARS || !isAbsoluteHttpUrl(url)) return { type };
+    const location = { url, lineNumber: Number.isSafeInteger(lineNumber) && lineNumber >= 0 ? lineNumber : 0 };
+    return type === 'script' ? { type, stack: { callFrames: [location] } } : { type, ...location };
+  }
+
+  // Keep the type and one http(s) location. Function names, script IDs and the
+  // rest of the stack describe the page's code and no rule reads them.
+  function normalizeHarInitiator(source) {
+    if (!isRecord(source) || !Object.prototype.hasOwnProperty.call(HAR_INITIATOR_LABELS, source.type)) return null;
+    const location = (source.type === 'script' && findInitiatorFrame(source.stack)) || source;
+    return createHarInitiator(source.type, location.url, location.lineNumber);
+  }
+
+  function toHarInitiator(initiator) {
+    const label = initiator ? initiator.typeLabel : '';
+    const type = Object.keys(HAR_INITIATOR_LABELS).find((key) => HAR_INITIATOR_LABELS[key] === label);
+    return type ? { _initiator: createHarInitiator(type, initiator.url, initiator.lineNumber) } : {};
+  }
+
+  function toHarResourceType(type) {
+    return HAR_RESOURCE_TYPES.has(type) ? { _resourceType: type } : {};
   }
 
   function parseQueryString(url) {
@@ -1618,6 +2014,10 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {{ responseHeaders?: NetworkPlus.NamedValue[], type?: string }} row
+   * @returns {string}
+   */
   function guessMimeType(row) {
     const rh = row.responseHeaders || [];
     for (let i = 0; i < rh.length; i++) {
@@ -1628,6 +2028,10 @@ const _NetworkPlus = (function () {
     return row.type || 'application/octet-stream';
   }
 
+  /**
+   * @param {NetworkPlus.NamedValue[] | null | undefined} arr
+   * @returns {NetworkPlus.NamedValue[]}
+   */
   function toHarHeaders(arr) {
     const out = [];
     if (arr) {
@@ -1639,16 +2043,31 @@ const _NetworkPlus = (function () {
     return out;
   }
 
+  /**
+   * @param {number} totalRowCount
+   * @param {number} visibleRowCount
+   * @returns {'capture' | 'filtered' | 'hidden'}
+   */
   function getEmptyStateMode(totalRowCount, visibleRowCount) {
     if (!Number.isFinite(totalRowCount) || totalRowCount <= 0) return 'capture';
     if (!Number.isFinite(visibleRowCount) || visibleRowCount <= 0) return 'filtered';
     return 'hidden';
   }
 
+  /**
+   * @param {number} totalRowCount
+   * @param {number} visibleRowCount
+   * @returns {number}
+   */
   function getGridControlTabIndex(totalRowCount, visibleRowCount) {
     return getEmptyStateMode(totalRowCount, visibleRowCount) === 'capture' ? -1 : 0;
   }
 
+  /**
+   * @param {{ active: boolean, paused: boolean, previousPaused: boolean, rowCount: number }} currentState
+   * @param {'enter' | 'exit'} action
+   * @returns {{ active: boolean, paused: boolean, previousPaused: boolean, changed: boolean }}
+   */
   function planSampleCaptureTransition(currentState, action) {
     const current = currentState || {};
     const active = current.active === true;
@@ -1668,6 +2087,10 @@ const _NetworkPlus = (function () {
     return { active, paused, previousPaused, changed: false };
   }
 
+  /**
+   * @param {number} rowCount
+   * @returns {string}
+   */
   function formatSampleCaptureRemainingStatus(rowCount) {
     const count = Number.isInteger(rowCount) && rowCount > 0 ? rowCount : 0;
     return (
@@ -1679,13 +2102,19 @@ const _NetworkPlus = (function () {
     );
   }
 
+  /**
+   * @param {{ sampleCaptureActive: boolean, rows: NetworkPlus.RequestRow[] }} options
+   * @returns {{ available: boolean, reason: string, rows: NetworkPlus.RequestRow[] }}
+   */
   function planSampleCaptureExit(options) {
     const context = options || {};
     const rows = Array.isArray(context.rows) ? context.rows : [];
+    /** @param {string} reason */
     const unavailable = (reason) => ({ available: false, reason, rows: [] });
     if (context.sampleCaptureActive !== true) return unavailable('sample-inactive');
     if (rows.length !== SAMPLE_CAPTURE_SIGNATURES.length) return unavailable('sample-incomplete');
 
+    /** @type {Set<number>} */
     const matchedSignatures = new Set();
     for (const row of rows) {
       if (!row || row._captureSource !== 'sample') {
@@ -1707,11 +2136,16 @@ const _NetworkPlus = (function () {
     return { available: true, reason: '', rows: rows.slice() };
   }
 
+  /**
+   * @param {number} [baseTimestamp] Epoch milliseconds.
+   * @returns {NetworkPlus.CapturedEntry[]}
+   */
   function createSampleCaptureRequests(baseTimestamp) {
     const requestedBase = Number.isFinite(baseTimestamp) ? baseTimestamp : SAMPLE_CAPTURE_BASE_TIMESTAMP;
     const base = Number.isFinite(new Date(requestedBase).getTime())
       ? requestedBase
       : SAMPLE_CAPTURE_BASE_TIMESTAMP;
+    /** @param {number} offsetMs */
     const startedAt = (offsetMs) => new Date(base + offsetMs).toISOString();
     const successBody = JSON.stringify({
       project: { id: 'demo-project', status: 'ready', requests: 12 },
@@ -1851,6 +2285,10 @@ const _NetworkPlus = (function () {
     ];
   }
 
+  /**
+   * @param {NetworkPlus.CapturedEntry[] | null | undefined} requests
+   * @returns {NetworkPlus.SampleGuideEvidence | null}
+   */
   function deriveSampleGuideEvidence(requests) {
     const source = Array.isArray(requests) ? requests : [];
     const failedRequest = source.find((entry) => {
@@ -1865,7 +2303,7 @@ const _NetworkPlus = (function () {
     const dominant = timing.segments.reduce((largest, segment) => {
       if (!segment.available) return largest;
       return !largest || segment.duration > largest.duration ? segment : largest;
-    }, null);
+    }, /** @type {NetworkPlus.TimingSegment | null} */ (null));
     const retryHeader = (response.headers || []).find(
       (header) => String((header && header.name) || '').toLowerCase() === 'retry-after',
     );
@@ -1873,7 +2311,8 @@ const _NetworkPlus = (function () {
 
     return {
       method: String(request.method || ''),
-      path: extractUrlParts(request.url).path,
+      // Every request of the sample has a URL.
+      path: extractUrlParts(/** @type {string} */ (request.url)).path,
       status: Number(response.status),
       totalDurationMs: Number.isFinite(failedRequest.time) ? failedRequest.time : timing.total,
       dominantPhase: dominant ? dominant.label : '',
@@ -1885,6 +2324,10 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow | null | undefined} row
+   * @returns {boolean}
+   */
   function isSampleEvidenceTargetRow(row) {
     if (!row || row._captureSource !== SAMPLE_EVIDENCE_SIGNATURE.source) return false;
     const url = extractUrlParts(row.url);
@@ -1896,9 +2339,23 @@ const _NetworkPlus = (function () {
     );
   }
 
+  /**
+   * @param {{
+   *   sampleCaptureActive: boolean,
+   *   rows: NetworkPlus.RequestRow[],
+   *   destination: string,
+   *   columns?: Pick<NetworkPlus.Column, 'id'>[],
+   *   columnFilterRules?: NetworkPlus.ColumnFilterRules,
+   * }} options
+   * @returns {NetworkPlus.SampleEvidencePlan}
+   */
   function planSampleEvidenceNavigation(options) {
     const context = options || {};
     const destination = SAMPLE_EVIDENCE_DESTINATIONS[context.destination];
+    /**
+     * @param {string} reason
+     * @returns {NetworkPlus.SampleEvidencePlan}
+     */
     const unavailable = (reason) => ({
       available: false,
       reason,
@@ -1917,10 +2374,12 @@ const _NetworkPlus = (function () {
     const targetRow = targetRows[0];
 
     const columns = Array.isArray(context.columns) ? context.columns : [];
+    /** @type {Partial<NetworkPlus.ColumnFilterRules>} */
     const filterRules =
       context.columnFilterRules && typeof context.columnFilterRules === 'object'
         ? context.columnFilterRules
         : {};
+    /** @type {NetworkPlus.ColumnId[]} */
     const blockingFilterIds = [];
     for (const column of columns) {
       const colId = column && column.id;
@@ -1942,6 +2401,10 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {Partial<NetworkPlus.ColumnFilterRules> | null | undefined} columnFilterRules
+   * @returns {unknown} What JSON keeps of the rules, unchecked.
+   */
   function serializeFilterState(columnFilterRules) {
     // Deep-clone filter rules to a plain JSON-safe object.
     // Never includes captured network data (URLs, headers, bodies).
@@ -1952,18 +2415,23 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {unknown} raw
+   * @returns {NetworkPlus.ColumnFilterRules}
+   */
   function deserializeFilterState(raw) {
     // Validate and return a safe filter-rules object.
     // Unknown keys are dropped; missing keys are filled from defaults.
     const defaults = DEFAULT_COLUMN_FILTER_RULES();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return defaults;
-    const result = {};
-    for (const colId of Object.keys(defaults)) {
-      const r = raw[colId];
+    const result = /** @type {NetworkPlus.ColumnFilterRules} */ ({});
+    for (const colId of /** @type {NetworkPlus.ColumnId[]} */ (Object.keys(defaults))) {
+      const r = /** @type {Record<string, unknown>} */ (raw)[colId];
       if (r && typeof r === 'object' && !Array.isArray(r)) {
         // Shallow-clone, keeping only JSON-scalar children safe for storage.
         try {
-          result[colId] = JSON.parse(JSON.stringify(r));
+          // Nothing checks its parts: see FilterRule.
+          result[colId] = /** @type {NetworkPlus.FilterRule} */ (JSON.parse(JSON.stringify(r)));
         } catch (_e) {
           result[colId] = defaults[colId];
         }
@@ -1974,6 +2442,15 @@ const _NetworkPlus = (function () {
     return result;
   }
 
+  /**
+   * @param {NetworkPlus.ColumnFilterRules} currentRules
+   * @param {NetworkPlus.ColumnFilterRules | null} previousRules
+   * @param {'enter' | 'exit'} action
+   * @returns {{
+   *   columnFilterRules: NetworkPlus.ColumnFilterRules,
+   *   previousColumnFilterRules: NetworkPlus.ColumnFilterRules | null,
+   * }}
+   */
   function planSampleCaptureFilterTransition(currentRules, previousRules, action) {
     if (action === 'enter') {
       return {
@@ -1995,23 +2472,40 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @overload
+   * @param {unknown} raw
+   * @returns {NetworkPlus.ViewPreset | null}
+   */
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.ViewPreset>} raw
+   * @returns {NetworkPlus.ViewPreset | null}
+   */
   function normalizeViewPreset(raw) {
     // Validate a stored view preset into { columns: {id: boolean}, filterRules }.
     // Unknown column ids and non-boolean visibility values are dropped; filter
     // rules pass through the known serializer/deserializer to strip foreign keys.
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    /** @type {NetworkPlus.ViewPreset['columns']} */
     const columns = {};
     if (raw.columns && typeof raw.columns === 'object' && !Array.isArray(raw.columns)) {
       for (const def of DEFAULT_COLUMNS) {
-        if (typeof raw.columns[def.id] === 'boolean') columns[def.id] = raw.columns[def.id];
+        if (typeof raw.columns[def.id] === 'boolean') columns[def.id] = /** @type {boolean} */ (raw.columns[def.id]);
       }
     }
     return {
       columns,
-      filterRules: serializeFilterState(deserializeFilterState(raw.filterRules ?? {})),
+      filterRules: /** @type {NetworkPlus.ColumnFilterRules} */ (
+        serializeFilterState(deserializeFilterState(raw.filterRules ?? {}))
+      ),
     };
   }
 
+  // #region typed: support summary and downloads
+  /**
+   * @param {Partial<Pick<NetworkPlus.RuntimeApi, 'getManifest'>> | null} [runtimeApi]
+   * @returns {string}
+   */
   function getExtensionVersion(runtimeApi) {
     const runtime = runtimeApi === undefined
       ? (typeof chrome !== 'undefined' && chrome.runtime ? chrome.runtime : null)
@@ -2027,6 +2521,10 @@ const _NetworkPlus = (function () {
     return typeof module !== 'undefined' && module.exports ? TEST_EXTENSION_VERSION_FALLBACK : 'unknown';
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {string}
+   */
   function normalizeSafeSupportVersion(value) {
     if (typeof value !== 'string') return SAFE_SUPPORT_UNKNOWN;
     const match = value.trim().match(/^\d{1,5}(?:\.\d{1,5}){0,3}$/);
@@ -2038,6 +2536,10 @@ const _NetworkPlus = (function () {
     return components.join('.');
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {string}
+   */
   function normalizeSafeSupportEdgeMajor(value) {
     const text = typeof value === 'number' ? String(value) : value;
     if (typeof text !== 'string' || !/^\d{1,3}$/.test(text)) return SAFE_SUPPORT_UNKNOWN;
@@ -2048,7 +2550,13 @@ const _NetworkPlus = (function () {
     return String(major);
   }
 
+  /**
+   * @param {NetworkPlus.UserAgentData | null | undefined} userAgentData
+   * @param {unknown} userAgent
+   * @returns {string}
+   */
   function parseEdgeMajor(userAgentData, userAgent) {
+    /** @type {NetworkPlus.Untrusted<{ brand: string, version: string }>[]} */
     let brands = [];
     if (userAgentData && typeof userAgentData === 'object') {
       try {
@@ -2080,6 +2588,11 @@ const _NetworkPlus = (function () {
     return fallback ? normalizeSafeSupportEdgeMajor(fallback[1]) : SAFE_SUPPORT_UNKNOWN;
   }
 
+  /**
+   * @param {NetworkPlus.UserAgentData | null | undefined} userAgentData
+   * @param {unknown} userAgent
+   * @returns {string}
+   */
   function parseOsFamily(userAgentData, userAgent) {
     let platform = '';
     if (userAgentData && typeof userAgentData === 'object') {
@@ -2104,8 +2617,12 @@ const _NetworkPlus = (function () {
     return SAFE_SUPPORT_OTHER_OS;
   }
 
+  /**
+   * @param {((query: string) => { matches?: unknown } | null | undefined) | null | undefined} matchMediaApi
+   * @returns {{ colorScheme: string, reducedMotion: string }}
+   */
   function readSupportMediaPreferences(matchMediaApi) {
-    const readMatch = (query) => {
+    const readMatch = (/** @type {string} */ query) => {
       if (typeof matchMediaApi !== 'function') return null;
       try {
         const result = matchMediaApi(query);
@@ -2129,15 +2646,28 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {object} source
+   * @param {string} key
+   * @returns {string | number | boolean | undefined}
+   */
   function readSafeSupportPrimitive(source, key) {
     try {
-      const value = source[key];
-      return ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined;
+      const value = /** @type {Record<string, unknown>} */ (source)[key];
+      return ['string', 'number', 'boolean'].includes(typeof value)
+        ? /** @type {string | number | boolean} */ (value)
+        : undefined;
     } catch (_error) {
       return undefined;
     }
   }
 
+  /**
+   * Every line is a fixed label with a value checked against a pattern or a list.
+   *
+   * @param {unknown} input
+   * @returns {NetworkPlus.SanitizedText}
+   */
   function buildSafeSupportSummary(input) {
     const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
     const rawVersion = readSafeSupportPrimitive(source, 'version');
@@ -2180,7 +2710,7 @@ const _NetworkPlus = (function () {
       retention = 'limited (' + String(rawRetentionLimit).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' requests)';
     }
 
-    return [
+    return /** @type {NetworkPlus.SanitizedText} */ ([
       'Network+ safe support summary',
       'Network+ version: ' + version,
       'Browser: Microsoft Edge ' + edgeMajor,
@@ -2193,14 +2723,18 @@ const _NetworkPlus = (function () {
       'Reduced motion preference: ' + reducedMotion,
       '',
       SAFE_SUPPORT_REVIEW_NOTICE,
-    ].join('\n');
+    ].join('\n'));
   }
 
+  /**
+   * @param {string} objectUrl
+   * @param {NetworkPlus.DownloadHooks | null} [options]
+   */
   function createObjectUrlRevoker(objectUrl, options) {
     const source = options || {};
     const revoke = typeof source.revoke === 'function'
       ? source.revoke
-      : (url) => URL.revokeObjectURL(url);
+      : (/** @type {string} */ url) => URL.revokeObjectURL(url);
     const schedule = typeof source.schedule === 'function' ? source.schedule : setTimeout;
     let deferred = false;
     let revoked = false;
@@ -2227,6 +2761,11 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {string} objectUrl
+   * @param {string} filename
+   * @param {NetworkPlus.DownloadHooks} [options]
+   */
   function triggerObjectUrlDownload(objectUrl, filename, options) {
     const source = options || {};
     const createAnchor = typeof source.createAnchor === 'function'
@@ -2243,7 +2782,10 @@ const _NetworkPlus = (function () {
       revoker.revokeOnFailure();
     }
   }
+  // #endregion typed: support summary and downloads
 
+  // #region typed: redaction rules
+  /** @returns {NetworkPlus.SanitizationSummary} */
   function createSanitizationSummary() {
     return {
       redactedValues: 0,
@@ -2260,39 +2802,811 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {(Partial<NetworkPlus.SanitizationSummary> | null | undefined)[]} summaries
+   * @returns {NetworkPlus.SanitizationSummary}
+   */
   function mergeSanitizationSummaries(...summaries) {
     const merged = createSanitizationSummary();
     for (const summary of summaries) {
       if (!summary) continue;
-      for (const key of Object.keys(merged)) {
+      for (const key of /** @type {(keyof NetworkPlus.SanitizationSummary)[]} */ (Object.keys(merged))) {
         merged[key] += Number.isFinite(summary[key]) ? summary[key] : 0;
       }
     }
     return merged;
   }
 
+  /**
+   * @param {unknown} name
+   * @returns {string}
+   */
   function normalizeSensitiveKey(name) {
     return String(name == null ? '' : name).toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
-  function isSensitiveKey(name) {
+  // A key that names a credential: the value is secret whatever it looks like.
+  /**
+   * @param {unknown} name
+   * @returns {boolean}
+   */
+  function isCredentialKey(name) {
+    // A name in another script has no letter left once it is normalised.
+    if (LOCALIZED_CREDENTIAL_NAME_PATTERN.test(String(name == null ? '' : name))) return true;
     const key = normalizeSensitiveKey(name);
-    if (!key) return false;
-    if (SENSITIVE_KEY_NAMES.has(key)) return true;
-    if (NON_SENSITIVE_KEY_NAMES.has(key)) return false;
+    if (!key || NON_SENSITIVE_KEY_NAMES.has(key)) return false;
+    if (CREDENTIAL_KEY_NAMES.has(key)) return true;
+    if (SENSITIVE_KEY_NAMES.has(key)) return !PII_KEY_PATTERN.test(key);
+    if (/(?:password|passwd|pswd|passwort|kennwort|motdepasse|contrase|senha|passphrase|secret|mnemonic|seedphrase|recoveryphrase|securityanswer|secretanswer)/.test(key)) {
+      return true;
+    }
+    // maxTokens, promptTokens: a count of tokens, not a list of them.
+    if (TOKEN_COUNT_KEY_PATTERN.test(key)) return false;
+    // db_pw, userPw: pw as a word of its own, not the end of another one.
+    if (/(?:[^A-Za-z0-9]|[a-z0-9](?=P))[Pp][Ww]$/.test(String(name).trim())) return true;
     return (
-      /(?:password|passwd|passphrase)/.test(key) ||
-      /(?:token|secret|credential|authorization|authentication|signature|assertion|ticket|nonce|state|session|sid|samlresponse|jwt)$/.test(
-        key,
-      ) ||
-      /(?:birth|birthdate|dateofbirth|dob|ssn|email|phone|mobile|address|socialsecurity|taxid|taxidentifier|nationalid|nationalidentifier|name)$/.test(
+      /(?:tokens?|tokenvalue|tokenstring|credentials?|authorization|authentication|signature|assertion|ticket|nonce|state|session|sessionid|sessid|sid|samlresponse|jwt)$/.test(
         key,
       ) ||
       /^(?:x)?(?:api|client)?(?:auth|authorization|authentication)/.test(key) ||
-      /(?:api|secret|private|access|client|encryption|signing)key$/.test(key)
+      /(?:api|secret|private|access|client|encryption|signing|account|primary|secondary|master|license|subscription|shared|webhook|session|auth|sas|consumer|app|deploy|ssh|hmac|storage|admin)keys?$/.test(
+        key,
+      ) ||
+      /(?:pass|pwd|otp|totp|cvv|cvc|passcode|pincode|hmac|connectionstring|cardnumber|ccnumber)$/.test(key) ||
+      /(?:verification|security|auth|authorization|mfa|sms|otp|totp|recovery|backup|invite|invitation|access|pass|pin|reset|activation|confirmation|user|device|onetime|login|pairing)code$/.test(
+        key,
+      )
     );
   }
 
+  /**
+   * @param {unknown} name
+   * @returns {boolean}
+   */
+  function isSensitiveKey(name) {
+    const key = normalizeSensitiveKey(name);
+    if (!key) return isCredentialKey(name);
+    if (SENSITIVE_KEY_NAMES.has(key)) return true;
+    if (NON_SENSITIVE_KEY_NAMES.has(key)) return false;
+    return isCredentialKey(name) || PII_KEY_PATTERN.test(key);
+  }
+
+  // ---- Value-based detection -------------------------------------------
+  // A key name says where a secret is expected; these say what one looks
+  // like, so a token in a URL path, under a neutral key or inside a sentence
+  // is caught too. The shapes are the published ones (prefix, alphabet,
+  // length) that public secret scanners match.
+  const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const PEM_PRIVATE_KEY_PATTERN =
+    /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g;
+  const JWT_PATTERN = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/g;
+  const VENDOR_SECRET_PATTERN = new RegExp(
+    '(?<![A-Za-z0-9_-])(?:' + [
+      'A(?:KIA|SIA|GPA|IDA|ROA|NPA)[A-Z2-7]{16}', // AWS access key ID
+      'gh[pousr]_[A-Za-z0-9]{30,}', // GitHub token
+      'github_pat_[A-Za-z0-9_]{40,}', // GitHub fine-grained token
+      'glpat-[A-Za-z0-9_-]{20,}', // GitLab token
+      'xox[abeoprs]-[A-Za-z0-9-]{10,}', // Slack token
+      'xapp-[A-Za-z0-9-]{10,}', // Slack app token
+      '(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}', // Stripe key
+      'whsec_[A-Za-z0-9]{24,}', // Stripe webhook secret
+      'AIza[A-Za-z0-9_-]{35}', // Google API key
+      'ya29\\.[A-Za-z0-9_.-]{20,}', // Google OAuth token
+      'sk-(?:proj-|svcacct-|admin-|ant-[a-z0-9]+-)?[A-Za-z0-9_-]{20,}', // OpenAI, Anthropic
+      'SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}', // SendGrid key
+      '(?:SK|AC)[0-9a-f]{32}', // Twilio key or account
+      'npm_[A-Za-z0-9]{36,}', // npm token
+      'pypi-[A-Za-z0-9_-]{40,}', // PyPI token
+      'hf_[A-Za-z0-9]{30,}', // Hugging Face token
+      'do[opr]_v1_[a-f0-9]{64}', // DigitalOcean token
+      'shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}', // Shopify token
+      'key-[0-9a-f]{32}', // Mailgun key
+      '[MNO][A-Za-z0-9]{23,25}\\.[A-Za-z0-9_-]{6}\\.[A-Za-z0-9_-]{27,}', // Discord bot token
+      '[A-Za-z0-9_~.-]{3}8Q~[A-Za-z0-9_~.-]{31,}', // Microsoft Entra client secret
+    ].join('|') + ')',
+    'g',
+  );
+  // Telegram writes its bot token straight after the word bot in a URL path.
+  const TELEGRAM_BOT_TOKEN_PATTERN = /(?<![0-9])\d{8,10}:[A-Za-z0-9_-]{35}/g;
+  const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic|Digest|Negotiate|NTLM)(\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
+  const URL_USERINFO_PATTERN = /\b([a-z][a-z0-9+.-]{1,15}:\/\/)[^\s/:@"'<>]{0,128}:[^\s/@"'<>]{1,256}@/gi;
+  const EMAIL_PATTERN =
+    /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}(?![A-Za-z0-9-])/g;
+  const CARD_CANDIDATE_PATTERN = /(?<![A-Za-z0-9.,:-])\d(?:[ -]?\d){12,18}(?![ -]?\d|\.\d|-?[A-Za-z])/g;
+  const BASE64_TOKEN_PATTERN = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}/g;
+  const URLSAFE_TOKEN_PATTERN = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{16,}/g;
+  // A random-looking token right after one of these labels is a checksum of
+  // public content (sha256:<hex>) or an identifier to quote to an operator
+  // (RequestId, trace id), not a secret.
+  const DIAGNOSTIC_LABEL_PATTERN =
+    /(?:(?:sha(?:1|224|256|384|512)|md5|crc32c?)[:=-]|(?:request|trace|correlation|span|activity|operation)[ _-]?id["']?\s{0,2}[:=>]\s{0,2}["']?)$/i;
+  // A Git revision or a build's content hash: hex, and only where the
+  // text, the key or the route says that is what it is. The same 40 hex
+  // digits with nothing to name them could be an API key and are redacted.
+  const REVISION_HASH_PATTERN = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/;
+  const REVISION_LABEL_PATTERN = /(?<![A-Za-z0-9_-])(?:commit|revision|build)["']?\s{0,2}[:=@ ]\s{0,2}["']?$/i;
+  // pod web-7d9f8c6b5d-x2k9p, pods "web-..." is forbidden.
+  const POD_LABEL_PATTERN = /(?<![A-Za-z0-9_-])pods?["']?\s{0,2}[:=/ ]\s{0,2}["']?$/i;
+  const ASSIGNMENT_PATTERN =
+    /([A-Za-z][A-Za-z0-9_.-]{1,48})((?:\\?["'])?\]?[ \t]{0,8}(?:=>\s{0,8}|:=|[:=])[ \t]{0,8}(?:(?:string|str)(?:\(\d{1,6}\))?[ \t]{1,3})?\\?)(?:"([^"\r\n]{1,4096})"|'([^'\r\n]{1,4096})'|([^\s"'<>;]{1,4096}))/g;
+  const WHOLE_LINE_CREDENTIAL_NAMES = /^(?:set-?cookie|cookie|authorization|proxy-authorization)$/i;
+  const AUTH_SCHEME_WORD = /^(?:bearer|basic|digest|negotiate|ntlm)$/i;
+  const MIN_RANDOM_TOKEN_LENGTH = 16;
+  const MIN_RANDOM_SEGMENT_LENGTH = 12;
+  const MIN_EVEN_LETTERS_LENGTH = 24;
+  const MAX_EVEN_LETTERS_COINCIDENCE = 0.045;
+
+  /**
+   * @param {string} digits
+   * @returns {boolean}
+   */
+  function isLuhnValid(digits) {
+    let sum = 0;
+    let double = false;
+    for (let index = digits.length - 1; index >= 0; index -= 1) {
+      let digit = digits.charCodeAt(index) - 48;
+      if (digit < 0 || digit > 9) return false;
+      if (double) {
+        digit *= 2;
+        if (digit > 9) digit -= 9;
+      }
+      sum += digit;
+      double = !double;
+    }
+    return digits.length > 0 && sum % 10 === 0;
+  }
+
+  // A payment card number: 13 to 19 digits, a known issuer range and a valid
+  // Luhn check digit. The range check keeps timestamps and counters out.
+  /**
+   * @param {unknown} value
+   * @returns {boolean}
+   */
+  function isCardNumber(value) {
+    const text = String(value == null ? '' : value);
+    const digits = text.replace(/[ -]/g, '');
+    if (!/^\d{13,19}$/.test(digits)) return false;
+    // Written with separators, a card number is in groups of four or so.
+    // The digits of a UUID or a dated identifier are not.
+    const groups = text.split(/[ -]/);
+    if (groups.length > 1 && (groups[0].length !== 4 || groups.some((group) => group.length < 2 || group.length > 7))) {
+      return false;
+    }
+    if (!/^(?:4|5[1-5]|2[2-7]|3[4-9]|30|6(?:011|2|4[4-9]|5))/.test(digits)) return false;
+    return isLuhnValid(digits);
+  }
+
+  // Random text and written identifiers differ in texture. A generated token
+  // switches between lower case, upper case and digits every second or third
+  // character, scatters digits, is short of vowels, runs consonants together
+  // and uses j, k, q, v, w, x and z as often as any other letter;
+  // ResourceNotFound, rg-prod-12 or x-ms-request-id do none of that. Two
+  // signals are required, so a single odd word stays readable.
+  /**
+   * @param {unknown} value
+   * @param {boolean} [joined] The caller took separators out of `value`.
+   * @returns {boolean}
+   */
+  function looksRandomToken(value, joined) {
+    const text = String(value == null ? '' : value);
+    const length = text.length;
+    if (length < MIN_RANDOM_SEGMENT_LENGTH || !/^[A-Za-z0-9]+$/.test(text)) return false;
+    let digits = 0;
+    let letters = 0;
+    let lowers = 0;
+    let vowels = 0;
+    let rareLetters = 0;
+    let digitRuns = 0;
+    let switches = 0;
+    let consonantRun = 0;
+    let longestConsonantRun = 0;
+    let consonantRunsOfFour = 0;
+    let previous = '';
+    for (let index = 0; index < length; index += 1) {
+      const code = text.charCodeAt(index);
+      const kind = code < 58 ? 'digit' : code < 91 ? 'upper' : 'lower';
+      // A new word (fooBar) starts a new run: its consonants do not join
+      // those that ended the word before it.
+      if (previous === 'lower' && kind === 'upper') consonantRun = 0;
+      if (kind === 'digit') {
+        digits += 1;
+        if (previous !== 'digit') digitRuns += 1;
+        consonantRun = 0;
+      } else {
+        const letter = text[index].toLowerCase();
+        letters += 1;
+        if (kind === 'lower') lowers += 1;
+        if ('jkqvwxz'.includes(letter)) rareLetters += 1;
+        if ('aeiou'.includes(letter)) vowels += 1;
+        if ('aeiouy'.includes(letter)) {
+          consonantRun = 0;
+        } else {
+          consonantRun += 1;
+          if (consonantRun === 4) consonantRunsOfFour += 1;
+          if (consonantRun > longestConsonantRun) longestConsonantRun = consonantRun;
+        }
+      }
+      // Upper to lower is how every capitalised word starts; it says nothing.
+      if (previous && previous !== kind && !(previous === 'upper' && kind === 'lower')) switches += 1;
+      previous = kind;
+    }
+    if (letters === 0) return false;
+    const singleCaseHex = /^[0-9a-f]+$/.test(text) || /^[0-9A-F]+$/.test(text);
+    if (singleCaseHex && length >= 32 && digits >= 4 && letters >= 4) return true;
+    const switchRate = switches / (length - 1);
+    let signals = 0;
+    if (switchRate >= 0.28) signals += 2;
+    else if (switchRate >= 0.18) signals += 1;
+    if (digitRuns >= 3) signals += 1;
+    if (letters >= 8 && vowels / letters < 0.25) signals += 1;
+    if (longestConsonantRun >= 5) signals += 1;
+    if (letters >= 12 && rareLetters / letters >= 0.15) signals += 1;
+    // Upper case and digits with no separator: a base32 secret, not a constant.
+    if (lowers === 0 && digits >= 2 && letters >= 6 && length >= 16) signals += 1;
+    // One signal short, with 24 or more letters, all of one case: a generated
+    // token draws on the whole alphabet evenly, written words lean on a few
+    // letters in any language. Words run together bring consonants together
+    // where they join, so a single run of consonants is no first signal
+    // here; a second run is. Pieces joined by the caller are not one run.
+    if (signals === 1 && !joined && letters >= MIN_EVEN_LETTERS_LENGTH && (lowers === 0 || lowers === letters)) {
+      const wordJoin = longestConsonantRun >= 5 && consonantRunsOfFour < 2;
+      if (!wordJoin && usesLettersEvenly(text, letters)) signals += 1;
+    }
+    return signals >= 2;
+  }
+
+  // The index of coincidence: how often two letters picked from the text
+  // are the same one. About 0.038 for random letters and 0.065 or more for
+  // long written text; a few dozen letters of words scatter around that.
+  /**
+   * @param {string} text Letters and digits only.
+   * @param {number} letters How many of them are letters.
+   * @returns {boolean}
+   */
+  function usesLettersEvenly(text, letters) {
+    /** @type {number[]} */
+    const counts = new Array(26);
+    counts.fill(0);
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index) | 32;
+      if (code >= 97 && code <= 122) counts[code - 97] += 1;
+    }
+    let repeats = 0;
+    for (const count of counts) repeats += count * (count - 1);
+    return repeats / (letters * (letters - 1)) < MAX_EVEN_LETTERS_COINCIDENCE;
+  }
+
+  // A token written with - or _ is judged by its unbroken pieces: random
+  // text rarely carries a separator, a slug carries one every few letters.
+  /**
+   * @param {string} value
+   * @returns {boolean}
+   */
+  function looksRandomUrlSafeToken(value) {
+    if (UUID_PATTERN.test(value)) return false;
+    const pieces = value.split(/[-_]+/).filter(Boolean);
+    if (pieces.some((piece) => piece.length >= MIN_RANDOM_SEGMENT_LENGTH && looksRandomToken(piece))) return true;
+    const joined = pieces.join('');
+    if (joined.length < MIN_RANDOM_TOKEN_LENGTH || pieces.length < 2) return false;
+    // Short pieces only: random base64url that happens to hold several
+    // separators. A slug of words and numbers must not qualify, so the
+    // pieces themselves have to be mixed, not merely the whole.
+    const mixedPieces = pieces.filter((piece) => /\d/.test(piece) && /[A-Za-z]/.test(piece)).length;
+    return mixedPieces >= Math.ceil(pieces.length / 2) && looksRandomToken(joined, true);
+  }
+
+  /**
+   * @param {string} value
+   * @returns {boolean}
+   */
+  function looksRandomBase64Token(value) {
+    const body = value.replace(/=+$/, '');
+    if (!/[+/]/.test(body)) return false;
+    return looksRandomToken(body.replace(/[+/]/g, ''), true);
+  }
+
+  // Replaces every secret-shaped span of `value` with the redaction marker.
+  // 'strict' keeps to shapes that are unmistakable (a vendor prefix, a JWT, a
+  // card number, an e-mail address) and is for values that are otherwise
+  // meant to be kept, such as a request ID. 'standard' adds name=value pairs
+  // with a credential name and tokens that only look random.
+  /**
+   * @param {unknown} value
+   * @param {NetworkPlus.RedactionLevel} level
+   * @returns {NetworkPlus.Redaction}
+   */
+  function redactSecretText(value, level) {
+    let text = String(value == null ? '' : value);
+    let count = 0;
+    if (text.length < 6) return /** @type {NetworkPlus.Redaction} */ ({ text, count });
+    const mark = () => {
+      count += 1;
+      return REDACTION_MARKER;
+    };
+    text = text
+      .replace(PEM_PRIVATE_KEY_PATTERN, mark)
+      .replace(JWT_PATTERN, mark)
+      .replace(TELEGRAM_BOT_TOKEN_PATTERN, mark)
+      .replace(VENDOR_SECRET_PATTERN, (match) => (match.startsWith('sk-') && !/\d/.test(match) ? match : mark()))
+      .replace(AUTH_SCHEME_PATTERN, (
+        match, /** @type {string} */ scheme, /** @type {string} */ gap, /** @type {string} */ credential,
+      ) =>
+        (credential.length >= 16 || /\d/.test(credential) ? scheme + gap + mark() : match))
+      .replace(URL_USERINFO_PATTERN, (_match, /** @type {string} */ scheme) => scheme + mark() + '@');
+    if (level !== 'strict') {
+      text = redactCredentialAssignments(text, mark).replace(
+        LOCALIZED_CREDENTIAL_ASSIGNMENT_PATTERN,
+        /**
+         * @param {string} match
+         * @param {string} head
+         * @param {string | undefined} quote
+         * @param {string | undefined} quoted
+         * @param {string | undefined} bracket
+         * @param {string | undefined} bracketed
+         * @param {string} bare Undefined when the value is quoted or in brackets.
+         */
+        (match, head, quote, quoted, bracket, bracketed, bare) => {
+          const assigned = quoted !== undefined ? quoted : bracketed !== undefined ? bracketed : bare;
+          // パスワード=Bearer [REDACTED]: the scheme pass has already taken the credential.
+          if (assigned === REDACTION_MARKER || AUTH_SCHEME_WORD.test(assigned)) return match;
+          if (quote) return head + quote + mark() + quote;
+          return bracket ? head + bracket + mark() + match.slice(-1) : head + mark();
+        },
+      );
+    }
+    text = text
+      .replace(EMAIL_PATTERN, mark)
+      .replace(CARD_CANDIDATE_PATTERN, (match) => (isCardNumber(match) ? mark() : match));
+    if (level !== 'strict') {
+      text = text
+        .replace(BASE64_TOKEN_PATTERN, (match) => (looksRandomBase64Token(match) ? mark() : match))
+        .replace(URLSAFE_TOKEN_PATTERN, (match, /** @type {number} */ offset, /** @type {string} */ whole) => {
+          const before = whole.slice(Math.max(0, offset - 24), offset);
+          if (DIAGNOSTIC_LABEL_PATTERN.test(before)) return match;
+          if (REVISION_HASH_PATTERN.test(match) && REVISION_LABEL_PATTERN.test(before)) return match;
+          if (POD_LABEL_PATTERN.test(before) && isPodName(match)) return match;
+          return looksRandomUrlSafeToken(match) ? mark() : match;
+        });
+    }
+    return /** @type {NetworkPlus.Redaction} */ ({ text, count });
+  }
+
+  // password=..., "client_secret":"...", X-API-Key: ... inside free text. The
+  // scan resumes right after a name that is not a credential, so a later
+  // pair on the same line (the sig= of a URL after its https:) is still seen.
+  /**
+   * @param {string} text
+   * @param {() => string} mark
+   * @returns {string}
+   */
+  function redactCredentialAssignments(text, mark) {
+    const pattern = new RegExp(ASSIGNMENT_PATTERN.source, 'g');
+    let output = '';
+    let cursor = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const [whole, name, separator, doubleQuoted, singleQuoted, bare] = match;
+      const key = normalizeSensitiveKey(name);
+      const assigned = doubleQuoted !== undefined ? doubleQuoted : singleQuoted !== undefined ? singleQuoted : bare;
+      if (!isCredentialKey(name) || (isAmbiguousBodyKey(key) && isAmbiguousLabel(key, assigned.replace(/[.,)]+$/, '')))) {
+        pattern.lastIndex = match.index + name.length;
+        continue;
+      }
+      let end = match.index + whole.length;
+      if (WHOLE_LINE_CREDENTIAL_NAMES.test(name) && separator.includes(':')) {
+        // A closing tag ends the line too, so markup quoted in a message keeps what follows a dumped header.
+        const lineEnd = text.slice(end).search(/[\r\n]|<\//);
+        end = lineEnd < 0 ? text.length : end + lineEnd;
+      } else if (assigned === REDACTION_MARKER || AUTH_SCHEME_WORD.test(assigned)) {
+        pattern.lastIndex = match.index + name.length;
+        continue;
+      }
+      const quote = doubleQuoted !== undefined ? '"' : singleQuoted !== undefined ? "'" : '';
+      // \"password\":\"...\" inside escaped JSON: the value ends at its own \".
+      if (quote && separator.endsWith('\\') && assigned.endsWith('\\')) end -= 2;
+      output += text.slice(cursor, match.index) + name + separator + quote + mark() + (end === match.index + whole.length ? quote : '');
+      cursor = end;
+      pattern.lastIndex = end;
+    }
+    return output + text.slice(cursor);
+  }
+
+  // An API label: Succeeded, invalid_grant, PowerState/running. Words
+  // only, and words that can be said: every piece has a vowel, no piece is a
+  // long run of consonants, and a two-letter piece is a known one. Random
+  // letters rarely pass all three.
+  const LABEL_ACRONYMS = new Set([
+    'http', 'https', 'html', 'grpc', 'csrf', 'xsrf', 'smtp', 'sql', 'tls', 'ssl', 'ssh', 'dns', 'tcp', 'ttl', 'xml',
+    'jwt', 'pdf', 'csv', 'vpn', 'cdn', 'cpu', 'gpu', 'vms', 'nsg', 'rbac', 'mfa', 'ms',
+  ]);
+  const LABEL_SHORT_WORDS = new Set([
+    'id', 'ok', 'no', 'on', 'of', 'to', 'in', 'is', 'vm', 'db', 'ip', 'os', 'io', 'ui', 'at', 'by', 'or', 'up',
+    'be', 'do', 'go', 'if', 'it',
+  ]);
+
+  /**
+   * @param {string} piece
+   * @returns {boolean}
+   */
+  function isLabelWord(piece) {
+    if (!/^(?:[a-z]{2,24}|[A-Z]{2,24}|[A-Z][a-z]{1,23})$/.test(piece)) return false;
+    const lowered = piece.toLowerCase();
+    if (LABEL_ACRONYMS.has(lowered)) return true;
+    if (piece.length === 2) return LABEL_SHORT_WORDS.has(lowered);
+    const vowels = lowered.replace(/[^aeiouy]/g, '').length;
+    return vowels > 0 && vowels / piece.length >= 0.2 && !/[^aeiouy]{5}/.test(lowered);
+  }
+
+  /**
+   * @param {string} value
+   * @returns {string[]}
+   */
+  function splitLabel(value) {
+    return value.split(/[._:/ -]|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/);
+  }
+
+  // web-7d9f8c6b5d-x2k9p: the name Kubernetes gives a pod of a Deployment.
+  // A readable workload name, then two groups in the alphabet its
+  // generator draws from. Kept only where a label, a key or a route says
+  // it is a pod: the shape alone could be a token.
+  const POD_NAME_PATTERN =
+    /^([a-z][a-z0-9]{0,24}(?:-[a-z0-9]{1,24}){0,4})-[bcdfghjklmnpqrstvwxz2456789]{8,10}-[bcdfghjklmnpqrstvwxz2456789]{5}$/;
+
+  /**
+   * @param {string} value
+   * @returns {boolean}
+   */
+  function isPodName(value) {
+    const match = POD_NAME_PATTERN.exec(value);
+    return Boolean(match) && match[1].split('-').every(
+      (piece) => isLabelWord(piece) || /^(?:\d{1,4}|[a-z]\d{1,3})$/.test(piece) ||
+        (/^[a-z]{2,12}\d{1,3}$/.test(piece) && isLabelWord(piece.replace(/\d+$/, ''))),
+    );
+  }
+
+  /**
+   * @param {unknown} value
+   * @returns {boolean}
+   */
+  function isStateLabel(value) {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 48) return false;
+    return splitLabel(value).every(isLabelWord) && redactSecretText(value, 'standard').count === 0;
+  }
+
+  // What a bare `state` field says when it is a status and not the state
+  // parameter of a sign-in. The key is too often a credential to trust any
+  // other word.
+  const STATE_WORDS = new Set([
+    'accepted', 'active', 'approved', 'archived', 'attached', 'available', 'bound', 'busy', 'canceled',
+    'cancelled', 'closed', 'complete', 'completed', 'connected', 'created', 'creating', 'deallocated',
+    'deallocating', 'degraded', 'deleted', 'deleting', 'detached', 'disabled', 'disconnected', 'done', 'draft',
+    'enabled', 'error', 'expired', 'failed', 'failure', 'healthy', 'hidden', 'idle', 'inactive', 'inprogress',
+    'invalid', 'locked', 'merged', 'new', 'notready', 'off', 'offline', 'ok', 'on', 'online', 'open', 'opened',
+    'paused', 'pending', 'processing', 'provisioning', 'published', 'queued', 'ready', 'rejected', 'released',
+    'resumed', 'running', 'scheduled', 'started', 'starting', 'stopped', 'stopping', 'succeeded', 'success',
+    'suspended', 'terminated', 'terminating', 'unavailable', 'unhealthy', 'unknown', 'unlocked', 'updated',
+    'updating', 'valid', 'visible', 'waiting', 'warning',
+  ]);
+
+  /**
+   * @param {unknown} value
+   * @returns {boolean}
+   */
+  function isStateWord(value) {
+    return typeof value === 'string' && value.length <= 24 && STATE_WORDS.has(value.toLowerCase().replace(/[ _-]/g, ''));
+  }
+
+  // An error code: a label, or a label with a number such as E1001,
+  // AADSTS50076, ORA-00942 or HTTP_404.
+  /**
+   * @param {unknown} value
+   * @returns {boolean}
+   */
+  function isErrorCodeLabel(value) {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 64 || /^\d+$/.test(value)) return false;
+    // WDJB-MJHT: the layout of a device or backup code, not of an error code.
+    if (/^[A-Z]{3,6}(?:-[A-Z]{3,6}){1,3}$/.test(value)) return false;
+    const pieces = splitLabel(value);
+    if (!pieces.some((piece) => /[A-Za-z]{2}/.test(piece))) return false;
+    return pieces.every((piece) => isLabelWord(piece) || /^\d{1,5}$/.test(piece) || /^[A-Z]{1,12}\d{1,8}$/.test(piece)) &&
+      redactSecretText(value, 'standard').count === 0;
+  }
+
+  // `code` and `...State` inside free text, where there are no sibling
+  // fields to consult: the value alone decides.
+  /**
+   * @param {string} normalizedKey
+   * @param {string} value
+   * @returns {boolean}
+   */
+  function isAmbiguousLabel(normalizedKey, value) {
+    if (normalizedKey === 'code') return /^(?:0|[1-9]\d{0,2})$/.test(value) || isErrorCodeLabel(value);
+    if (normalizedKey === 'state') return isStateWord(value);
+    return /^\d{1,2}$/.test(value) || isStateLabel(value);
+  }
+
+  // main.8f3a9c2e.chunk.js: a build's content hash in a static file's name.
+  const HASHED_ASSET_SEGMENT_PATTERN =
+    /^(?:[A-Za-z0-9_~@]{1,40}[.-]){1,3}[0-9a-f]{8,40}(?:\.[a-z]{2,8}){0,2}\.(?:m?js|css|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|wasm)$/;
+  // login, magic-link, resetPassword, oauth2, step2: words of the route.
+  // Up to three runs of plain words; only a few words take a number.
+  const ROUTE_WORD_RUN = '(?:[a-z]{2,15}|[A-Z][a-z]{1,14})(?:[A-Z][a-z]{1,14}){0,2}';
+  const ROUTE_WORD_SEGMENT_PATTERN = new RegExp(
+    '^(?:' + ROUTE_WORD_RUN + '(?:[-_.]' + ROUTE_WORD_RUN + '){0,2}|(?:oauth|saml|oidc|step|page|part|phase|http|v)\\d{1,2})$',
+  );
+
+  /**
+   * @param {string} segment
+   * @returns {boolean}
+   */
+  function isRouteWordSegment(segment) {
+    if (!ROUTE_WORD_SEGMENT_PATTERN.test(segment)) return false;
+    return segment.split(/[-_.]|(?<=[a-z])(?=[A-Z])/).every((piece) => piece.length < 4 || /[aeiouy]/i.test(piece));
+  }
+
+  // The segment after one of these words is often a credential:
+  // /reset/<token>, /invite/<code>, /token/<value>, /hooks/<secret>.
+  // Three kinds, from strict to lenient:
+  //   one-time  a step a one-time code completes; even a short code is one.
+  //   secret    the word names the secret itself; only a route word follows it.
+  //   named     a resource that also has public names: a key ID, a shared
+  //             document's slug, an identity provider's callback.
+  const ONE_TIME_PATH_WORDS = new Set([
+    'accept', 'activate', 'activation', 'claim', 'confirm', 'confirmation', 'forgot', 'invitation', 'invite', 'invites',
+    'join', 'magic', 'magiclink', 'otp', 'password', 'recover', 'recovery', 'redeem', 'reset', 'unsubscribe', 'verify',
+    'verification',
+  ]);
+  const SECRET_PATH_WORDS = new Set([
+    'apikey', 'apikeys', 'auth', 'oauth', 'secret', 'secrets', 'signed', 'sso', 'token', 'tokens',
+  ]);
+  const NAMED_RESOURCE_PATH_WORDS = new Set([
+    'callback', 'hook', 'hooks', 'key', 'keys', 'session', 'sessions', 'share', 'shared', 'webhook', 'webhooks',
+  ]);
+  // /sessions/12345, /hooks/7: a collection, where a number is a record.
+  // After the singular (/token/482913, /key/12345678) it may be a code, and
+  // after tokens or secrets a longer number may be one too.
+  const RECORD_NUMBER_DIGITS_BY_COLLECTION = new Map([
+    ['hooks', 9], ['keys', 9], ['sessions', 9], ['webhooks', 9], ['secrets', 3], ['tokens', 3],
+  ]);
+  // reset-password, verify_email, magic-link: a one-time word with these
+  // around it is the same step. confirm-order or join-requests is not.
+  const ONE_TIME_PATH_COMPANIONS = new Set([
+    'account', 'change', 'code', 'device', 'email', 'link', 'login', 'mail', 'mobile', 'new', 'phone', 'registration',
+    'set', 'signin', 'signup', 'token', 'user',
+  ]);
+  // api-keys, access_tokens: the same resources under a compound name.
+  const RESOURCE_PATH_COMPANIONS = new Set(['access', 'api', 'client', 'personal', 'refresh', 'service', 'user']);
+  // Three characters after a named resource hold too little to be a credential: /key/F12, /hooks/a1.
+  const MAX_PLAIN_SEGMENT_LENGTH = 3;
+  const MAX_SLUG_DIGITS = 6;
+  const STATIC_FILE_EXTENSION_PATTERN =
+    /\.(?:m?js|css|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|wasm|html?|json|txt|xml|pdf)$/;
+  // /commits/<sha>, /tree/<sha>: a revision of a repository.
+  const REVISION_PATH_WORDS = new Set(['blame', 'blob', 'commit', 'commits', 'revision', 'revisions', 'tree']);
+  // /_next/static/<build id>/, /_next/data/<build id>/: the identifier Next.js gives a build.
+  const NEXT_BUILD_PATH_WORDS = new Set(['static', 'data']);
+  const NEXT_BUILD_ID_PATTERN = /^[A-Za-z0-9_-]{6,40}$/;
+
+  /**
+   * @param {string} word
+   * @returns {NetworkPlus.CredentialPathWordKind}
+   */
+  function credentialPathWordKind(word) {
+    const lowered = word.toLowerCase();
+    const pieces = word.split(/[-_.]|(?<=[a-z])(?=[A-Z])/).map((piece) => piece.toLowerCase());
+    // The whole word first: UnSubscribe splits into pieces that say nothing.
+    if (ONE_TIME_PATH_WORDS.has(lowered)) return 'one-time';
+    if (pieces.some((piece) => ONE_TIME_PATH_WORDS.has(piece)) &&
+        pieces.every((piece) => ONE_TIME_PATH_WORDS.has(piece) || ONE_TIME_PATH_COMPANIONS.has(piece))) {
+      return 'one-time';
+    }
+    if (SECRET_PATH_WORDS.has(lowered)) return 'secret';
+    if (NAMED_RESOURCE_PATH_WORDS.has(lowered)) return 'named';
+    /** @param {string} piece */
+    const isResource = (piece) => SECRET_PATH_WORDS.has(piece) || NAMED_RESOURCE_PATH_WORDS.has(piece);
+    return pieces.length > 1 && pieces.some(isResource) &&
+      pieces.every((piece) => isResource(piece) || RESOURCE_PATH_COMPANIONS.has(piece))
+      ? 'secret'
+      : '';
+  }
+
+  // kid-2024-01, q4-report-2026, google-oauth2, logo-2x.png: lower-case
+  // words a person chose, with a number or two. At least one piece has to be
+  // a word; at most two more may be a small number or a one- or two-letter
+  // tag. A single piece is not enough (hunter2), nor is a capital
+  // (Winter-2026) or a run of number groups (user-1234-5678-9012).
+  /**
+   * @param {string} segment
+   * @returns {boolean}
+   */
+  function isReadableSlugSegment(segment) {
+    const stem = segment.replace(STATIC_FILE_EXTENSION_PATTERN, '');
+    if (!/^[a-z0-9]{1,24}(?:[-_.][a-z0-9]{1,24}){1,5}$/.test(stem)) return false;
+    let words = 0;
+    let tags = 0;
+    for (const piece of stem.split(/[-_.]/)) {
+      if (piece.length >= 3 && isLabelWord(piece)) words += 1;
+      else if (/^[a-z]{3,12}\d{1,2}$/.test(piece) && isLabelWord(piece.replace(/\d+$/, ''))) words += 1;
+      else if (/^(?:\d{1,4}|[a-z]{1,2}\d{0,2}|\d[a-z])$/.test(piece)) tags += 1;
+      else return false;
+    }
+    return words > 0 && tags <= 2 && stem.replace(/\D/g, '').length <= MAX_SLUG_DIGITS;
+  }
+
+  // /oauth/v2.0/token, /auth/oauth2/authorize, /shared/app.css,
+  // /sessions/12345, /key/F12: part of the route or a plain identifier.
+  /**
+   * @param {string} segment
+   * @param {NetworkPlus.CredentialPathWordKind} kind
+   * @param {string} previousWord
+   * @returns {boolean}
+   */
+  function isPlainSegmentAfterCredentialWord(segment, kind, previousWord) {
+    if (credentialPathWordKind(segment) || /^v\d+(?:\.\d+)*$/i.test(segment)) return true;
+    if (isRouteWordSegment(segment)) return true;
+    // After a one-time step only a step number is kept: a readable slug or
+    // a few digits there is as likely the code itself.
+    if (kind === 'one-time') return /^(?:step|page|part|phase|stage)[-_.]?\d{1,2}$/i.test(segment);
+    if (/^\d+$/.test(segment)) {
+      const maxDigits = RECORD_NUMBER_DIGITS_BY_COLLECTION.get(
+        /** @type {string} */ (previousWord.split(/[-_.]/).pop()),
+      );
+      if (maxDigits !== undefined) return segment.length <= maxDigits;
+    }
+    if (kind === 'secret') return false;
+    if (segment.length <= MAX_PLAIN_SEGMENT_LENGTH || isReadableSlugSegment(segment)) return true;
+    // /shared/main.8f3a9c2e.chunk.js: a named file with a short build hash.
+    // A longer run of hex in a file's name could be the credential.
+    return HASHED_ASSET_SEGMENT_PATTERN.test(segment) && !/[0-9a-f]{13}/.test(segment) &&
+      isLabelWord(segment.split(/[.-]/)[0]);
+  }
+
+  /**
+   * @param {string} segment
+   * @param {string[]} ancestors
+   * @returns {boolean}
+   */
+  function isIdentifierPathSegment(segment, ancestors) {
+    const previousWord = ancestors[ancestors.length - 1] || '';
+    const beforePreviousWord = ancestors[ancestors.length - 2] || '';
+    // /tokens/commit/<hex>, /secrets/_next/static/<id>: under a credential word the route says nothing.
+    if (ancestors.slice(-3).some((word) => credentialPathWordKind(word))) return false;
+    if (REVISION_PATH_WORDS.has(previousWord) && REVISION_HASH_PATTERN.test(segment)) return true;
+    // /graphql/<sha256>: the hash a persisted query is requested by.
+    if (previousWord === 'graphql' && /^[0-9a-f]{64}$/.test(segment)) return true;
+    if ((previousWord === 'pods' || previousWord === 'pod') && isPodName(segment)) return true;
+    return beforePreviousWord === '_next' && NEXT_BUILD_PATH_WORDS.has(previousWord) && NEXT_BUILD_ID_PATTERN.test(segment);
+  }
+
+  // `ancestors` are the segments before this one, without matrix parameters.
+  /**
+   * @param {string} rawSegment
+   * @param {string[]} ancestors
+   * @returns {NetworkPlus.SanitizedPath}
+   */
+  function sanitizeUrlPathSegment(rawSegment, ancestors) {
+    let segment;
+    try {
+      segment = decodeURIComponent(rawSegment);
+    } catch (_error) {
+      return { value: REDACTION_MARKER, redacted: 1 };
+    }
+    if (!segment) return /** @type {NetworkPlus.SanitizedPath} */ ({ value: rawSegment, redacted: 0 });
+    const previousName = ancestors[ancestors.length - 1] || '';
+    const previousWord = previousName.toLowerCase();
+    const kind = credentialPathWordKind(previousName);
+    if (kind && !isPlainSegmentAfterCredentialWord(segment, kind, previousWord)) {
+      return { value: REDACTION_MARKER, redacted: 1 };
+    }
+    const identifier = HASHED_ASSET_SEGMENT_PATTERN.test(segment) ||
+      isIdentifierPathSegment(segment, ancestors.map((word) => word.toLowerCase()));
+    const result = redactSecretText(segment, identifier ? 'strict' : 'standard');
+    if (result.count === 0) return /** @type {NetworkPlus.SanitizedPath} */ ({ value: rawSegment, redacted: 0 });
+    try {
+      return /** @type {NetworkPlus.SanitizedPath} */ ({
+        value: result.text.split(REDACTION_MARKER).map(encodeURIComponent).join(REDACTION_MARKER),
+        redacted: result.count,
+      });
+    } catch (_error) {
+      return { value: REDACTION_MARKER, redacted: 1 };
+    }
+  }
+
+  /**
+   * @param {string | null | undefined} pathname
+   * @returns {NetworkPlus.SanitizedPath}
+   */
+  function sanitizeUrlPath(pathname) {
+    const segments = String(pathname || '').split('/');
+    let redacted = 0;
+    /** @type {string[]} */
+    const ancestors = [];
+    const value = segments.map((segment) => {
+      const result = sanitizeUrlPathSegment(segment, ancestors.slice(-3));
+      redacted += result.redacted;
+      // /reset;v=1/<token>: a matrix parameter does not change what the word is.
+      if (segment) ancestors.push(segment.split(';')[0]);
+      return result.value;
+    }).join('/');
+    return /** @type {NetworkPlus.SanitizedPath} */ ({ value, redacted });
+  }
+
+  // Query parameters that describe the request and not its subject. Each
+  // is kept only when its value has the form that setting takes (a version,
+  // a small number, a sort direction); every other query value is redacted
+  // as before.
+  const QUERY_VERSION_PATTERN =
+    /^(?:\d{4}-\d{2}-\d{2}(?:-[a-z]{1,12})?|v?\d{1,4}(?:\.\d{1,4}){0,3}(?:-[a-z]{1,12}(?:\.\d{1,3})?)?)$/i;
+  const QUERY_SMALL_NUMBER_PATTERN = /^\d{1,6}$/;
+  const QUERY_SORT_PATTERN = /^-?[A-Za-z_]{1,32}(?:[ :.,](?:asc|desc))?$/i;
+  const QUERY_DIRECTION_PATTERN = /^(?:asc|desc|ascending|descending)$/i;
+  const QUERY_FORMAT_PATTERN =
+    /^(?:json|jsonl|ndjson|xml|csv|tsv|html|text|txt|yaml|pdf|atom|rss|protobuf|msgpack|binary|raw|full|compact|minimal|short|long)$/;
+  const QUERY_LOCALE_PATTERN = /^[A-Za-z]{2,3}(?:[-_](?:[A-Za-z]{2,4}|\d{3}))?$/;
+  const DIAGNOSTIC_QUERY_VALUE_PATTERNS = new Map(/** @type {[string, RegExp][]} */ ([
+    ...['api-version', 'api_version', 'apiversion', 'version'].map((name) => [name, QUERY_VERSION_PATTERN]),
+    ...['page', 'pagesize', 'page_size', 'page-size', 'perpage', 'per_page', 'per-page', 'limit', 'offset', 'skip',
+      'top', '$top', '$skip', 'maxresults', 'max_results', 'max-results', 'timeout',
+    ].map((name) => [name, QUERY_SMALL_NUMBER_PATTERN]),
+    ...['sort', 'sortby', 'sort_by', 'orderby', 'order_by', '$orderby'].map((name) => [name, QUERY_SORT_PATTERN]),
+    ...['order', 'direction', 'sortorder', 'sort_order'].map((name) => [name, QUERY_DIRECTION_PATTERN]),
+    ...['format', '$format'].map((name) => [name, QUERY_FORMAT_PATTERN]),
+    ...['locale', 'lang'].map((name) => [name, QUERY_LOCALE_PATTERN]),
+  ]));
+
+  /**
+   * @param {unknown} name
+   * @param {unknown} value
+   * @returns {boolean}
+   */
+  function isDiagnosticQueryValue(name, value) {
+    const pattern = DIAGNOSTIC_QUERY_VALUE_PATTERNS.get(String(name == null ? '' : name).toLowerCase());
+    return Boolean(pattern) && pattern.test(String(value == null ? '' : value));
+  }
+
+  // Headers that identify or pace a request. They are kept so a report can be
+  // matched against server logs, after a strict pass over the value.
+  const DIAGNOSTIC_HEADER_NAMES = new Set([
+    'retry-after', 'request-id', 'x-request-id', 'correlation-id', 'x-correlation-id', 'x-ms-request-id',
+    'x-ms-correlation-request-id', 'x-ms-client-request-id', 'client-request-id', 'x-ms-routing-request-id',
+    'x-amzn-requestid', 'x-amz-request-id', 'x-amz-id-2', 'x-amzn-trace-id', 'x-amz-cf-id', 'cf-ray',
+    'traceparent', 'x-trace-id', 'x-b3-traceid', 'x-b3-spanid', 'x-cloud-trace-context', 'x-github-request-id',
+    'x-vercel-id', 'x-azure-ref', 'x-envoy-upstream-service-time',
+  ]);
+  const DIAGNOSTIC_HEADER_PATTERN =
+    /^(?:(?:x-)?(?:ms-)?rate-?limit(?:-(?:limit|remaining|reset|used|policy|resource|scope|retry-after)(?:-[a-z0-9-]{1,40})?)?|access-control-(?:allow-(?:methods|headers|credentials|origin)|expose-headers|max-age|request-(?:method|headers)))$/;
+  const PACING_HEADER_NAME_PATTERN = /^(?:retry-after|(?:x-)?(?:ms-)?rate-?limit.*)$/;
+  // 120, 6m0s, "100;w=60", "limit=100, remaining=4, reset=30", an HTTP date:
+  // numbers, and no word but the ones such a header is written with.
+  const PACING_HEADER_VALUE_PATTERN = /^[A-Za-z0-9 .,;:="_-]{0,128}$/;
+  const PACING_HEADER_WORDS = new Set([
+    'limit', 'remaining', 'reset', 'policy', 'burst', 'window', 'comment', 'w', 'q', 's', 'ms', 'm', 'h', 'd',
+    'sec', 'min', 'hour', 'day', 'requests', 'tokens', 'gmt', 'utc', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat',
+    'sun', 'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+  ]);
+
+  /**
+   * @param {string} value
+   * @returns {boolean}
+   */
+  function isPacingHeaderValue(value) {
+    if (!PACING_HEADER_VALUE_PATTERN.test(value)) return false;
+    return (value.match(/[A-Za-z]+/g) || []).every((word) => PACING_HEADER_WORDS.has(word.toLowerCase()));
+  }
+  const MAX_DIAGNOSTIC_HEADER_VALUE_LENGTH = 256;
+
+  /**
+   * @param {string} normalizedName
+   * @returns {boolean}
+   */
+  function isDiagnosticHeaderName(normalizedName) {
+    return DIAGNOSTIC_HEADER_NAMES.has(normalizedName) || DIAGNOSTIC_HEADER_PATTERN.test(normalizedName);
+  }
+
+  /**
+   * @param {unknown} rawValue
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedText>}
+   */
   function sanitizeUrlHeaderValue(rawValue) {
     const source = typeof rawValue === 'string' ? rawValue : '';
     try {
@@ -2303,10 +3617,10 @@ const _NetworkPlus = (function () {
       if (sanitized.value === OMISSION_MARKER) return sanitized;
       if (absolute) return sanitized;
       const relative = new URL(sanitized.value);
-      return {
+      return /** @type {NetworkPlus.Sanitized<NetworkPlus.SanitizedText>} */ ({
         value: relative.pathname + relative.search + relative.hash,
         summary: sanitized.summary,
-      };
+      });
     } catch (_error) {
       return {
         value: REDACTION_MARKER,
@@ -2318,10 +3632,14 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.NamedValue[]>} headers
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedNamedValue[]>}
+   */
   function sanitizeHeaders(headers) {
     let summary = createSanitizationSummary();
     const value = Array.isArray(headers)
-      ? headers.map((header) => {
+      ? headers.map(/** @returns {NetworkPlus.SanitizedNamedValue} */ (header) => {
         const source = header && typeof header === 'object' ? header : {};
         const name = String(source.name || '');
         const normalizedName = name.toLowerCase();
@@ -2338,7 +3656,30 @@ const _NetworkPlus = (function () {
           return { name, value: sanitizedUrl.value };
         }
         if (SAFE_OUTBOUND_HEADER_NAMES.has(normalizedName) && !COMPLEX_URL_HEADER_NAMES.has(normalizedName)) {
-          return { name, value: String(source.value == null ? '' : source.value) };
+          // The policy copies these headers as they are; nothing looks at their values.
+          return /** @type {NetworkPlus.SanitizedNamedValue} */ ({
+            name, value: String(source.value == null ? '' : source.value),
+          });
+        }
+        if (isDiagnosticHeaderName(normalizedName)) {
+          const raw = String(source.value == null ? '' : source.value);
+          /** @type {NetworkPlus.Redaction} */
+          let checked = { text: REDACTION_MARKER, count: 1 };
+          if (raw.length <= MAX_DIAGNOSTIC_HEADER_VALUE_LENGTH &&
+              (!PACING_HEADER_NAME_PATTERN.test(normalizedName) || isPacingHeaderValue(raw))) {
+            // An identifier is opaque by design, so only unmistakable shapes
+            // and a named credential (user=..., password=...) are removed.
+            checked = redactSecretText(raw, 'strict');
+            const text = redactCredentialAssignments(checked.text, () => {
+              checked.count += 1;
+              return REDACTION_MARKER;
+            });
+            checked = /** @type {NetworkPlus.Redaction} */ ({ text, count: checked.count });
+          }
+          if (checked.count > 0) {
+            summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedHeaders: 1 });
+          }
+          return { name, value: checked.text };
         }
         summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedHeaders: 1 });
         return { name, value: REDACTION_MARKER };
@@ -2347,12 +3688,17 @@ const _NetworkPlus = (function () {
     return { value, summary };
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarCookie[]>} cookies
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedCookie[]>}
+   */
   function sanitizeCookies(cookies) {
     let summary = createSanitizationSummary();
-    const knownAttributes = ['path', 'domain', 'expires', 'httpOnly', 'secure', 'sameSite'];
+    const knownAttributes = /** @type {const} */ (['path', 'domain', 'expires', 'httpOnly', 'secure', 'sameSite']);
     const value = Array.isArray(cookies)
       ? cookies.map((cookie) => {
         const source = cookie && typeof cookie === 'object' ? cookie : {};
+        /** @type {NetworkPlus.SanitizedCookie} */
         const sanitized = { name: String(source.name || ''), value: REDACTION_MARKER };
         for (const attribute of knownAttributes) {
           if (Object.prototype.hasOwnProperty.call(source, attribute)) sanitized[attribute] = source[attribute];
@@ -2364,24 +3710,140 @@ const _NetworkPlus = (function () {
     return { value, summary };
   }
 
-  function sanitizeNamedValues(items) {
+  // Every value is redacted. `keepDiagnostic` is for URL query strings only:
+  // it leaves the few parameters that describe the request (api-version,
+  // page, limit) readable when their value is plain.
+  //
+  // A name is kept only when it reads as a name. A field written without "="
+  // (?<token>, or a JSON document sent as a form body) is a value with no
+  // name, and URLSearchParams files it under the name with an empty value.
+  // Such items carry `bare: true`, set by parseNamedFields, or for a
+  // pre-parsed list (HAR queryString, postData.params) by markBareFields from
+  // the URL or body text the list was read from.
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.NamedField[]>} items
+   * @param {boolean} [keepDiagnostic]
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedNamedValue[]>}
+   */
+  function sanitizeNamedValues(items, keepDiagnostic) {
     let summary = createSanitizationSummary();
     const value = Array.isArray(items)
-      ? items.map((item) => {
+      ? items.map(/** @returns {NetworkPlus.SanitizedNamedValue} */ (item) => {
         const source = item && typeof item === 'object' ? item : {};
+        const name = String(source.name || '');
+        const fieldValue = String(source.value == null ? '' : source.value);
+        const nameless = source.bare === true;
+        if (nameless || !isPlainFieldName(name)) {
+          summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedQueryValues: 1 });
+          return { name: REDACTION_MARKER, value: nameless ? '' : REDACTION_MARKER };
+        }
+        if (keepDiagnostic === true && isDiagnosticQueryValue(name, fieldValue)) {
+          return /** @type {NetworkPlus.SanitizedNamedValue} */ ({ name, value: fieldValue });
+        }
         summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedQueryValues: 1 });
-        return { name: String(source.name || ''), value: REDACTION_MARKER };
+        return { name, value: REDACTION_MARKER };
       })
       : [];
     return { value, summary };
   }
 
+  // Parameter names are short words: page, api-version, filter[status], $top.
+  // Quotes, braces, angle brackets, whitespace or a secret-shaped run mean the
+  // "name" is data.
+  const MAX_PLAIN_FIELD_NAME_LENGTH = 128;
+  /**
+   * @param {string} name
+   * @returns {boolean}
+   */
+  function isPlainFieldName(name) {
+    if (name.length > MAX_PLAIN_FIELD_NAME_LENGTH) return false;
+    if (/[{}"'<>\\\s\p{Cc}]/u.test(name)) return false;
+    return redactSecretText(name, 'standard').count === 0;
+  }
+
+  // Splits a query or form body into fields, recording which were written
+  // without "=". Decoding is URLSearchParams' own, so "+" and %XX read the same.
+  /**
+   * @param {string} source
+   * @returns {NetworkPlus.NamedField[]}
+   */
+  function parseNamedFields(source) {
+    return String(source || '').split('&').filter(Boolean).map((field) => {
+      const [name, value] = createUrlSearchParams(field).entries().next().value || ['', ''];
+      return { name, value, bare: !field.includes('=') };
+    });
+  }
+
+  // A pre-parsed list does not say which fields were written without "=":
+  // HAR records ?<token> as { name: <token>, value: '' }. The text the list
+  // came from does, so an empty-valued item is marked bare when the text has a
+  // bare field of that name, decoded or as written (HAR writers differ). With
+  // no readable text (null), every empty-valued item is taken as bare.
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.NamedField[]>} items
+   * @param {string | null} sourceText
+   * @returns {NetworkPlus.Untrusted<NetworkPlus.NamedField[]>}
+   */
+  function markBareFields(items, sourceText) {
+    if (!Array.isArray(items)) return items;
+    /** @type {Set<string>} */
+    const bareNames = new Set();
+    if (sourceText !== null) {
+      for (const field of String(sourceText || '').split('&')) {
+        if (!field || field.includes('=')) continue;
+        bareNames.add(field);
+        bareNames.add(parseNamedFields(field)[0].name);
+      }
+    }
+    return items.map((item) => {
+      if (!item || typeof item !== 'object' || String(item.value == null ? '' : item.value) !== '') return item;
+      if (sourceText !== null && !bareNames.has(String(item.name || ''))) return item;
+      return { ...item, bare: true };
+    });
+  }
+
+  /**
+   * @param {unknown} rawUrl
+   * @returns {string | null}
+   */
+  function getUrlQueryText(rawUrl) {
+    try {
+      return new URL(String(rawUrl || '')).search.substring(1);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  // `fields` is the parseNamedFields list `items` was sanitized from: a field
+  // written without "=" is written back without one.
+  /**
+   * @param {NetworkPlus.SanitizedNamedValue[]} items
+   * @param {NetworkPlus.NamedField[]} fields
+   * @returns {string}
+   */
+  function serializeNamedFields(items, fields) {
+    return items.map((item, index) => {
+      const params = createUrlSearchParams('');
+      params.append(item.name, item.value);
+      const text = params.toString();
+      return fields[index].bare && item.value === '' ? text.slice(0, -1) : text;
+    }).join('&');
+  }
+
+  /**
+   * @param {string} value
+   * @returns {URLSearchParams}
+   */
   function createUrlSearchParams(value) {
     const holder = new URL('https://network-plus.invalid/');
     holder.search = value ? '?' + value : '';
     return holder.searchParams;
   }
 
+  /**
+   * @param {string} fragment
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedText>}
+   */
   function sanitizeUrlFragment(fragment) {
     if (/%(?![0-9a-f]{2})/i.test(fragment)) {
       return {
@@ -2397,8 +3859,14 @@ const _NetworkPlus = (function () {
     const route = queryIndex >= 0 ? fragment.slice(0, queryIndex) : fragment;
     const isRoute = /^\/[a-z0-9._~!$'()*+,;:@%/-]*$/i.test(route) &&
       !/[=&?#%]/.test(decodeURIComponent(route));
+    const routePath = isRoute ? sanitizeUrlPath(route) : { value: route, redacted: 0 };
+    const routeSummary = mergeSanitizationSummaries(createSanitizationSummary(), {
+      redactedValues: routePath.redacted,
+    });
     if (queryIndex < 0 && isRoute) {
-      return { value: fragment, summary: createSanitizationSummary() };
+      return /** @type {NetworkPlus.Sanitized<NetworkPlus.SanitizedText>} */ ({
+        value: routePath.value, summary: routeSummary,
+      });
     }
     const querySource = queryIndex >= 0 && isRoute ? fragment.slice(queryIndex + 1) : fragment;
     // URLSearchParams also accepts bare tokens as names. Preserve only actual
@@ -2413,8 +3881,10 @@ const _NetworkPlus = (function () {
       const sanitized = sanitizeNamedValues(Array.from(params.entries(), ([name, value]) => ({ name, value })));
       const next = createUrlSearchParams('');
       for (const item of sanitized.value) next.append(item.name, item.value);
-      const prefix = queryIndex >= 0 && isRoute ? route + '?' : '';
-      return { value: prefix + next.toString(), summary: sanitized.summary };
+      const prefix = queryIndex >= 0 && isRoute ? routePath.value + '?' : '';
+      return /** @type {NetworkPlus.Sanitized<NetworkPlus.SanitizedText>} */ ({
+        value: prefix + next.toString(), summary: mergeSanitizationSummaries(routeSummary, sanitized.summary),
+      });
     }
     return {
       value: REDACTION_MARKER,
@@ -2425,6 +3895,10 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {unknown} rawUrl
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedText>}
+   */
   function sanitizeUrl(rawUrl) {
     const source = typeof rawUrl === 'string' ? rawUrl : '';
     try {
@@ -2442,22 +3916,26 @@ const _NetworkPlus = (function () {
         summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedUrlPasswords: 1 });
         changed = true;
       }
-      const query = sanitizeNamedValues(
-        Array.from(parsed.searchParams.entries(), ([name, value]) => ({ name, value })),
-      );
-      parsed.search = '';
-      for (const item of query.value) parsed.searchParams.append(item.name, item.value);
+      const path = sanitizeUrlPath(parsed.pathname);
+      if (path.redacted > 0) {
+        parsed.pathname = path.value;
+        summary = mergeSanitizationSummaries(summary, { redactedValues: path.redacted });
+        changed = true;
+      }
+      const queryFields = parseNamedFields(parsed.search.substring(1));
+      const query = sanitizeNamedValues(queryFields, true);
+      parsed.search = serializeNamedFields(query.value, queryFields);
       if (query.summary.redactedQueryValues > 0) changed = true;
       summary = mergeSanitizationSummaries(summary, query.summary);
 
       if (parsed.hash) {
         const fragment = sanitizeUrlFragment(parsed.hash.substring(1));
         parsed.hash = fragment.value;
-        if (fragment.summary.redactedQueryValues > 0) changed = true;
+        if (fragment.summary.redactedValues > 0) changed = true;
         summary = mergeSanitizationSummaries(summary, fragment.summary);
       }
       if (changed) summary = mergeSanitizationSummaries(summary, { sanitizedUrls: 1 });
-      return { value: parsed.toString(), summary };
+      return /** @type {NetworkPlus.Sanitized<NetworkPlus.SanitizedText>} */ ({ value: parsed.toString(), summary });
     } catch (_error) {
       return {
         value: OMISSION_MARKER,
@@ -2468,9 +3946,33 @@ const _NetworkPlus = (function () {
       };
     }
   }
+  // #endregion typed: redaction rules
+
+  // A diagnosis needs the host and path alone. A bare token can pass as a
+  // parameter name, so nothing behind the path is kept.
+  function sanitizeUrlToPath(rawUrl) {
+    const { value, summary } = String(rawUrl).startsWith('/') ? sanitizeUrlHeaderValue(rawUrl) : sanitizeUrl(rawUrl);
+    return { value: value.split(/[?#;]/)[0], summary };
+  }
+
+  function sanitizeRedirectUrl(rawUrl) {
+    const source = rawUrl ? String(rawUrl) : '';
+    if (!source) return { value: '', summary: createSanitizationSummary() };
+    if (source.startsWith('//')) return sanitizeUrlToPath('https:' + source);
+    return source.startsWith('/') ? sanitizeUrlToPath(source) : sanitizeUrl(source);
+  }
+
+  function sanitizeHarInitiator(source) {
+    const value = normalizeHarInitiator(source);
+    const location = value && (value.stack ? value.stack.callFrames[0] : value);
+    if (!location || !location.url) return { value, summary: createSanitizationSummary() };
+    const url = sanitizeUrlToPath(location.url);
+    location.url = url.value;
+    return { value, summary: url.summary };
+  }
 
   function normalizeBodyLimits(options) {
-    const source = options || {};
+    const source = /** @type {Partial<NetworkPlus.BodyLimits>} */ (options || {});
     return {
       maxBytes: Number.isInteger(source.maxBytes) && source.maxBytes >= 0
         ? source.maxBytes
@@ -2484,6 +3986,12 @@ const _NetworkPlus = (function () {
     };
   }
 
+  // #region typed: redacted output
+  /**
+   * @param {string} reason
+   * @param {boolean} failures
+   * @returns {NetworkPlus.SanitizedBody}
+   */
   function omittedBody(reason, failures) {
     return {
       text: OMISSION_MARKER,
@@ -2497,6 +4005,265 @@ const _NetworkPlus = (function () {
     };
   }
 
+  // Trace and request identifiers, checksums and revisions: long and random
+  // by design, and what a report is matched against. Only unmistakable
+  // secret shapes are removed from them.
+  const DIAGNOSTIC_ID_KEY_PATTERN =
+    /^(?:(?:trace|span|request|correlation|activity|operation|invocation|transaction)id|traceparent|etag|checksum|digest|sha1|sha256|sha512|md5|commit|revision)$/;
+  // sha, head_sha, commitId, sha256Hash: kept when the value is a revision or content hash.
+  const REVISION_KEY_PATTERN =
+    /^(?:(?:head|base|commit|mergecommit|tree|blob|parent|after|before|git|latest|source|target)?sha|commit(?:id|sha|hash)|sha256hash|(?:content|query|file|tree|blob|image|bundle|chunk|asset|document)hash)$/;
+
+  /**
+   * @param {string} normalizedKey
+   * @param {string} value
+   * @returns {boolean}
+   */
+  function isNamedIdentifierValue(normalizedKey, value) {
+    if (REVISION_KEY_PATTERN.test(normalizedKey)) return REVISION_HASH_PATTERN.test(value);
+    if (normalizedKey === 'buildid') return NEXT_BUILD_ID_PATTERN.test(value);
+    return normalizedKey === 'pod' && isPodName(value);
+  }
+
+  const ERROR_SIBLING_KEYS = new Set([
+    'message', 'msg', 'errordescription', 'detail', 'details', 'target', 'innererror', 'errors', 'extensions',
+  ]);
+  // oauthState, csrfState, sessionState: a credential whatever it reads like.
+  const CREDENTIAL_STATE_KEY_PATTERN =
+    /(?:oauth|oidc|csrf|xsrf|auth|session|relay|saml|sso|login|signin|nonce|password|token|secret|key)/;
+  const OAUTH_FLOW_SIBLING_KEYS = new Set([
+    'redirecturi', 'clientid', 'responsetype', 'responsemode', 'codechallenge', 'codechallengemethod', 'scope',
+    'granttype',
+  ]);
+  const ERROR_PARENT_KEY_PATTERN = /^(?:error|errors|fault|problem|details|innererror|extensions|failure|failures)$/;
+
+  // A MongoDB ObjectId under an id key: 24 hex digits that open with the
+  // second it was created. A record identifier, kept like a UUID is.
+  const OBJECT_ID_EPOCH_START = Date.UTC(2009, 0, 1) / 1000;
+
+  /**
+   * @param {string} normalizedKey
+   * @param {string} value
+   * @returns {boolean}
+   */
+  function isDatabaseObjectId(normalizedKey, value) {
+    if (!normalizedKey.endsWith('id') || !/^[0-9a-f]{24}$/.test(value)) return false;
+    const createdAt = parseInt(value.slice(0, 8), 16);
+    return createdAt >= OBJECT_ID_EPOCH_START && createdAt <= Date.now() / 1000 + 86400;
+  }
+
+  // `code` and `...State` name both a credential (an OAuth code or state)
+  // and a diagnostic (error.code, provisioningState). The value settles it:
+  // a label such as ResourceNotFound or Succeeded is kept, anything else is
+  // redacted, and so is a list or an object. `code` is only a label inside
+  // an error object or next to an error's other fields.
+  /**
+   * @param {string} normalizedKey
+   * @returns {boolean}
+   */
+  function isAmbiguousBodyKey(normalizedKey) {
+    if (normalizedKey === 'code') return true;
+    return normalizedKey.endsWith('state') && !CREDENTIAL_STATE_KEY_PATTERN.test(normalizedKey.slice(0, -5));
+  }
+
+  /**
+   * @param {string} normalizedKey
+   * @param {unknown} value
+   * @param {object} siblings
+   * @param {string} parentKey
+   * @returns {boolean}
+   */
+  function keepsDiagnosticBodyValue(normalizedKey, value, siblings, parentKey) {
+    if (normalizedKey === 'code') {
+      const inErrorObject = ERROR_PARENT_KEY_PATTERN.test(normalizeSensitiveKey(parentKey));
+      if (!inErrorObject &&
+          !Object.keys(siblings).some((sibling) => ERROR_SIBLING_KEYS.has(normalizeSensitiveKey(sibling)))) {
+        return false;
+      }
+      // A status-sized number anywhere; a vendor's longer number only
+      // inside an error object, where a one-time code has no business.
+      // A number written as a string counts as one, unless it is zero-padded
+      // the way a one-time code is.
+      const numeric = typeof value === 'number' ? value
+        : /^(?:0|[1-9]\d{0,8})$/.test(/** @type {string} */ (value)) ? Number(value) : null;
+      if (numeric !== null) return Number.isInteger(numeric) && numeric >= 0 && numeric < (inErrorObject ? 100000 : 600);
+      return isErrorCodeLabel(value);
+    }
+    // A bare `state` among the fields of a sign-in flow (nonce, session,
+    // redirect_uri) is the OAuth state, whatever it reads like.
+    if (normalizedKey === 'state' && Object.keys(siblings).some((sibling) => {
+      const siblingKey = normalizeSensitiveKey(sibling);
+      if (isAmbiguousBodyKey(siblingKey) && siblingKey !== 'code') return false;
+      return isCredentialKey(sibling) || OAUTH_FLOW_SIBLING_KEYS.has(siblingKey);
+    })) {
+      return false;
+    }
+    if (value === null || typeof value === 'boolean') return true;
+    if (typeof value === 'number') return Number.isInteger(value) && Math.abs(value) < 100;
+    return normalizedKey === 'state' ? isStateWord(value) : isStateLabel(value);
+  }
+
+  // A field that holds the name of its sibling value field:
+  // {"name":"DB_PASSWORD","value":"..."}, {"key":"password","value":"..."}.
+  const NAMING_FIELD_KEYS = new Set([
+    'name', 'key', 'field', 'fieldname', 'param', 'paramname', 'parameter', 'parametername', 'variable', 'varname',
+    'header', 'headername', 'attribute', 'property',
+  ]);
+  const NAMED_VALUE_KEY_PATTERN = /^(?:[a-z]{0,16}values?|val|content|data|text|string)$/;
+  const MAX_NAMING_FIELD_VALUE_LENGTH = 64;
+
+  // The normalized credential name an object's naming field carries, or ''.
+  /**
+   * @param {object} object
+   * @returns {string}
+   */
+  function findNamedCredentialKey(object) {
+    for (const [key, value] of Object.entries(object)) {
+      if (typeof value !== 'string' || value.length === 0 || value.length > MAX_NAMING_FIELD_VALUE_LENGTH) continue;
+      const normalizedKey = normalizeSensitiveKey(key);
+      // {"type":"password","value":"..."}: a form field described by its input type.
+      if (normalizedKey === 'type' && value.toLowerCase() === 'password') return 'password';
+      if (!NAMING_FIELD_KEYS.has(normalizedKey) || !isCredentialKey(value)) continue;
+      return normalizeSensitiveKey(value) || 'credential';
+    }
+    return '';
+  }
+
+  // Walks a parsed JSON body. Key names decide first, as before; every
+  // remaining string is then checked for secret-shaped content, including a
+  // JSON document or a URL carried inside a string.
+  /**
+   * @param {unknown} parsed
+   * @param {NetworkPlus.BodyLimits} limits
+   * @returns {{ value: NetworkPlus.SanitizedJson, redactedCount: number }}
+   */
+  function sanitizeJsonValue(parsed, limits) {
+    let nodeCount = 0;
+    let redactedCount = 0;
+    /**
+     * @param {string} value
+     * @param {string} key
+     * @param {string} parentKey
+     * @param {number} depth
+     * @returns {NetworkPlus.SanitizedText}
+     */
+    const visitString = (value, key, parentKey, depth) => {
+      const trimmed = value.trim();
+      if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+        let inner;
+        try {
+          inner = JSON.parse(trimmed);
+        } catch (_error) {
+          inner = undefined;
+        }
+        if (inner && typeof inner === 'object') return /** @type {NetworkPlus.SanitizedText} */ (
+          JSON.stringify(visit(inner, depth + 1, key, parentKey))
+        );
+      }
+      if (/^(?:https?|wss?):\/\/\S+$/i.test(value)) {
+        const url = sanitizeUrl(value);
+        if (url.value !== OMISSION_MARKER) {
+          redactedCount += url.summary.redactedValues;
+          return url.summary.redactedValues > 0 ? url.value : /** @type {NetworkPlus.SanitizedText} */ (value);
+        }
+      }
+      const normalizedKey = normalizeSensitiveKey(key);
+      const level = DIAGNOSTIC_ID_KEY_PATTERN.test(normalizedKey) || isDatabaseObjectId(normalizedKey, value) ||
+          isNamedIdentifierValue(normalizedKey, value)
+        ? 'strict'
+        : 'standard';
+      const result = redactSecretText(value, level);
+      redactedCount += result.count;
+      return result.text;
+    };
+    /**
+     * @param {unknown} value
+     * @param {number} depth
+     * @param {string} key
+     * @param {string} parentKey
+     * @returns {NetworkPlus.SanitizedJson}
+     */
+    const visit = (value, depth, key, parentKey) => {
+      nodeCount += 1;
+      if (nodeCount > limits.maxNodes) throw new Error('node-limit');
+      if (depth > limits.maxDepth) throw new Error('depth-limit');
+      // An array's items answer to the array's own key.
+      if (Array.isArray(value)) return value.map((item) => visit(item, depth + 1, key, parentKey));
+      if (value && typeof value === 'object') {
+        /** @type {{ [key: string]: NetworkPlus.SanitizedJson }} */
+        const output = {};
+        // defineProperty, so a key named __proto__ stays an ordinary key.
+        const assign = (/** @type {string} */ name, /** @type {NetworkPlus.SanitizedJson} */ item) =>
+          Object.defineProperty(output, name, { value: item, enumerable: true, writable: true, configurable: true });
+        const namedCredential = findNamedCredentialKey(value);
+        for (const [childKey, child] of Object.entries(value)) {
+          const checkedKey = redactSecretText(childKey, 'standard');
+          /** @type {string} */
+          let outputKey = checkedKey.text;
+          if (checkedKey.count > 0) {
+            redactedCount += 1;
+            for (let copy = 2; Object.prototype.hasOwnProperty.call(output, outputKey); copy += 1) {
+              outputKey = checkedKey.text + ' #' + copy;
+            }
+          }
+          const normalizedKey = normalizeSensitiveKey(childKey);
+          const nested = child !== null && typeof child === 'object';
+          let redact = isSensitiveKey(childKey);
+          if (isAmbiguousBodyKey(normalizedKey) && !NON_SENSITIVE_KEY_NAMES.has(normalizedKey)) {
+            redact = nested || !keepsDiagnosticBodyValue(normalizedKey, child, value, key);
+            if (!redact) {
+              nodeCount += 1;
+              if (nodeCount > limits.maxNodes) throw new Error('node-limit');
+              assign(outputKey, /** @type {NetworkPlus.SanitizedJson} */ (child));
+              continue;
+            }
+          }
+          // {"name":"DB_PASSWORD","value":"..."}: the name is in a sibling field.
+          if (!redact && namedCredential && NAMED_VALUE_KEY_PATTERN.test(normalizedKey) &&
+              child !== null && child !== '' && typeof child !== 'boolean') {
+            redact = nested || !isAmbiguousBodyKey(namedCredential) || !isAmbiguousLabel(namedCredential, String(child));
+          }
+          if (redact) {
+            redactedCount += 1;
+            assign(outputKey, REDACTION_MARKER);
+          } else {
+            assign(outputKey, visit(child, depth + 1, childKey, key));
+          }
+        }
+        return output;
+      }
+      if (typeof value === 'string') return visitString(value, key, parentKey, depth);
+      if (typeof value === 'number' && Number.isInteger(value) && isCardNumber(String(value))) {
+        redactedCount += 1;
+        return REDACTION_MARKER;
+      }
+      return /** @type {number | boolean | null | undefined} */ (value);
+    };
+    return { value: visit(parsed, 0, '', ''), redactedCount };
+  }
+
+  /**
+   * @param {string} text
+   * @returns {boolean}
+   */
+  function isJsonDocumentText(text) {
+    const trimmed = text.trim();
+    if (!/^[[{]/.test(trimmed)) return false;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed !== null && typeof parsed === 'object';
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  /**
+   * @param {unknown} text
+   * @param {unknown} mimeType
+   * @param {unknown} encoding
+   * @param {Partial<NetworkPlus.BodyLimits> | null} [options]
+   * @returns {NetworkPlus.SanitizedBody}
+   */
   function sanitizeBody(text, mimeType, encoding, options) {
     const source = typeof text === 'string' ? text : '';
     if (source === '') {
@@ -2512,52 +4279,36 @@ const _NetworkPlus = (function () {
     }
     const normalizedMime = String(mimeType || '').toLowerCase().split(';')[0].trim();
     try {
-      if (normalizedMime === 'application/json' || normalizedMime.endsWith('+json')) {
-        const parsed = JSON.parse(source);
-        let nodeCount = 0;
-        let redactedCount = 0;
-        const visit = (value, depth) => {
-          nodeCount += 1;
-          if (nodeCount > limits.maxNodes) throw new Error('node-limit');
-          if (depth > limits.maxDepth) throw new Error('depth-limit');
-          if (Array.isArray(value)) return value.map((item) => visit(item, depth + 1));
-          if (value && typeof value === 'object') {
-            return Object.fromEntries(Object.entries(value).map(([key, child]) => {
-              if (isSensitiveKey(key)) {
-                redactedCount += 1;
-                return [key, REDACTION_MARKER];
-              }
-              return [key, visit(child, depth + 1)];
-            }));
-          }
-          return value;
-        };
-        const sanitized = visit(parsed, 0);
+      // Text, HTML and XML bodies are omitted whatever the status: a name,
+      // an address or a short code in running text has no shape to
+      // recognise it by.
+      // A JSON document labelled as a form body is still JSON: as form fields
+      // it would be one long name with no value.
+      const isJsonBody = normalizedMime === 'application/json' || normalizedMime.endsWith('+json') ||
+        (normalizedMime === 'application/x-www-form-urlencoded' && isJsonDocumentText(source));
+      if (isJsonBody) {
+        const sanitized = sanitizeJsonValue(JSON.parse(source), limits);
         return {
-          text: JSON.stringify(sanitized),
+          text: /** @type {NetworkPlus.SanitizedText} */ (JSON.stringify(sanitized.value)),
           encoding: '',
           omitted: false,
           reason: '',
           summary: mergeSanitizationSummaries(createSanitizationSummary(), {
-            redactedValues: redactedCount,
-            redactedBodyValues: redactedCount,
+            redactedValues: sanitized.redactedCount,
+            redactedBodyValues: sanitized.redactedCount,
           }),
         };
       }
       if (normalizedMime === 'application/x-www-form-urlencoded') {
         if (/%(?![0-9a-f]{2})/i.test(source)) return omittedBody('Form body contained invalid percent encoding.', true);
-        const params = createUrlSearchParams(source);
-        const sanitized = sanitizeNamedValues(
-          Array.from(params.entries(), ([name, value]) => ({ name, value })),
-        );
-        const next = createUrlSearchParams('');
-        for (const item of sanitized.value) next.append(item.name, item.value);
+        const fields = parseNamedFields(source);
+        const sanitized = sanitizeNamedValues(fields);
         const bodySummary = {
           redactedValues: sanitized.summary.redactedValues,
           redactedBodyValues: sanitized.summary.redactedQueryValues,
         };
         return {
-          text: next.toString(),
+          text: /** @type {NetworkPlus.SanitizedText} */ (serializeNamedFields(sanitized.value, fields)),
           encoding: '',
           omitted: false,
           reason: '',
@@ -2573,6 +4324,10 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.NamedValue[]>} headers
+   * @returns {string}
+   */
   function getHeaderContentType(headers) {
     const match = (Array.isArray(headers) ? headers : []).find(
       (header) => String(header?.name || '').toLowerCase() === 'content-type',
@@ -2582,6 +4337,13 @@ const _NetworkPlus = (function () {
 
   const STREAM_BODY_OMISSION_REASON = 'Stream transcripts are available only in confirmed full output.';
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarPostData>} postData
+   * @param {NetworkPlus.Untrusted<NetworkPlus.NamedValue[]>} requestHeaders
+   * @param {Partial<NetworkPlus.BodyLimits> | null} [options]
+   * @param {boolean} [omitStreamBody]
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedPostData | null>}
+   */
   function sanitizeRequestPostData(postData, requestHeaders, options, omitStreamBody) {
     if (!postData || typeof postData !== 'object') {
       return { value: null, summary: createSanitizationSummary() };
@@ -2591,12 +4353,18 @@ const _NetworkPlus = (function () {
       ? omittedBody(STREAM_BODY_OMISSION_REASON, false)
       : sanitizeBody(postData.text, mimeType, postData.encoding, options);
     let summary = body.summary;
+    /** @type {NetworkPlus.SanitizedPostData} */
     const value = { mimeType: String(mimeType || '') };
     if (body.omitted || !Array.isArray(postData.params) || Object.prototype.hasOwnProperty.call(postData, 'text')) {
       value.text = body.text;
     }
     if (!omitStreamBody && Array.isArray(postData.params)) {
-      const params = sanitizeNamedValues(postData.params);
+      // Multipart field names come from Content-Disposition and are never
+      // bare; a URL-encoded list is checked against the body it came from.
+      const isFormBody = String(mimeType || '').toLowerCase().split(';')[0].trim() === 'application/x-www-form-urlencoded';
+      const params = sanitizeNamedValues(
+        isFormBody ? markBareFields(postData.params, typeof postData.text === 'string' ? postData.text : null) : postData.params,
+      );
       value.params = params.value;
       summary = mergeSanitizationSummaries(summary, params.summary);
     }
@@ -2604,9 +4372,17 @@ const _NetworkPlus = (function () {
     return { value, summary };
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarContent>} content
+   * @param {NetworkPlus.Untrusted<NetworkPlus.NamedValue[]>} responseHeaders
+   * @param {Partial<NetworkPlus.BodyLimits> | null} [options]
+   * @param {boolean} [omitStreamBody]
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedContent>}
+   */
   function sanitizeResponseContent(content, responseHeaders, options, omitStreamBody) {
     const source = content && typeof content === 'object' ? content : {};
     const mimeType = source.mimeType || getHeaderContentType(responseHeaders);
+    /** @type {NetworkPlus.SanitizedContent} */
     const value = {
       size: Number.isFinite(source.size) ? source.size : 0,
       mimeType: String(mimeType || 'application/octet-stream'),
@@ -2636,6 +4412,11 @@ const _NetworkPlus = (function () {
     return { value, summary: body.summary };
   }
 
+  /**
+   * @param {unknown} metadata
+   * @param {number} [depth]
+   * @returns {NetworkPlus.Sanitized<NetworkPlus.SanitizedJson>}
+   */
   function sanitizeNetworkPlusMetadata(metadata, depth = 0) {
     if (depth > MAX_SANITIZED_BODY_DEPTH) {
       return {
@@ -2658,7 +4439,7 @@ const _NetworkPlus = (function () {
     }
     if (metadata && typeof metadata === 'object') {
       let summary = createSanitizationSummary();
-      const entries = Object.entries(metadata).map(([key, child]) => {
+      const entries = Object.entries(metadata).map(/** @returns {[string, NetworkPlus.SanitizedJson]} */ ([key, child]) => {
         if (isSensitiveKey(key)) {
           summary = mergeSanitizationSummaries(summary, {
             redactedValues: 1,
@@ -2679,7 +4460,9 @@ const _NetworkPlus = (function () {
     }
     if (typeof metadata === 'string') {
       const safeEnums = new Set(['cached', 'embedded', 'empty', 'evicted', 'omitted', 'unavailable', 'error']);
-      if (safeEnums.has(metadata)) return { value: metadata, summary: createSanitizationSummary() };
+      if (safeEnums.has(metadata)) return {
+        value: /** @type {NetworkPlus.SanitizedText} */ (metadata), summary: createSanitizationSummary(),
+      };
       return {
         value: REDACTION_MARKER,
         summary: mergeSanitizationSummaries(createSanitizationSummary(), {
@@ -2688,22 +4471,31 @@ const _NetworkPlus = (function () {
         }),
       };
     }
-    return { value: metadata == null || ['number', 'boolean'].includes(typeof metadata) ? metadata : null, summary: createSanitizationSummary() };
+    return {
+      value: metadata == null || ['number', 'boolean'].includes(typeof metadata)
+        ? /** @type {number | boolean | null | undefined} */ (metadata) : null,
+      summary: createSanitizationSummary(),
+    };
   }
 
   // Copies and sanitized HAR keep only a Chromium network error code; an
   // imported HAR may hold any text there.
   const NET_ERROR_CODE_PATTERN = /^net::ERR_[A-Z0-9_]{1,64}$/;
 
+  /**
+   * @param {Partial<NetworkPlus.RequestRow>} source
+   * @returns {NetworkPlus.OutboundRow<NetworkPlus.SanitizedText>}
+   */
   function createOutboundRowView(source) {
     return {
       id: source.id,
       method: String(source.method || ''),
       url: '',
       status: Number.isFinite(source.status) ? source.status : 0,
-      statusText: String(source.statusText || ''),
-      failureReason: isFailedRequestRow(source) && NET_ERROR_CODE_PATTERN.test(source.failureReason)
-        ? source.failureReason : '',
+      statusText: redactSecretText(source.statusText || '', 'standard').text,
+      failureReason: isFailedRequestRow(source) &&
+        NET_ERROR_CODE_PATTERN.test(/** @type {string} */ (source.failureReason))
+        ? /** @type {string} */ (source.failureReason) : '',
       servedFrom: normalizeServedFrom(source.servedFrom),
       type: String(source.type || ''),
       // A derived name (GraphQL operationName or JSON-RPC method), never a
@@ -2721,6 +4513,13 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.ClipboardAction} action
+   * @param {Partial<NetworkPlus.RequestRow> | null | undefined} row
+   * @param {unknown} responseBody
+   * @param {NetworkPlus.ClipboardOptions} [options]
+   * @returns {NetworkPlus.SanitizedClipboardRow}
+   */
   function sanitizeClipboardRow(action, row, responseBody, options) {
     const source = row && typeof row === 'object' ? row : {};
     const settings = options || {};
@@ -2731,14 +4530,15 @@ const _NetworkPlus = (function () {
     const sanitizeBodyValue = dependencies.sanitizeBody || sanitizeBody;
     const value = createOutboundRowView(source);
     let summary = createSanitizationSummary();
+    /** @type {NetworkPlus.SanitizedText} */
     let sanitizedResponseBody = '';
 
     if (action === 'summary' || action === 'url' || action === 'markdown' || REQUEST_CLIPBOARD_ACTIONS.has(action)) {
       const url = sanitizeUrlValue(source.url || '');
       value.url = url.value;
       const parts = extractUrlParts(url.value);
-      value.domain = parts.domain;
-      value.path = parts.path;
+      value.domain = /** @type {NetworkPlus.SanitizedText} */ (parts.domain);
+      value.path = /** @type {NetworkPlus.SanitizedText} */ (parts.path);
       summary = mergeSanitizationSummaries(summary, url.summary);
     }
     if (REQUEST_CLIPBOARD_ACTIONS.has(action)) {
@@ -2764,11 +4564,19 @@ const _NetworkPlus = (function () {
     return { value, responseBody: sanitizedResponseBody, summary };
   }
 
+  /**
+   * @param {string} value
+   * @returns {string}
+   */
   function quoteShell(value) {
     const backslash = String.fromCharCode(92);
     return "'" + String(value == null ? '' : value).replace(/'/g, "'" + backslash + "''") + "'";
   }
 
+  /**
+   * @param {string} value
+   * @returns {string}
+   */
   function quotePowerShell(value) {
     return "'" + String(value == null ? '' : value).replace(/['\u2018-\u201b]/g, (quote) => quote + quote) + "'";
   }
@@ -2791,6 +4599,11 @@ const _NetworkPlus = (function () {
     'range',
   ]);
 
+  /**
+   * @param {{ requestHeaders?: NetworkPlus.NamedValue[] }} row
+   * @param {(name: string) => boolean} isToolManaged
+   * @returns {NetworkPlus.NamedValue[]}
+   */
   function copyableRequestHeaders(row, isToolManaged) {
     const headers = [];
     for (const header of (row && row.requestHeaders) || []) {
@@ -2801,6 +4614,11 @@ const _NetworkPlus = (function () {
     return headers;
   }
 
+  /**
+   * @template {NetworkPlus.OutboundText} Text
+   * @param {NetworkPlus.OutboundRow<Text> | null | undefined} row
+   * @returns {Text | ''}
+   */
   function generateCurl(row) {
     if (!row) return '';
     const url = String(row.url || '');
@@ -2816,30 +4634,43 @@ const _NetworkPlus = (function () {
     if (row.requestPostData && typeof row.requestPostData.text === 'string') {
       parts.push('--data-raw', quoteShell(row.requestPostData.text));
     }
-    return parts.join(' ');
+    return /** @type {Text} */ (parts.join(' '));
   }
 
+  /**
+   * @template {NetworkPlus.OutboundText} Text
+   * @param {NetworkPlus.OutboundRow<Text> | null | undefined} row
+   * @returns {Text | ''}
+   */
   function generateFetch(row) {
     if (!row) return '';
+    /** @type {RequestInit} */
     const options = { method: row.method || 'GET' };
     // fetch() ignores or rejects the headers a browser sets itself, as Edit and
     // resend does. Referer and cookies map to the options that stand for them.
     const headers = copyableRequestHeaders(row, isBrowserManagedHeaderName);
     if (headers.length > 0) {
-      options.headers = headers.map((header) => [header.name, header.value]);
+      options.headers = headers.map(/** @returns {[string, string]} */ (header) => [header.name, header.value]);
     }
     if (row.requestPostData && typeof row.requestPostData.text === 'string') {
       options.body = row.requestPostData.text;
     }
     const requestHeaders = Array.isArray(row.requestHeaders) ? row.requestHeaders : [];
-    const headerNamed = (wanted) =>
+    const headerNamed = (/** @type {string} */ wanted) =>
       requestHeaders.find((header) => String((header && header.name) || '').toLowerCase() === wanted);
     const referer = headerNamed('referer');
     if (referer && referer.value) options.referrer = String(referer.value);
     if (headerNamed('cookie') || headerNamed('authorization')) options.credentials = 'include';
-    return 'fetch(' + JSON.stringify(row.url || '') + ', ' + JSON.stringify(options, null, 2) + ');';
+    return /** @type {Text} */ (
+      'fetch(' + JSON.stringify(row.url || '') + ', ' + JSON.stringify(options, null, 2) + ');'
+    );
   }
 
+  /**
+   * @template {NetworkPlus.OutboundText} Text
+   * @param {NetworkPlus.OutboundRow<Text> | null | undefined} row
+   * @returns {Text | ''}
+   */
   function generatePowerShell(row) {
     if (!row) return '';
     // -UseBasicParsing keeps Windows PowerShell 5.1 working where the Internet
@@ -2855,6 +4686,7 @@ const _NetworkPlus = (function () {
     // Content-Type and User-Agent are refused in -Headers; they have their own parameters.
     let contentType = null;
     let userAgent = null;
+    /** @type {Map<string, string>} */
     const uniqueHeaders = new Map();
     for (const header of copyableRequestHeaders(row, (name) => POWERSHELL_TOOL_MANAGED_HEADERS.has(name))) {
       const lower = header.name.toLowerCase();
@@ -2877,13 +4709,22 @@ const _NetworkPlus = (function () {
         ? '([System.Text.Encoding]::UTF8.GetBytes(' + quotePowerShell(body) + '))'
         : quotePowerShell(body));
     }
-    return parts.join(' ');
+    return /** @type {Text} */ (parts.join(' '));
   }
 
+  /**
+   * @param {NetworkPlus.OutboundPolicy | null | undefined} policy
+   * @returns {boolean}
+   */
   function isFullOutputAuthorized(policy) {
     return Boolean(policy && policy.mode === 'full' && policy.confirmed === true);
   }
 
+  /**
+   * @template Result
+   * @param {(() => Result) | null | undefined} action
+   * @returns {() => Result | undefined}
+   */
   function createOneTimeConfirmationAction(action) {
     let consumed = false;
     return () => {
@@ -2893,6 +4734,14 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @template {{ mode: 'sanitized' } | NetworkPlus.SanitizedHar} Sanitized
+   * @template Full
+   * @param {NetworkPlus.OutboundPolicy | null | undefined} policy
+   * @param {() => Sanitized} sanitizedBuilder
+   * @param {() => Full} fullBuilder
+   * @returns {Sanitized | Full}
+   */
   function createOutboundPayload(policy, sanitizedBuilder, fullBuilder) {
     const source = policy || {};
     if (source.mode === 'full') {
@@ -2902,8 +4751,20 @@ const _NetworkPlus = (function () {
     return sanitizedBuilder();
   }
 
+  /**
+   * @param {NetworkPlus.ClipboardAction} action
+   * @param {Partial<NetworkPlus.RequestRow> | null | undefined} row
+   * @param {NetworkPlus.ClipboardOptions} [options]
+   * @returns {NetworkPlus.ClipboardPayload<NetworkPlus.OutboundText>}
+   */
   function buildClipboardPayload(action, row, options) {
     const source = options || {};
+    /**
+     * @template {NetworkPlus.OutboundText} Text
+     * @param {NetworkPlus.OutboundRow<Text>} targetRow
+     * @param {Text | ''} responseBody
+     * @returns {Text | ''}
+     */
     const render = (targetRow, responseBody) => {
       if (action === 'summary') return formatRowSummary(targetRow);
       if (action === 'markdown') return formatRowMarkdown(targetRow);
@@ -2924,26 +4785,42 @@ const _NetworkPlus = (function () {
         return { text: render(sanitized.value, sanitized.responseBody), summary: sanitized.summary, mode: 'sanitized' };
       },
       () => ({
-        text: render(row || {}, typeof source.responseBody === 'string' ? source.responseBody : ''),
+        text: render(
+          /** @type {NetworkPlus.OutboundRow<NetworkPlus.FullOutputText>} */ (row || {}),
+          /** @type {NetworkPlus.FullOutputText} */ (typeof source.responseBody === 'string' ? source.responseBody : ''),
+        ),
         summary: createSanitizationSummary(),
         mode: 'full',
       }),
     );
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {NetworkPlus.ClipboardAction} [action]
+   * @param {NetworkPlus.ClipboardOptions & { mode?: 'sanitized' }} [options]
+   * @param {typeof buildClipboardPayload} [builder]
+   * @returns {NetworkPlus.SanitizedTextResult}
+   */
   function buildMultiRowClipboardPayload(rows, action, options, builder) {
     const build = typeof builder === 'function' ? builder : buildClipboardPayload;
     try {
       const text = (Array.isArray(rows) ? rows : [])
         .map((row) => build(action || 'summary', row, options || { mode: 'sanitized' }).text)
         .join('\n\n---\n\n');
-      return { ok: true, text };
+      return /** @type {NetworkPlus.SanitizedTextResult} */ ({ ok: true, text });
     } catch (_error) {
       return { ok: false, text: '' };
     }
   }
 
+  /**
+   * @param {NetworkPlus.UnsanitizedHar | null | undefined} har
+   * @param {Partial<NetworkPlus.BodyLimits> | null} [options]
+   * @returns {NetworkPlus.SanitizedHar}
+   */
   function sanitizeHar(har, options) {
+    /** @returns {NetworkPlus.SanitizedHar} */
     const failClosed = () => {
       const counts = mergeSanitizationSummaries(createSanitizationSummary(), { failures: 1 });
       return {
@@ -2977,13 +4854,13 @@ const _NetworkPlus = (function () {
         const responseHeaders = sanitizeHeaders(response.headers);
         const requestCookies = sanitizeCookies(request.cookies);
         const responseCookies = sanitizeCookies(response.cookies);
-        const queryString = sanitizeNamedValues(request.queryString);
+        const queryString = sanitizeNamedValues(markBareFields(request.queryString, getUrlQueryText(request.url)), true);
         const webSocketFramesOmitted = Array.isArray(entry._webSocketMessages)
           ? entry._webSocketMessages.length
           : entry._networkPlus?.webSocketFramesOmitted;
         const omitStreamBody = request.method === 'SSE' ||
           isWebSocketRequest(request.method, request.url, response.status, response.headers) ||
-          webSocketFramesOmitted > 0 ||
+          /** @type {number} */ (webSocketFramesOmitted) > 0 ||
           entry._networkPlus?.webSocketExport?.mirrorFramesUnavailable === true;
         const content = sanitizeResponseContent(response.content, response.headers, options, omitStreamBody);
         summary = mergeSanitizationSummaries(
@@ -2997,6 +4874,7 @@ const _NetworkPlus = (function () {
           content.summary,
         );
 
+        /** @type {NetworkPlus.SanitizedHarRequest} */
         const sanitizedRequest = {
           method: String(request.method || ''),
           url: url.value,
@@ -3013,22 +4891,26 @@ const _NetworkPlus = (function () {
           summary = mergeSanitizationSummaries(summary, postData.summary);
         }
 
-        let redirectURL = '';
-        if (response.redirectURL) {
-          const redirect = sanitizeUrl(response.redirectURL);
-          redirectURL = redirect.value;
-          summary = mergeSanitizationSummaries(summary, redirect.summary);
-        }
+        const redirect = sanitizeRedirectUrl(response.redirectURL);
+        const redirectURL = redirect.value;
+        const { value: initiator, summary: initiatorSummary } = sanitizeHarInitiator(entry._initiator);
+        summary = mergeSanitizationSummaries(summary, redirect.summary);
+        summary = mergeSanitizationSummaries(summary, initiatorSummary);
+        const statusText = redactSecretText(response.statusText || '', 'standard');
+        summary = mergeSanitizationSummaries(summary, { redactedValues: statusText.count });
         // Where a response came from is an enum and a flag, never captured data.
+        /** @type {NetworkPlus.SanitizedHarEntry} */
         const sanitizedEntry = {
           pageref: String(entry.pageref || ''),
           startedDateTime: String(entry.startedDateTime || ''),
           time: Number.isFinite(entry.time) ? entry.time : 0,
           ...toHarFromCache(entry._fromCache),
+          ...(initiator ? { _initiator: initiator } : {}),
+          ...toHarResourceType(entry._resourceType),
           request: sanitizedRequest,
           response: {
             status: Number.isFinite(response.status) ? response.status : 0,
-            statusText: String(response.statusText || ''),
+            statusText: statusText.text,
             ...(typeof response._error === 'string' && NET_ERROR_CODE_PATTERN.test(response._error)
               ? { _error: response._error } : {}),
             ...(response._fetchedViaServiceWorker === true ? { _fetchedViaServiceWorker: true } : {}),
@@ -3041,9 +4923,9 @@ const _NetworkPlus = (function () {
             bodySize: Number.isFinite(response.bodySize) ? response.bodySize : -1,
           },
           cache: {},
-          timings: Object.fromEntries(
+          timings: /** @type {{ [phase: string]: number }} */ (Object.fromEntries(
             Object.entries(entry.timings || {}).filter(([, value]) => Number.isFinite(value)),
-          ),
+          )),
         };
         if (entry.serverIPAddress) sanitizedEntry.serverIPAddress = REDACTION_MARKER;
         if (entry.connection) sanitizedEntry.connection = String(entry.connection);
@@ -3068,15 +4950,16 @@ const _NetworkPlus = (function () {
         : null;
       if (sourceMetadata) summary = mergeSanitizationSummaries(summary, sourceMetadata.summary);
       const pages = Array.isArray(har.log.pages)
-        ? har.log.pages.map((page) => ({
+        ? har.log.pages.map(/** @returns {NetworkPlus.SanitizedPage} */ (page) => ({
           startedDateTime: String((page && page.startedDateTime) || ''),
           id: String((page && page.id) || ''),
           title: 'Network+',
-          pageTimings: Object.fromEntries(
+          pageTimings: /** @type {{ [milestone: string]: number }} */ (Object.fromEntries(
             Object.entries((page && page.pageTimings) || {}).filter(([, value]) => Number.isFinite(value)),
-          ),
+          )),
         }))
         : [];
+      /** @type {NetworkPlus.SanitizedExportNotice} */
       const metadata = {
         sanitized: true,
         policyVersion: DATA_SAFETY_POLICY_VERSION,
@@ -3100,13 +4983,28 @@ const _NetworkPlus = (function () {
       return failClosed();
     }
   }
+  // #endregion typed: redacted output
 
+  /**
+   * @param {string | number | null | undefined} startedDateTime
+   * @param {number} [fallback]
+   * @returns {number} Epoch milliseconds.
+   */
   function getRequestEpoch(startedDateTime, fallback) {
     const fallbackEpoch = Number.isFinite(fallback) ? fallback : 0;
-    const epoch = typeof startedDateTime === 'number' ? startedDateTime : Date.parse(startedDateTime);
+    const epoch = typeof startedDateTime === 'number'
+      ? startedDateTime
+      // NaN when there is none.
+      : Date.parse(/** @type {string} */ (startedDateTime));
     return Number.isFinite(epoch) ? epoch : fallbackEpoch;
   }
 
+  /**
+   * @param {Partial<NetworkPlus.RequestRow> | null | undefined} a
+   * @param {Partial<NetworkPlus.RequestRow> | null | undefined} b
+   * @param {NetworkPlus.ColumnId} colId
+   * @returns {number}
+   */
   function compareRequestTimes(a, b, colId) {
     const sortField = DATE_SORT_FIELDS[colId];
     if (!sortField) return 0;
@@ -3116,6 +5014,11 @@ const _NetworkPlus = (function () {
     return aEpoch < bEpoch ? -1 : 1;
   }
 
+  /**
+   * @param {NetworkPlus.HarTimings | null | undefined} timings
+   * @param {number | null | undefined} totalDuration
+   * @returns {{ total: number, segments: NetworkPlus.TimingSegment[] }}
+   */
   function calculateTimingSegments(timings, totalDuration) {
     const source = timings || {};
     const segments = TIMING_PHASES.map((label) => {
@@ -3123,8 +5026,8 @@ const _NetworkPlus = (function () {
       const available = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration >= 0;
       return { label, duration: available ? rawDuration : 0, available };
     });
-    const connect = segments.find((segment) => segment.label === 'connect');
-    const ssl = segments.find((segment) => segment.label === 'ssl');
+    const connect = /** @type {NetworkPlus.TimingSegment} */ (segments.find((segment) => segment.label === 'connect'));
+    const ssl = /** @type {NetworkPlus.TimingSegment} */ (segments.find((segment) => segment.label === 'ssl'));
     if (connect.available && ssl.available) {
       connect.duration = Math.max(0, connect.duration - ssl.duration);
     }
@@ -3144,10 +5047,15 @@ const _NetworkPlus = (function () {
   // would hide the difference. Against the span they always sum to 100, and
   // the part of the reported duration no phase accounts for becomes a row of
   // its own rather than an unexplained gap in the track.
+  /**
+   * @param {NetworkPlus.HarTimings | null | undefined} timings
+   * @param {number | null | undefined} totalDuration
+   */
   function planTimingTable(timings, totalDuration) {
     const breakdown = calculateTimingSegments(timings, totalDuration);
     const segmentTotal = breakdown.segments.reduce((sum, segment) => sum + segment.duration, 0);
     const span = Math.max(segmentTotal, breakdown.total, 0);
+    /** @type {NetworkPlus.TimingTableRow[]} */
     const rows = [];
     let offsetPct = 0;
     for (const segment of breakdown.segments) {
@@ -3192,6 +5100,11 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.HarTimings | null | undefined} timings
+   * @param {number | null | undefined} totalDuration
+   * @returns {NetworkPlus.InspectorTimingOverview}
+   */
   function planInspectorTimingOverview(timings, totalDuration) {
     const breakdown = planTimingTable(timings, totalDuration);
     if (!breakdown.phasesReported || breakdown.span <= 0) {
@@ -3202,6 +5115,7 @@ const _NetworkPlus = (function () {
       Number.isFinite(totalDuration) &&
       totalDuration >= 0 &&
       breakdown.segmentTotal <= totalDuration + 0.001;
+    /** @type {NetworkPlus.TimingOverviewSegment[]} */
     const segments = breakdown.rows
       .filter((entry) => entry.available && entry.widthPct > 0)
       .map((entry) => ({ phase: entry.phase, widthPct: entry.widthPct }));
@@ -3220,20 +5134,35 @@ const _NetworkPlus = (function () {
   // something its datum does not. fmtTime rounds, so a 0.4 ms phase reads
   // '0 ms'; a 0.04% share reads '0.0%'. Under the resolution each formatter
   // has, the rendering says "below this" rather than a false zero.
+  /**
+   * @param {number | null | undefined} ms
+   * @returns {string}
+   */
   function formatTimingDuration(ms) {
     if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
     return ms > 0 && Math.round(ms) === 0 ? uiText('timingDurationSubMs') : fmtTime(ms);
   }
 
+  /**
+   * @param {number | null | undefined} pct
+   * @returns {string}
+   */
   function formatTimingShare(pct) {
     if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0) return '';
     return pct > 0 && pct < 0.05 ? uiText('timingShareBelowTenth') : pct.toFixed(1) + '%';
   }
 
+  /** @param {string | null | undefined} phase */
   function getTimingPhaseGuidance(phase) {
-   return typeof phase === 'string' ? TIMING_PHASE_GUIDANCE[phase] || null : null;
+   return typeof phase === 'string'
+     ? TIMING_PHASE_GUIDANCE[/** @type {NetworkPlus.TimingPhase} */ (phase)] || null
+     : null;
   }
 
+  /**
+   * @param {string | null | undefined} value
+   * @returns {string}
+   */
   function extractCharsetFromContentType(value) {
     if (typeof value !== 'string') return '';
     const match = value.match(/;\s*charset\s*=\s*"?\s*([^";,\s]+)/i);
@@ -3243,18 +5172,30 @@ const _NetworkPlus = (function () {
   // Charset declared inside an HTML document head (<meta charset=...> or the
   // http-equiv Content-Type form). Only the ASCII prefix is inspected, so this
   // is safe to run on bytes whose real encoding is still unknown.
+  /**
+   * @param {string | null | undefined} prefixText
+   * @returns {string}
+   */
   function extractHtmlMetaCharset(prefixText) {
     if (typeof prefixText !== 'string') return '';
     const match = prefixText.match(/<meta[^>]+charset\s*=\s*["']?\s*([a-z0-9._-]+)/i);
     return match ? match[1].trim().toLowerCase() : '';
   }
 
+  /**
+   * @param {string | null | undefined} mime
+   * @returns {boolean}
+   */
   function isHtmlLikeMime(mime) {
     return typeof mime === 'string' && mime.toLowerCase().indexOf('html') > -1;
   }
 
   // Returns a TextDecoder for the declared charset, falling back to UTF-8 on
   // unknown labels so decoding never throws for a malformed Content-Type.
+  /**
+   * @param {string | undefined} charset
+   * @returns {TextDecoder}
+   */
   function createBodyTextDecoder(charset) {
     if (charset) {
       try {
@@ -3266,6 +5207,13 @@ const _NetworkPlus = (function () {
     return new TextDecoder();
   }
 
+  /**
+   * @param {string | null | undefined} content
+   * @param {unknown} encoding
+   * @param {string} [charset]
+   * @param {boolean} [sniffHtmlMeta]
+   * @returns {string}
+   */
   function decodeResponseContent(content, encoding, charset, sniffHtmlMeta) {
     const text = typeof content === 'string' ? content : '';
     if (encoding !== 'base64') return text;
@@ -3297,6 +5245,10 @@ const _NetworkPlus = (function () {
   const BINARY_BODY_SAMPLE_CHARS = 2048;
   const BINARY_BODY_SUSPICIOUS_RATIO = 0.05;
 
+  /**
+   * @param {string | null | undefined} text
+   * @returns {boolean}
+   */
   function isUndecodableBodyText(text) {
     if (typeof text !== 'string' || text.length === 0) return false;
     const sample =
@@ -3320,11 +5272,17 @@ const _NetworkPlus = (function () {
   // `hexdump -C` layout: offset, two eight-byte hex groups, then the printable
   // gutter. The gutter is what makes a binary body readable at a glance —
   // magic numbers, embedded strings and boundaries all surface there.
+  /**
+   * @param {Uint8Array} bytes
+   * @param {number} maxBytes
+   */
   function formatHexDump(bytes, maxBytes) {
     const limit = maxBytes > 0 ? Math.min(bytes.length, maxBytes) : bytes.length;
+    /** @type {string[]} */
     const lines = [];
     for (let offset = 0; offset < limit; offset += HEX_DUMP_BYTES_PER_LINE) {
       const end = Math.min(offset + HEX_DUMP_BYTES_PER_LINE, limit);
+      /** @type {string[]} */
       const hex = [];
       let ascii = '';
       for (let index = 0; index < HEX_DUMP_BYTES_PER_LINE; index += 1) {
@@ -3352,16 +5310,29 @@ const _NetworkPlus = (function () {
   }
 
   // Byte count of a base64 payload without materialising it.
+  /**
+   * @param {string | null | undefined} base64
+   * @returns {number}
+   */
   function base64ByteLength(base64) {
     const clean = typeof base64 === 'string' ? base64.replace(/[\t\n\f\r =]+/g, '') : '';
     return Math.floor((clean.length * 3) / 4);
   }
 
+  /**
+   * @param {{ text?: unknown, encoding?: unknown } | null | undefined} payload
+   * @returns {number}
+   */
   function getHarPayloadByteLength(payload) {
     if (!payload || typeof payload.text !== 'string') return -1;
     return payload.encoding === 'base64' ? base64ByteLength(payload.text) : getUtf8ByteLength(payload.text);
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow | null | undefined} row
+   * @param {NetworkPlus.ResponsePayload} [responsePayload]
+   * @returns {NetworkPlus.HarContent}
+   */
   function buildHarResponseContent(row, responsePayload) {
     const payload = responsePayload || (
       row && typeof row.responseContent === 'string'
@@ -3371,6 +5342,7 @@ const _NetworkPlus = (function () {
         }
         : null
     );
+    /** @type {NetworkPlus.HarContent} */
     const content = {
       size: row && Number.isFinite(row.responseContentSize)
         ? row.responseContentSize
@@ -3379,7 +5351,8 @@ const _NetworkPlus = (function () {
     };
     if (row && Number.isFinite(row.responseCompression)) content.compression = row.responseCompression;
     if (payload) {
-      content.text = payload.content;
+      // Null only in a payload measured against a limit, and none of those gets here.
+      content.text = /** @type {string} */ (payload.content);
       if (payload.encoding === 'base64') content.encoding = 'base64';
     } else {
       content._networkPlus = {
@@ -3390,10 +5363,18 @@ const _NetworkPlus = (function () {
     return content;
   }
 
+  /**
+   * @param {string | null | undefined} op
+   * @returns {boolean}
+   */
   function isValuelessFilterOperator(op) {
     return op === 'empty' || op === 'notempty';
   }
 
+  /**
+   * @param {{ mode?: string, op?: string, value?: unknown } | null | undefined} rule A rule, or one condition of it.
+   * @returns {string}
+   */
   function getFilterRegexError(rule) {
     if (!rule || rule.op !== 'regex' || rule.value == null || !String(rule.value).trim()) return '';
     const error = compileSearchQuery(String(rule.value), { regex: true }).error;
@@ -3402,6 +5383,10 @@ const _NetworkPlus = (function () {
       : error || '';
   }
 
+  /**
+   * @param {NetworkPlus.FilterRule | null | undefined} rule
+   * @returns {NetworkPlus.FilterRule | null}
+   */
   function getApplicableFilterRule(rule) {
     if (!rule) return null;
     if (rule.mode === 'multiText' && Array.isArray(rule.conditions)) {
@@ -3411,11 +5396,17 @@ const _NetworkPlus = (function () {
     return getFilterRegexError(rule) ? null : rule;
   }
 
+  /**
+   * @param {NetworkPlus.FilterRule | null | undefined} rule
+   * @returns {boolean}
+   */
   function isRuleActive(rule) {
     rule = getApplicableFilterRule(rule);
     if (!rule) return false;
     if (rule.mode === 'methodSet') {
-      return rule.include ? HTTP_METHODS.some((method) => rule.include[method] !== true) : false;
+      return rule.include
+        ? HTTP_METHODS.some((method) => /** @type {{ [method: string]: boolean }} */ (rule.include)[method] !== true)
+        : false;
     }
     if (rule.mode === 'statusSet') {
       return (Array.isArray(rule.excludedFamilies) && rule.excludedFamilies.some((key) => STATUS_CLASS_KEYS.includes(key))) ||
@@ -3442,6 +5433,10 @@ const _NetworkPlus = (function () {
     return rule.value != null && String(rule.value).trim() !== '';
   }
 
+  /**
+   * @param {Partial<NetworkPlus.ColumnFilterRules> | null | undefined} rules
+   * @returns {number}
+   */
   function countActiveColumnFilters(rules) {
     if (!rules) return 0;
     return Object.entries(rules).filter(
@@ -3449,19 +5444,39 @@ const _NetworkPlus = (function () {
     ).length;
   }
 
+  /**
+   * @param {string | null | undefined} colId
+   * @returns {boolean}
+   */
   function isVisualOnlyColumn(colId) {
     return colId === 'waterfall' || colId === 'match';
   }
 
+  /**
+   * @param {Pick<NetworkPlus.SearchKeyword, 'query'> | null | undefined} keyword
+   * @param {Partial<NetworkPlus.SearchOptions>} [options]
+   * @returns {boolean}
+   */
   function isApplicableSearchKeyword(keyword, options) {
     const query = keyword ? String(keyword.query || '') : '';
     return !!query.trim() && !(options && options.regex && compileSearchQuery(query, options).error);
   }
 
+  /**
+   * @param {NetworkPlus.SearchKeyword[] | null | undefined} searchKeywords
+   * @param {Partial<NetworkPlus.SearchOptions>} [options]
+   * @returns {boolean}
+   */
   function hasActiveSearchKeywords(searchKeywords, options) {
     return Array.isArray(searchKeywords) && searchKeywords.some((keyword) => isApplicableSearchKeyword(keyword, options));
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} previousMatches
+   * @param {number} previousIndex
+   * @param {NetworkPlus.RequestRow[] | null | undefined} nextMatches
+   * @returns {number}
+   */
   function preserveMatchingRowIndex(previousMatches, previousIndex, nextMatches) {
     if (!Array.isArray(nextMatches) || nextMatches.length === 0) return -1;
     const previousRow =
@@ -3489,13 +5504,12 @@ const _NetworkPlus = (function () {
         : direction > 0
           ? -1
           : 0;
-    const globalIndexes = new Map(globalMatches.map((row, index) => [row, index]));
     for (let offset = 1; offset <= keywordMatches.length; offset++) {
       const keywordIndex =
         (startIndex + direction * offset + keywordMatches.length * offset) % keywordMatches.length;
       const targetRow = keywordMatches[keywordIndex];
-      const globalIndex = globalIndexes.get(targetRow);
-      if (globalIndex != null) return { targetRow, keywordIndex, globalIndex };
+      const globalIndex = globalMatches.indexOf(targetRow);
+      if (globalIndex >= 0) return { targetRow, keywordIndex, globalIndex };
     }
     return null;
   }
@@ -3504,18 +5518,27 @@ const _NetworkPlus = (function () {
   // matches-only). Keyword texts are never persisted — they can contain
   // sensitive values, and the storage permission is documented as
   // settings-only.
+  /**
+   * @overload
+   * @param {unknown} raw
+   * @returns {NetworkPlus.SearchPrefs}
+   */
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.SearchPrefs>} raw
+   * @returns {NetworkPlus.SearchPrefs}
+   */
   function normalizeSearchPrefs(raw) {
     const scope = DEFAULT_SEARCH_SCOPE();
     const opt = DEFAULT_SEARCH_OPTIONS();
     const prefs = { scope, options: opt, matchesOnly: false };
     if (!raw || typeof raw !== 'object') return prefs;
     if (raw.scope && typeof raw.scope === 'object') {
-      for (const key of Object.keys(scope)) {
+      for (const key of /** @type {(keyof NetworkPlus.SearchScope)[]} */ (Object.keys(scope))) {
         if (typeof raw.scope[key] === 'boolean') scope[key] = raw.scope[key];
       }
     }
     if (raw.options && typeof raw.options === 'object') {
-      for (const key of Object.keys(opt)) {
+      for (const key of /** @type {(keyof NetworkPlus.SearchOptions)[]} */ (Object.keys(opt))) {
         if (typeof raw.options[key] === 'boolean') opt[key] = raw.options[key];
       }
     }
@@ -3527,7 +5550,13 @@ const _NetworkPlus = (function () {
   // Literal mode escapes metacharacters; regex mode uses the query verbatim
   // and reports a syntax error instead of throwing. Compiles are memoized —
   // deepSearchMatch runs per row, so per-call compilation would be O(rows).
+  /** @type {Map<string, NetworkPlus.CompiledQuery>} */
   const searchQueryCompileCache = new Map();
+  /**
+   * @param {string} query
+   * @param {Partial<NetworkPlus.SearchOptions>} [options]
+   * @returns {NetworkPlus.CompiledQuery}
+   */
   function compileSearchQuery(query, options) {
     const opts = options || {};
     const flags = opts.caseSensitive ? 'g' : 'gi';
@@ -3537,15 +5566,27 @@ const _NetworkPlus = (function () {
     if (cached) return cached;
     let source = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (opts.wholeWord) source = '\\b(?:' + source + ')\\b';
+    /** @type {NetworkPlus.CompiledQuery} */
     let result;
     try {
       result = { regex: new RegExp(source, flags), error: null };
     } catch (error) {
-      result = { regex: null, error: error.message };
+      result = { regex: null, error: /** @type {Error} */ (error).message };
     }
     if (searchQueryCompileCache.size > 128) searchQueryCompileCache.clear();
     searchQueryCompileCache.set(cacheKey, result);
     return result;
+  }
+
+  // regex.exec, or null where the pattern exhausts the engine's stack on a
+  // very long text: that text then goes without highlights.
+  function execWithinStack(regex, text) {
+    try {
+      return regex.exec(text);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return null;
+    }
   }
 
   function planKeywordHighlights(text, keywords, options) {
@@ -3575,7 +5616,7 @@ const _NetworkPlus = (function () {
       const regex = compiled.regex;
       regex.lastIndex = 0;
       let match;
-      while ((match = regex.exec(source)) !== null) {
+      while ((match = execWithinStack(regex, source)) !== null) {
         if (match[0].length === 0) {
           // Zero-length regex matches (e.g. `a*`) would loop forever and
           // highlight nothing useful — skip and advance.
@@ -3610,6 +5651,13 @@ const _NetworkPlus = (function () {
 
   // A pane searches one query, so its global regex already visits disjoint
   // matches in order. Counts need no ranges and rendering needs only a prefix.
+  /**
+   * @param {string} text
+   * @param {RegExp} regex
+   * @param {number} limit
+   * @param {NetworkPlus.TextRange[]} [ranges] Filled with the matches.
+   * @returns {number}
+   */
   function scanPaneSearchMatches(text, regex, limit, ranges) {
     let count = 0;
     regex.lastIndex = 0;
@@ -3626,7 +5674,15 @@ const _NetworkPlus = (function () {
     return count;
   }
 
+  /**
+   * @param {string} text
+   * @param {string} query
+   * @param {Partial<NetworkPlus.SearchOptions>} options
+   * @param {number} limit
+   * @returns {NetworkPlus.TextRange[]}
+   */
   function planPaneSearchRanges(text, query, options, limit) {
+    /** @type {NetworkPlus.TextRange[]} */
     const ranges = [];
     const { regex } = compileSearchQuery(query, options);
     // One extra match distinguishes hitting the cap from exceeding it.
@@ -3634,6 +5690,12 @@ const _NetworkPlus = (function () {
     return ranges;
   }
 
+  /**
+   * @param {string} text
+   * @param {string} query
+   * @param {Partial<NetworkPlus.SearchOptions>} options
+   * @returns {number}
+   */
   function countPaneSearchHits(text, query, options) {
     const { regex } = compileSearchQuery(query, options);
     return regex ? scanPaneSearchMatches(text, regex, Infinity) : 0;
@@ -3652,10 +5714,9 @@ const _NetworkPlus = (function () {
       signal?.removeEventListener('abort', close);
     };
     signal?.addEventListener('abort', close, { once: true });
-    const scanWithStatus = (text, regexes, after = null, webSocketAliases = false) => {
+    const describeRules = (regexes) => regexes.map(({ source, flags }) => ({ source, flags }));
+    const ask = (message) => {
       if (signal?.aborted) return Promise.resolve({ results: null, reason: 'queued' });
-      if (typeof text !== 'string') return Promise.resolve({ results: null, reason: 'missing' });
-      if (text.length > PAYLOAD_SEARCH_MAX_CHARS) return Promise.resolve({ results: null, reason: 'overBudget' });
       return new Promise((resolve) => {
         const finish = (value, reason) => {
           clearTimeout(timeout);
@@ -3679,16 +5740,53 @@ const _NetworkPlus = (function () {
             event.preventDefault();
             finish(null, 'failed');
           };
-          worker.postMessage({ text, after, webSocketAliases, rules: regexes.map(({ source, flags }) => ({ source, flags })) });
+          worker.postMessage(message);
         } catch (_error) {
           finish(null, 'failed');
         }
       });
     };
+    const scanWithStatus = (text, regexes, after = null, webSocketAliases = false) => {
+      if (signal?.aborted) return Promise.resolve({ results: null, reason: 'queued' });
+      if (typeof text !== 'string') return Promise.resolve({ results: null, reason: 'missing' });
+      if (text.length > PAYLOAD_SEARCH_MAX_CHARS) return Promise.resolve({ results: null, reason: 'overBudget' });
+      return ask({ text, after, webSocketAliases, rules: describeRules(regexes) });
+    };
+    // One answer per HAR entry range, or null when the batch has to be read
+    // row by row: see scanArchive in payload-search.js.
+    const scanArchive = async (file, ranges, regexes) =>
+      (await ask({ file, ranges, rules: describeRules(regexes) })).results;
     const scan = async (...args) => (await scanWithStatus(...args)).results;
-    return { scan, scanWithStatus, close };
+    return { scan, scanWithStatus, scanArchive, close };
   }
 
+  const ARCHIVE_SEARCH_BATCH_BYTES = 4 * 1024 * 1024;
+  const ARCHIVE_SEARCH_MAX_GAP_BYTES = 64 * 1024;
+
+  // Groups rows whose HAR entries lie close together, so each group is read
+  // from the file once. An entry too large to share a read is its own group.
+  function planArchiveSearchBatches(rows) {
+    const items = rows
+      .map((row) => ({ row, range: row._responseSearchSource.byteRange() }))
+      .sort((a, b) => a.range[0] - b.range[0]);
+    const batches = [];
+    let batch = null;
+    for (const item of items) {
+      const last = batch && batch[batch.length - 1];
+      if (!last || item.range[0] - last.range[1] > ARCHIVE_SEARCH_MAX_GAP_BYTES ||
+          item.range[1] - batch[0].range[0] > ARCHIVE_SEARCH_BATCH_BYTES) {
+        batch = [];
+        batches.push(batch);
+      }
+      batch.push(item);
+    }
+    return batches;
+  }
+
+  /**
+   * @param {unknown} hit
+   * @returns {hit is NetworkPlus.PayloadSearchHit}
+   */
   function isPayloadSearchHit(hit) {
     return isRecord(hit) && Number.isSafeInteger(hit.offset) && hit.offset >= 0 &&
       typeof hit.before === 'string' && hit.before.length <= 80 &&
@@ -3696,23 +5794,37 @@ const _NetworkPlus = (function () {
       typeof hit.after === 'string' && hit.after.length <= 80;
   }
 
+  /**
+   * @overload
+   * @param {unknown} result
+   * @param {Pick<NetworkPlus.MirrorFullSearchRequest, 'queries' | 'after' | 'frameIds'>} pending
+   * @returns {NetworkPlus.MirrorMessageHits | NetworkPlus.PayloadSearchResults | null} null when a check fails.
+   */
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.MirrorMessageHits>} result
+   * @param {Pick<NetworkPlus.MirrorFullSearchRequest, 'queries' | 'after' | 'frameIds'>} pending
+   * @returns {NetworkPlus.MirrorMessageHits | NetworkPlus.PayloadSearchResults | null}
+   */
   function validateMirrorSearchResult(result, pending) {
     if (Array.isArray(pending.frameIds)) {
+      /** @type {Set<unknown>} */
       const ids = new Set(pending.frameIds);
       if (!Array.isArray(result?.checked) || !Array.isArray(result.matches) ||
           result.checked.length > ids.size || result.matches.length > ids.size ||
           result.checked.some(id => !ids.has(id)) ||
           result.matches.some(entry => !Array.isArray(entry) || !isPayloadSearchHit(entry[1]))) return null;
       const checked = new Set(result.checked);
-      const matched = new Set(result.matches.map(([id]) => id));
+      const matched = new Set(/** @type {unknown[][]} */ (result.matches).map(([id]) => id));
       if (checked.size !== result.checked.length || matched.size !== result.matches.length ||
           Array.from(matched).some(id => !checked.has(id))) return null;
-      return result;
+      return /** @type {NetworkPlus.MirrorMessageHits} */ (result);
     }
     if (!Array.isArray(result) || result.length !== pending.queries.length) return null;
     if (pending.after === null) return result.every(value => typeof value === 'boolean') ? result : null;
     return result.every(value => isRecord(value) && typeof value.more === 'boolean' &&
-      Array.isArray(value.hits) && value.hits.length <= 100 && value.hits.every(isPayloadSearchHit)) ? result : null;
+      Array.isArray(value.hits) && value.hits.length <= 100 && value.hits.every(isPayloadSearchHit))
+      ? /** @type {NetworkPlus.PayloadSearchPage[]} */ (result)
+      : null;
   }
 
   // Rows to render given the matches-only toggle: with an active search and the
@@ -3721,6 +5833,10 @@ const _NetworkPlus = (function () {
   // Describes the request counter so it always reports what the grid is really
   // showing: the denominator is everything captured, the numerator is what
   // survived the column filters and the search, and each narrowing says so.
+  /**
+   * @param {NetworkPlus.RequestCountContext | null | undefined} context
+   * @returns {{ text: string, accessibleText: string }}
+   */
   function planRequestCountSummary(context) {
     const total = Math.max(0, Number(context && context.totalCount) || 0);
     const shown = Math.max(0, Number(context && context.shownCount) || 0);
@@ -3728,7 +5844,7 @@ const _NetworkPlus = (function () {
     const filters = Math.max(0, Number(context && context.activeFilterCount) || 0);
     const searching = !!(context && context.hasActiveSearch);
     const matchesOnly = !!(context && context.matchesOnly);
-    const count = (value) => value.toLocaleString('en-US');
+    const count = (/** @type {number} */ value) => value.toLocaleString('en-US');
 
     // Nothing captured yet: narrowing has nothing to describe, so say only that.
     if (total === 0) return { text: '0 requests', accessibleText: '0 requests' };
@@ -3756,6 +5872,13 @@ const _NetworkPlus = (function () {
     return { text: parts.join(' · '), accessibleText: spoken.join(', ') };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} sortedRows
+   * @param {NetworkPlus.RowLookup | null | undefined} matchedRows
+   * @param {boolean} matchesOnly
+   * @param {boolean} hasActiveSearch
+   * @returns {NetworkPlus.RequestRow[]}
+   */
   function planVisibleSearchRows(sortedRows, matchedRows, matchesOnly, hasActiveSearch) {
     const rows = Array.isArray(sortedRows) ? sortedRows : [];
     if (!matchesOnly || !hasActiveSearch) return rows;
@@ -3763,7 +5886,75 @@ const _NetworkPlus = (function () {
     return rows.filter((row) => matchedRows.has(row));
   }
 
+  // ---- Windowed request list ----
+  // A list of up to GRID_WINDOW_MIN_ROWS paints every row. A longer one paints
+  // the rows near the viewport and the pinned rows (the tab stop, a row holding
+  // focus); spacer rows stand in for the others.
+  const GRID_WINDOW_MIN_ROWS = 1000;
+  const GRID_WINDOW_OVERSCAN = 20;
+  const GRID_DEFAULT_ROW_HEIGHT = 24;
+  // Chromium keeps layout lengths in 1/64 device px in 32 bits, so nothing is
+  // taller than about 33.5 million device px. A taller list is scrolled in
+  // proportion instead of pixel by pixel.
+  const GRID_MAX_DEVICE_HEIGHT = 32000000;
+
+  function getGridScroll({ total, rowHeight, viewportHeight, maxHeight }) {
+    const fullHeight = total * rowHeight;
+    const height = Math.min(fullHeight, maxHeight);
+    const fullRange = Math.max(0, fullHeight - viewportHeight);
+    const range = Math.max(0, height - viewportHeight);
+    const ratio = range > 0 ? fullRange / range : 1;
+    return {
+      height,
+      scaled: fullHeight > height,
+      toPosition: (scrollTop) => Math.min(fullRange, Math.max(0, scrollTop) * ratio),
+      toScrollTop: (position) => Math.min(fullRange, Math.max(0, position)) / ratio,
+      clampScrollTop: (scrollTop) => Math.min(range, Math.max(0, scrollTop)),
+    };
+  }
+
+  // Which rows to paint, and how far from the top of the list each run starts.
+  function planGridWindow(metrics, scrollTop, pinnedIndexes = []) {
+    const { total, rowHeight, viewportHeight } = metrics;
+    const scroll = getGridScroll(metrics);
+    const top = scroll.clampScrollTop(scrollTop);
+    const position = scroll.toPosition(top);
+    const shift = top - position;
+    const firstVisible = Math.min(total, Math.floor(position / rowHeight));
+    const lastVisible = Math.min(total, Math.ceil((position + viewportHeight) / rowHeight));
+    // A scaled list has less room above and below the viewport than rows.
+    const start = Math.max(0, firstVisible - GRID_WINDOW_OVERSCAN, Math.floor(-shift / rowHeight));
+    const runTop = Math.max(0, start * rowHeight + shift);
+    const end = Math.max(start, Math.min(
+      total,
+      lastVisible + GRID_WINDOW_OVERSCAN,
+      start + Math.ceil((scroll.height - runTop) / rowHeight),
+    ));
+    const runs = [{ start, end, top: runTop }];
+    for (const index of new Set(pinnedIndexes)) {
+      if (!(index >= 0 && index < total) || (index >= start && index < end)) continue;
+      // Where the row sits once scrolling has centred it.
+      const centred = Math.min(
+        Math.max(0, total * rowHeight - viewportHeight),
+        Math.max(0, index * rowHeight - (viewportHeight - rowHeight) / 2),
+      );
+      const rowTop = scroll.toScrollTop(centred) + index * rowHeight - centred;
+      const [low, high] = index < start
+        ? [0, runTop - rowHeight]
+        : [runTop + (end - start) * rowHeight, scroll.height - rowHeight];
+      runs.push({ start: index, end: index + 1, top: Math.max(low, Math.min(high, rowTop)) });
+    }
+    runs.sort((a, b) => a.start - b.start);
+    return { start, end, firstVisible, lastVisible, height: scroll.height, scaled: scroll.scaled, runs };
+  }
+
   // Wrap-around navigation index for a flat match list (detail-pane search).
+  /**
+   * @param {number} matchCount
+   * @param {number} currentIndex
+   * @param {'next' | 'prev'} direction
+   * @returns {number}
+   */
   function getWrappedMatchIndex(matchCount, currentIndex, direction) {
     if (!Number.isInteger(matchCount) || matchCount <= 0) return -1;
     const step = direction === 'prev' ? -1 : 1;
@@ -3776,12 +5967,21 @@ const _NetworkPlus = (function () {
     return (base + step + matchCount) % matchCount;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow | null | undefined} selectedRow
+   * @param {NetworkPlus.RequestRow | null | undefined} resolvedRow
+   * @returns {boolean}
+   */
   function shouldRenderSelectedRow(selectedRow, resolvedRow) {
     return !!resolvedRow && selectedRow === resolvedRow;
   }
 
   // The search a full render painted the rows for. Blank keyword rows and an
   // invalid regular expression search nothing, so they leave the key empty.
+  /**
+   * @param {Pick<NetworkPlus.SearchState, 'keywords' | 'options' | 'scope' | 'matchesOnly'> | null | undefined} search
+   * @returns {string}
+   */
   function getSearchRenderKey(search) {
     if (!search || !hasActiveSearchKeywords(search.keywords, search.options)) return '';
     return JSON.stringify([
@@ -3794,6 +5994,14 @@ const _NetworkPlus = (function () {
 
   // New rows may be appended under the search the rendered rows were painted
   // for. A search edited since then needs a full render first.
+  /**
+   * @param {NetworkPlus.Sort | null | undefined} sort
+   * @param {number} activeFilterCount
+   * @param {string} searchRenderKey
+   * @param {number | undefined} renderedActiveFilterCount
+   * @param {string | undefined} renderedSearchKey
+   * @returns {boolean}
+   */
   function isIncrementalAppendEligible(sort, activeFilterCount, searchRenderKey, renderedActiveFilterCount, renderedSearchKey) {
     const hasNaturalOrder =
       !sort || !sort.colId || !sort.direction || (sort.colId === 'id' && sort.direction === 'asc');
@@ -3808,8 +6016,14 @@ const _NetworkPlus = (function () {
     );
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} queuedRows
+   * @param {(string | number)[] | null | undefined} renderedRowIds
+   * @returns {NetworkPlus.RequestRow[]}
+   */
   function getIncrementalAppendBatch(queuedRows, renderedRowIds) {
     const renderedIds = new Set((renderedRowIds || []).map((id) => String(id)));
+    /** @type {Set<string>} */
     const queuedIds = new Set();
     return (queuedRows || []).filter((row) => {
       if (!row || row.id == null) return false;
@@ -3820,11 +6034,25 @@ const _NetworkPlus = (function () {
     });
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} candidateRows
+   * @param {NetworkPlus.RequestRow[] | null | undefined} currentRows
+   * @returns {NetworkPlus.RequestRow[]}
+   */
   function retainRowsByIdentity(candidateRows, currentRows) {
     const currentRowSet = new Set(currentRows || []);
     return (candidateRows || []).filter((row) => currentRowSet.has(row));
   }
 
+  /**
+   * @overload
+   * @param {unknown} value
+   * @returns {{ setting: NetworkPlus.RetentionSetting, warning: string }}
+   */
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.RetentionSetting>} value
+   * @returns {{ setting: NetworkPlus.RetentionSetting, warning: string }}
+   */
   function normalizeRetentionSetting(value) {
     const fallback = { unlimited: true, requestLimit: DEFAULT_REQUEST_RETENTION_LIMIT };
     if (!value || typeof value !== 'object') {
@@ -3844,6 +6072,10 @@ const _NetworkPlus = (function () {
     return { setting: { unlimited: false, requestLimit }, warning: '' };
   }
 
+  /**
+   * @param {number} requestLimit
+   * @param {boolean} unlimited
+   */
   function getRetentionPresentation(requestLimit, unlimited) {
     const formattedLimit = requestLimit.toLocaleString();
     const buttonLabel = unlimited ? 'Retention: Unlimited' : 'Retention: ' + formattedLimit;
@@ -3857,6 +6089,13 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} heldRows
+   * @param {NetworkPlus.RequestRow[] | null | undefined} activeRows
+   * @param {NetworkPlus.RequestRow[] | null | undefined} incomingRows
+   * @param {number} requestLimit
+   * @param {boolean} unlimited
+   */
   function planClearUndoRetention(heldRows, activeRows, incomingRows, requestLimit, unlimited) {
     const held = Array.isArray(heldRows) ? heldRows : [];
     const active = Array.isArray(activeRows) ? activeRows : [];
@@ -3864,6 +6103,14 @@ const _NetworkPlus = (function () {
     const combined = held.concat(active, incoming);
     const normalizedLimit = Number.isInteger(requestLimit) && requestLimit >= 0 ? requestLimit : 0;
     const evictionCount = unlimited ? 0 : Math.max(0, combined.length - normalizedLimit);
+    if (evictionCount === 0) {
+      return {
+        retainedHeldRows: held.slice(),
+        retainedActiveRows: active.concat(incoming),
+        retainedIncomingRows: incoming.slice(),
+        evictedRows: [],
+      };
+    }
     const evictedRows = combined.slice(0, evictionCount);
     const retainedSet = new Set(combined.slice(evictionCount));
     return {
@@ -3874,6 +6121,11 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {Pick<NetworkPlus.ClearUndoSnapshot, 'sampleCaptureActive'> | null | undefined} snapshot
+   * @param {NetworkPlus.ClearUndoAction} action
+   * @returns {{ disposition: 'restore' | 'dispose', consume: true } | { disposition: 'none' | 'keep', consume: false }}
+   */
   function planClearUndoAction(snapshot, action) {
     if (!snapshot) return { disposition: 'none', consume: false };
     if (action === 'undo') return { disposition: 'restore', consume: true };
@@ -3888,19 +6140,34 @@ const _NetworkPlus = (function () {
     return { disposition: 'keep', consume: false };
   }
 
+  /**
+   * @param {number} count
+   * @returns {string}
+   */
   function formatRequestCount(count) {
     return count + ' ' + (count === 1 ? 'request' : 'requests');
   }
 
+  /**
+   * @param {{
+   *   rows?: NetworkPlus.RequestRow[],
+   *   originalCount?: number,
+   *   context?: Partial<NetworkPlus.ClearUndoContext>,
+   * } | null | undefined} snapshot
+   * @param {Set<NetworkPlus.RequestRow> | NetworkPlus.RequestRow[] | null | undefined} retainedRows
+   * @returns {NetworkPlus.ClearUndoRestorePlan}
+   */
   function createClearUndoRestorePlan(snapshot, retainedRows) {
     const sourceRows = snapshot && Array.isArray(snapshot.rows) ? snapshot.rows : [];
     const retainedSet = retainedRows instanceof Set ? retainedRows : new Set(retainedRows || []);
     const rows = sourceRows.filter(
       (row) => retainedSet.has(row) && row && row._retentionDisposed !== true,
     );
+    /** @type {Set<NetworkPlus.RequestRow | null | undefined>} */
     const restoredSet = new Set(rows);
     const context = snapshot && snapshot.context ? snapshot.context : {};
-    const retainRow = (row) => (restoredSet.has(row) ? row : null);
+    const retainRow = (/** @type {NetworkPlus.RequestRow | null | undefined} */ row) =>
+      (restoredSet.has(row) ? /** @type {NetworkPlus.RequestRow} */ (row) : null);
     const comparedRows =
       Array.isArray(context.comparedRows) &&
       context.comparedRows.length === 2 &&
@@ -3908,7 +6175,7 @@ const _NetworkPlus = (function () {
         ? context.comparedRows.slice()
         : null;
     const searchScope = DEFAULT_SEARCH_SCOPE();
-    for (const key of Object.keys(searchScope)) {
+    for (const key of /** @type {(keyof NetworkPlus.SearchScope)[]} */ (Object.keys(searchScope))) {
       if (context.searchScope && typeof context.searchScope[key] === 'boolean') {
         searchScope[key] = context.searchScope[key];
       }
@@ -3965,7 +6232,7 @@ const _NetworkPlus = (function () {
       searchOptions: (() => {
         const options = DEFAULT_SEARCH_OPTIONS();
         if (context.searchOptions && typeof context.searchOptions === 'object') {
-          for (const key of Object.keys(options)) {
+          for (const key of /** @type {(keyof NetworkPlus.SearchOptions)[]} */ (Object.keys(options))) {
             if (typeof context.searchOptions[key] === 'boolean') options[key] = context.searchOptions[key];
           }
         }
@@ -3974,7 +6241,12 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} evictedRows
+   * @param {NetworkPlus.RowReferences | null | undefined} references
+   */
   function createRowEvictionPlan(evictedRows, references) {
+    /** @type {Set<NetworkPlus.RequestRow | null | undefined>} */
     const evictedSet = new Set(evictedRows || []);
     const refs = references || {};
     const retainedRows = (refs.allRows || []).filter((row) => !evictedSet.has(row));
@@ -3987,10 +6259,20 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow | null | undefined} row
+   * @param {NetworkPlus.RowLookup | null | undefined} retainedRows
+   * @returns {boolean}
+   */
   function isRetainedRow(row, retainedRows) {
     return !!row && !!retainedRows && retainedRows.has(row) && row._retentionDisposed !== true;
   }
 
+  /**
+   * @param {string | null} currentText
+   * @param {string | null | undefined} nextText
+   * @param {boolean} [forceAnnouncement]
+   */
   function planStatusAnnouncement(currentText, nextText, forceAnnouncement) {
     const text = nextText == null ? '' : String(nextText);
     const unchanged = currentText === text;
@@ -4001,10 +6283,20 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow | null | undefined} row
+   * @param {NetworkPlus.RowLookup | null | undefined} retainedRows
+   * @param {NetworkPlus.RowLookup | null | undefined} activeRows
+   * @returns {boolean}
+   */
   function isActiveRetainedRow(row, retainedRows, activeRows) {
     return isRetainedRow(row, retainedRows) && !!activeRows && activeRows.has(row);
   }
 
+  /**
+   * @param {number} failureCount
+   * @returns {string}
+   */
   function formatAutomaticResponsePrefetchFailureSummary(failureCount) {
     const count = Number.isInteger(failureCount) && failureCount > 0 ? failureCount : 0;
     return (
@@ -4015,6 +6307,11 @@ const _NetworkPlus = (function () {
     );
   }
 
+  /**
+   * @param {number} totalCount
+   * @param {number} requestLimit
+   * @param {boolean} unlimited
+   */
   function planImportRetention(totalCount, requestLimit, unlimited) {
     const normalizedTotal = Number.isInteger(totalCount) && totalCount > 0 ? totalCount : 0;
     const retainedCount = unlimited ? normalizedTotal : Math.min(normalizedTotal, requestLimit);
@@ -4025,12 +6322,20 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {string} message
+   * @returns {Error}
+   */
   function createImportError(message) {
     const error = new Error(message);
     error.name = 'ImportError';
     return error;
   }
 
+  /**
+   * @param {unknown} fileName
+   * @returns {NetworkPlus.ImportFormat | ''}
+   */
   function getImportFormat(fileName) {
     if (typeof fileName !== 'string') return '';
     const normalizedName = fileName.toLowerCase();
@@ -4039,6 +6344,11 @@ const _NetworkPlus = (function () {
     return '';
   }
 
+  /**
+   * @param {unknown} fileName
+   * @param {unknown} sourceBytes
+   * @returns {{ format: NetworkPlus.ImportFormat | '', error: string }}
+   */
   function validateImportSource(fileName, sourceBytes) {
     const format = getImportFormat(fileName);
     if (!format) return { format: '', error: 'Only HAR and SAZ files are supported.' };
@@ -4051,10 +6361,18 @@ const _NetworkPlus = (function () {
     return { format, error: '' };
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {value is Record<string, unknown>}
+   */
   function isRecord(value) {
     return !!value && typeof value === 'object' && !Array.isArray(value);
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {string}
+   */
   function normalizeImportString(value) {
     if (typeof value === 'string') return value;
     if (typeof value === 'boolean') return value ? 'true' : 'false';
@@ -4062,6 +6380,12 @@ const _NetworkPlus = (function () {
     return '';
   }
 
+  /**
+   * @template {number | null} Fallback
+   * @param {unknown} value
+   * @param {Fallback} fallback
+   * @returns {number | Fallback}
+   */
   function normalizeImportNumber(value, fallback) {
     return typeof value === 'number' &&
       Number.isFinite(value) &&
@@ -4070,17 +6394,96 @@ const _NetworkPlus = (function () {
       : fallback;
   }
 
-  function normalizeHarHeaders(headers) {
+  // Requests of one capture repeat most of their headers, hosts and types.
+  // The pool hands out one copy of each, so a large import keeps them once.
+  // Headers are shared frozen: no row can change another row's. A full pool
+  // stops growing, and later new values are kept by their own rows.
+  function createImportPool() {
+    const strings = new Map();
+    const headers = new Map();
+    let chars = 0;
+    let ownBytes = 0;
+    const admit = (map, key, value) => {
+      if (map.size >= IMPORT_POOL_MAX_ENTRIES || key.length > IMPORT_POOL_MAX_STRING_CHARS ||
+          chars + key.length > IMPORT_POOL_MAX_CHARS) return false;
+      map.set(key, value);
+      chars += key.length;
+      return true;
+    };
+    return {
+      string(value) {
+        if (typeof value !== 'string' || !value) return value;
+        const known = strings.get(value);
+        if (known !== undefined) return known;
+        // Short ones are part of HAR_ROW_BASE_BYTES.
+        if (!admit(strings, value, value) && value.length > 64) ownBytes += 2 * value.length;
+        return value;
+      },
+      header(name, value) {
+        const key = name + '\u0000' + value;
+        const known = headers.get(key);
+        if (known) return known;
+        const header = Object.freeze({ name, value });
+        if (!admit(headers, key, header)) ownBytes += 80 + 2 * key.length;
+        return header;
+      },
+      // Bytes of the pool itself, including its keys.
+      sharedBytes: () => 6 * chars + 160 * (strings.size + headers.size),
+      // Bytes of what was handed out since the last call and is not shared.
+      takeOwnBytes() {
+        const bytes = ownBytes;
+        ownBytes = 0;
+        return bytes;
+      },
+    };
+  }
+
+  // An upper estimate of what an imported row keeps once its entry is released,
+  // without its response body, which has its own cache limit.
+  function estimateImportedRowBytes(row, unsharedBytes) {
+    const post = row.requestPostData;
+    let chars = 0;
+    for (const field of ['url', 'path', 'operation', 'startedDateTime']) chars += (row[field] || '').length;
+    let nodes = (row.requestHeaders || []).length + (row.responseHeaders || []).length;
+    if (post) {
+      chars += (post.text || '').length + (post.mimeType || '').length;
+      for (const param of post.params || []) {
+        nodes += 16;
+        for (const value of Object.values(param || {})) chars += String(value).length;
+      }
+    }
+    return HAR_ROW_BASE_BYTES + unsharedBytes + 2 * chars + 8 * nodes;
+  }
+
+  // Leaves room for the capture an import replaces, which stays until the
+  // import has succeeded, and for rendering and searching the new one. The
+  // browser refreshes usedJSHeapSize rarely, so the rows are counted as well.
+  function getImportMemoryBudget(memory, currentRows = []) {
+    const limit = memory?.jsHeapSizeLimit;
+    let rowBytes = 0;
+    for (const row of currentRows) rowBytes += estimateImportedRowBytes(row, 0);
+    const used = Math.max(memory?.usedJSHeapSize || 0, rowBytes);
+    if (!(limit > 0)) return HAR_MAX_RETAINED_METADATA_BYTES / 2;
+    return Math.max(
+      HAR_MIN_RETAINED_METADATA_BYTES,
+      Math.min(HAR_MAX_RETAINED_METADATA_BYTES, (limit - used) * 0.65),
+    );
+  }
+
+  function normalizeHarHeaders(headers, pool) {
     if (!Array.isArray(headers)) return [];
     return headers.map((header) => {
       const source = isRecord(header) ? header : {};
-      return {
-        name: normalizeImportString(source.name),
-        value: normalizeImportString(source.value),
-      };
+      const name = normalizeImportString(source.name);
+      const value = normalizeImportString(source.value);
+      return pool ? pool.header(name, value) : { name, value };
     });
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.Har>} data
+   * @returns {NetworkPlus.Untrusted<NetworkPlus.HarEntry>[]}
+   */
   function validateHarDocument(data) {
     if (!isRecord(data) || !isRecord(data.log) || !Array.isArray(data.log.entries)) {
       throw createImportError('HAR must contain a log.entries array.');
@@ -4093,27 +6496,41 @@ const _NetworkPlus = (function () {
     return data.log.entries;
   }
 
+  /**
+   * @param {AsyncIterable<Uint8Array> | Iterable<Uint8Array>} byteStream
+   * @param {NetworkPlus.HarEntryHandler} onEntry
+   * @param {number | ((entryIndex: number) => number)} [responseTextLimit] Characters; a longer text is left out.
+   * @param {NetworkPlus.ByteIndex | null} [byteIndex] Asks for the entries' positions, and is marked unusable when
+   *   they turn out wrong.
+   * @returns {Promise<number>} The number of entries.
+   */
   async function readHarEntries(byteStream, onEntry, responseTextLimit = HAR_MAX_RESPONSE_TEXT_CHARS, byteIndex = null) {
     const decoder = new TextDecoder('utf-8', { ignoreBOM: byteIndex != null });
+    /** @type {NetworkPlus.HarNode[]} */
     const stack = [{ kind: 'root', state: 'value', role: '' }];
     // JSON forbids all unescaped control characters in strings.
     // eslint-disable-next-line no-control-regex
     const stringBoundary = /["\\\u0000-\u001f]/g;
-    let token = '';
+    let token = /** @type {'' | 'string' | 'escape' | 'unicode' | 'number' | 'literal'} */ ('');
     let stringIsKey = false;
+    /** @type {string | null} */
     let keyText = null;
     let unicodeLeft = 0;
+    /** @type {'' | 'minus' | 'zero' | 'integer' | 'dot' | 'fraction' | 'e' | 'sign' | 'exponent'} */
     let numberState = '';
     let literal = '';
     let literalIndex = 0;
     let sawLog = false;
     let sawEntries = false;
+    /** @type {string[] | null} */
     let entryParts = null;
     let entryStart = -1;
+    /** @type {number | null} */
     let entryByteStart = null;
     let entryChars = 0;
     let entryNodes = 0;
-    let body = null;
+    // null outside a response text. The type leaves that out because every use is behind an `if (body)`.
+    let body = /** @type {NetworkPlus.HarBodyBuffer} */ (/** @type {unknown} */ (null));
     let responseTextChars = 0;
     let responseTextOmitted = false;
     let count = 0;
@@ -4124,6 +6541,10 @@ const _NetworkPlus = (function () {
     let measuredIndex = 0;
     let beginning = true;
 
+    /**
+     * @param {number} position
+     * @returns {number | null}
+     */
     const offsetAt = (position) => {
       if (!byteIndex?.usable) return null;
       const fragment = text.slice(measuredIndex, position);
@@ -4132,25 +6553,31 @@ const _NetworkPlus = (function () {
       return byteOffset;
     };
 
+    /** @returns {never} */
     const invalidJson = () => { throw createImportError('HAR is not valid JSON.'); };
+    /** @returns {never} */
     const invalidStructure = () => {
       throw createImportError('HAR must contain a log.entries array.');
     };
+    /** @returns {never} */
     const invalidEntry = () => {
       throw createImportError('HAR entries must contain request and response objects.');
     };
+    /** @param {string} part */
     const appendKey = (part) => {
       // Even escaped "entries" fits in 44 characters including its quotes.
       // Longer metadata keys cannot match and need not be kept in memory.
       if (keyText !== null) keyText = keyText.length + part.length <= 44 ? keyText + part : null;
     };
+    /** @param {string} part */
     const appendEntryPart = (part) => {
       entryChars += part.length;
       if (entryChars > HAR_MAX_ENTRY_CHARS) {
         throw createImportError('A HAR entry exceeds the per-entry parsing budget.');
       }
-      if (part) entryParts.push(part);
+      if (part) /** @type {string[]} */ (entryParts).push(part);
     };
+    /** @param {string} part */
     const appendBodyPart = (part) => {
       if (body.omitted) return;
       body.chars += part.length;
@@ -4165,7 +6592,7 @@ const _NetworkPlus = (function () {
       responseTextChars = body.omitted ? 0 : body.chars;
       if (body.omitted) appendEntryPart('null');
       else for (const part of body.parts) appendEntryPart(part);
-      body = null;
+      body = /** @type {NetworkPlus.HarBodyBuffer} */ (/** @type {unknown} */ (null));
       entryStart = index;
     };
     const completeValue = () => {
@@ -4174,7 +6601,9 @@ const _NetworkPlus = (function () {
         appendEntryPart(text.slice(entryStart, index));
         let entry;
         try {
-          entry = JSON.parse(entryParts.join(''));
+          entry = /** @type {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} */ (
+            JSON.parse(/** @type {string[]} */ (entryParts).join(''))
+          );
         } catch (error) {
           if (error instanceof RangeError) {
             throw createImportError('A HAR entry is too large to parse.');
@@ -4185,18 +6614,25 @@ const _NetworkPlus = (function () {
         entryStart = -1;
         if (!isRecord(entry) || !isRecord(entry.request) || !isRecord(entry.response)) invalidEntry();
         if (responseTextOmitted && entry.response.content?.text === null) {
-          delete entry.response.content.text;
-          entry.response.content._networkPlus = { status: 'omitted', reason: HAR_OVERSIZED_BODY_REASON };
+          delete /** @type {{ text?: unknown }} */ (entry.response.content).text;
+          /** @type {{ _networkPlus?: NetworkPlus.BodyNotice }} */ (
+            entry.response.content
+          )._networkPlus = { status: 'omitted', reason: HAR_OVERSIZED_BODY_REASON };
         }
         const byteEnd = offsetAt(index);
+        /** @type {NetworkPlus.ByteRange | null} */
         const byteRange = entryByteStart == null || byteEnd == null ? null : [entryByteStart, byteEnd];
-        onEntry(entry, entryChars - responseTextChars, entryNodes, byteRange);
+        onEntry(
+          /** @type {NetworkPlus.HarEntrySource} */ (entry), entryChars - responseTextChars, entryNodes, byteRange
+        );
         count += 1;
       }
       parent.state = parent.kind === 'root' ? 'done' : 'commaOrEnd';
     };
+    /** @param {string} char */
     const startValue = (char) => {
       const parent = stack[stack.length - 1];
+      /** @type {NetworkPlus.HarNode['role']} */
       let role = '';
       if (parent.kind === 'root') {
         if (char !== '{') invalidStructure();
@@ -4268,6 +6704,7 @@ const _NetworkPlus = (function () {
       token = '';
       completeValue();
     };
+    /** @param {string} chunk */
     const consume = (chunk) => {
       text = chunk;
       index = 0;
@@ -4296,7 +6733,7 @@ const _NetworkPlus = (function () {
             token = '';
             if (stringIsKey) {
               const parent = stack[stack.length - 1];
-              parent.key = keyText === null ? '' : JSON.parse(keyText);
+              parent.key = keyText === null ? '' : /** @type {string} */ (JSON.parse(keyText));
               parent.state = 'colon';
             } else {
               if (body) completeBody();
@@ -4407,19 +6844,59 @@ const _NetworkPlus = (function () {
     return count;
   }
 
+  // Lets input and painting run between slices of long work. Unlike a timer,
+  // a message is not held back while the panel is hidden.
+  function yieldToEventLoop() {
+    return new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        port1.close();
+        resolve();
+      };
+      port2.postMessage(null);
+    });
+  }
+
+  const IMPORT_SLICE_MS = 40;
+
+  // A file that is already in memory arrives without a pause between chunks.
+  async function* readFileInSlices(file) {
+    let deadline = performance.now() + IMPORT_SLICE_MS;
+    for await (const chunk of file.stream()) {
+      if (performance.now() >= deadline) {
+        await yieldToEventLoop();
+        deadline = performance.now() + IMPORT_SLICE_MS;
+      }
+      yield chunk;
+    }
+  }
+
   const HAR_SLICE_PREFIX = new TextEncoder().encode('{"log":{"entries":[');
   const HAR_SLICE_SUFFIX = new TextEncoder().encode(']}}');
 
+  /**
+   * @param {unknown} range
+   * @param {number} fileSize
+   * @returns {range is NetworkPlus.CheckedByteRange}
+   */
   function isHarByteRange(range, fileSize) {
     return Array.isArray(range) && range.length === 2 && range.every(Number.isSafeInteger) &&
       range[0] >= 0 && range[1] > range[0] && range[1] <= fileSize;
   }
 
+  /**
+   * @param {Blob} file
+   * @param {number} entryIndex
+   * @param {() => boolean} [isCurrent]
+   * @param {NetworkPlus.ByteRange | null} [range]
+   * @returns {Promise<NetworkPlus.HarEntrySource>}
+   */
   async function readImportedHarEntry(file, entryIndex, isCurrent = () => true, range = null) {
     // The full import already validated the file. Stop this explicit reread
     // after its target to avoid scanning any later entries or retaining their
     // bodies. The same stream parser and entry limits still apply.
     const found = Symbol('HAR entry found');
+    /** @type {NetworkPlus.HarEntrySource | undefined} */
     let entry;
     let index = 0;
     const useRange = typeof file.slice === 'function' && isHarByteRange(range, file.size);
@@ -4447,14 +6924,26 @@ const _NetworkPlus = (function () {
     return entry;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {File} file
+   * @param {number} index
+   * @param {NetworkPlus.ByteRange | null} byteRange
+   * @param {NetworkPlus.ByteIndex | null} byteIndex
+   */
   function attachImportedHarSource(row, file, index, byteRange, byteIndex) {
     const range = () => byteIndex?.usable ? byteRange : null;
     row._readImportedHarEntry = (isCurrent) => readImportedHarEntry(file, index, isCurrent, range());
     if (row._originalHarHasBody) row._responseSearchSource = { file, index, byteRange: range };
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarPostData>} postData
+   * @returns {NetworkPlus.HarPostData | null}
+   */
   function normalizeHarPostData(postData) {
     if (!isRecord(postData)) return null;
+    /** @type {NetworkPlus.HarPostData} */
     const normalized = {
       mimeType: normalizeImportString(postData.mimeType),
       encoding: postData.encoding === 'base64' ? 'base64' : '',
@@ -4465,8 +6954,9 @@ const _NetworkPlus = (function () {
     if (Array.isArray(postData.params)) {
       normalized.params = postData.params.map((param) => {
         const source = isRecord(param) ? param : {};
+        /** @type {NetworkPlus.HarPostParam} */
         const result = { name: normalizeImportString(source.name) };
-        for (const field of ['value', 'fileName', 'contentType', 'comment']) {
+        for (const field of /** @type {const} */ (['value', 'fileName', 'contentType', 'comment'])) {
           if (Object.prototype.hasOwnProperty.call(source, field)) result[field] = normalizeImportString(source[field]);
         }
         return result;
@@ -4475,7 +6965,7 @@ const _NetworkPlus = (function () {
     return normalized;
   }
 
-  function normalizeHarEntry(entry) {
+  function normalizeHarEntry(entry, pool) {
     if (!isRecord(entry) || !isRecord(entry.request) || !isRecord(entry.response)) {
       throw createImportError('HAR entries must contain request and response objects.');
     }
@@ -4505,9 +6995,11 @@ const _NetworkPlus = (function () {
       status: normalizeImportNumber(response.status, 0),
       statusText: normalizeImportString(response.statusText),
       httpVersion: normalizeImportString(response.httpVersion),
-      headers: normalizeHarHeaders(response.headers),
+      headers: normalizeHarHeaders(response.headers, pool),
       content: normalizedContent,
     };
+    const redirectURL = normalizeImportString(response.redirectURL);
+    if (redirectURL) normalizedResponse.redirectURL = redirectURL;
     const failureReason = getRequestFailureReason(entry);
     if (failureReason) normalizedResponse._error = failureReason;
     if (response._fetchedViaServiceWorker === true) normalizedResponse._fetchedViaServiceWorker = true;
@@ -4515,7 +7007,7 @@ const _NetworkPlus = (function () {
       method: normalizeImportString(request.method),
       url: normalizeImportString(request.url),
       httpVersion: normalizeImportString(request.httpVersion),
-      headers: normalizeHarHeaders(request.headers),
+      headers: normalizeHarHeaders(request.headers, pool),
       postData,
     };
     const requestBodySize = normalizeImportNumber(request.bodySize, null);
@@ -4533,7 +7025,8 @@ const _NetworkPlus = (function () {
       request: normalizedRequest,
       response: normalizedResponse,
       timings,
-      initiator: null,
+      ...toHarResourceType(entry._resourceType),
+      initiator: normalizeHarInitiator(entry._initiator),
     };
   }
 
@@ -4601,7 +7094,8 @@ const _NetworkPlus = (function () {
     return String(left).localeCompare(String(right));
   }
 
-  function extractBoundedSazEntries(fflate, sourceBytes) {
+  // Pass { includeMetadata: false } to reread bodies alone.
+  function extractBoundedSazEntries(fflate, sourceBytes, options) {
     return new Promise((resolve, reject) => {
       if (!fflate || !fflate.Unzip || !fflate.UnzipInflate) {
         reject(createImportError('SAZ decompression support is unavailable.'));
@@ -4617,6 +7111,7 @@ const _NetworkPlus = (function () {
       const queuedFiles = [];
       let archiveBudget = { entryCount: 0, totalUncompressedBytes: 0 };
       let producedBytes = 0;
+      let metadataBytes = 0;
       let pendingFiles = 0;
       let activeFileCount = 0;
       let sourceOffset = 0;
@@ -4662,14 +7157,32 @@ const _NetworkPlus = (function () {
           const entry = queuedFiles.shift();
           const chunks = [];
           let entryBytes = 0;
+          let dropped = false;
+          const isMetadata = parseSazEntryPath(entry.name).kind === 'm';
+          const release = () => {
+            trackedFiles.delete(entry);
+            activeFileCount -= 1;
+            pendingFiles -= 1;
+            schedulePump();
+          };
+          // Damaged or oversized metadata costs a session its times, never
+          // the import.
+          const dropMetadata = () => {
+            dropped = true;
+            chunks.length = 0;
+            terminateFile(entry);
+            release();
+          };
           activeFileCount += 1;
           startedCount += 1;
           entry.ondata = (error, chunk, final) => {
             if (settled) return;
             if (error) {
-              fail('SAZ extraction failed.');
+              if (!isMetadata) fail('SAZ extraction failed.');
+              else if (!dropped) dropMetadata();
               return;
             }
+            // A dropped file may go on inflating, so it still counts below.
             if (chunk && chunk.length > 0) {
               entryBytes += chunk.length;
               producedBytes += chunk.length;
@@ -4681,9 +7194,17 @@ const _NetworkPlus = (function () {
                 fail('SAZ archive exceeds the 64 MiB total uncompressed limit.');
                 return;
               }
+              if (dropped) return;
+              if (isMetadata) {
+                metadataBytes += chunk.length;
+                if (entryBytes > MAX_SAZ_METADATA_BYTES || metadataBytes > MAX_SAZ_TOTAL_METADATA_BYTES) {
+                  dropMetadata();
+                  return;
+                }
+              }
               chunks.push(chunk);
             }
-            if (!final) return;
+            if (!final || dropped) return;
             const content = new Uint8Array(entryBytes);
             let offset = 0;
             for (const chunkPart of chunks) {
@@ -4691,15 +7212,13 @@ const _NetworkPlus = (function () {
               offset += chunkPart.length;
             }
             extractedEntries.set(entry.name, content);
-            trackedFiles.delete(entry);
-            activeFileCount -= 1;
-            pendingFiles -= 1;
-            schedulePump();
+            release();
           };
           try {
             entry.start();
           } catch (_error) {
-            fail('SAZ extraction failed.');
+            if (!isMetadata) fail('SAZ extraction failed.');
+            else if (!dropped) dropMetadata();
           }
         }
       };
@@ -4742,12 +7261,15 @@ const _NetworkPlus = (function () {
         archiveBudget = budgetResult.state;
 
         const parsedPath = parseSazEntryPath(entry.name);
-        if (!parsedPath || parsedPath.kind === 'm' || parsedPath.extension !== 'txt') {
+        const isMetadata = parsedPath?.kind === 'm';
+        if (!parsedPath || (isMetadata && options?.includeMetadata === false) ||
+            parsedPath.extension !== (isMetadata ? 'xml' : 'txt')) {
           terminateFile(entry);
           return;
         }
         if (entry.compression !== 0 && entry.compression !== 8) {
           terminateFile(entry);
+          if (isMetadata) return;
           fail('SAZ payload uses an unsupported compression method.');
           return;
         }
@@ -4819,57 +7341,163 @@ const _NetworkPlus = (function () {
     return createBodyTextDecoder(charset).decode(bodyBytes);
   }
 
+  /**
+   * @param {NetworkPlus.NamedValue[]} headers
+   * @param {string} name
+   * @returns {string}
+   */
   function getNormalizedHeaderValue(headers, name) {
     const normalizedName = name.toLowerCase();
     const header = headers.find((item) => item.name.toLowerCase() === normalizedName);
     return header ? header.value : '';
   }
 
-  function createSazHarEntry(clientBytes, serverBytes, startedDateTime) {
-    const client = parseSazHttpMessage(clientBytes);
-    const server = parseSazHttpMessage(serverBytes);
-    const requestParts = client.startLine.trim().split(/\s+/);
-    const responseParts = server.startLine.trim().split(/\s+/);
-    if (requestParts.length < 3) throw createImportError('SAZ request start line is invalid.');
-    if (responseParts.length < 2 || !/^\d{3}$/.test(responseParts[1])) {
-      throw createImportError('SAZ response start line is invalid.');
+  // Fiddler writes a zero-byte file for the half of a session it never saw.
+  function hasSazPayload(bytes) {
+    return bytes instanceof Uint8Array && bytes.length > 0;
+  }
+
+  // Fiddler timestamps carry 100 ns ticks and an offset. A timer that never
+  // fired is DateTime.MinValue (year 1); a time without an offset names no
+  // instant. Both read as null.
+  function parseSazTimestamp(value) {
+    const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(Z|[+-]\d{2}:\d{2})$/.exec(value || '');
+    if (!match || match[1].startsWith('0001-')) return null;
+    const epoch = Date.parse(match[1] + match[3]);
+    return Number.isFinite(epoch) ? { epoch, ticks: Number((match[2] || '').padEnd(7, '0')) } : null;
+  }
+
+  // Milliseconds between two timers, or -1 when either is missing or the
+  // clock was set back between them.
+  function getSazElapsed(from, to) {
+    if (!from || !to) return -1;
+    const elapsed = to.epoch - from.epoch + (to.ticks - from.ticks) / 10000;
+    return elapsed < 0 ? -1 : Math.round(elapsed * 10000) / 10000;
+  }
+
+  // Reads only the SessionTimers element of raw/N_m.xml. The rest of the file
+  // (session flags) names local processes, addresses and user comments, so it
+  // is never carried out of here. HAR's connect includes the TLS handshake,
+  // which Fiddler counts apart. Time spent inside Fiddler stays unaccounted
+  // instead of being given to a phase.
+  function parseSazSessionTimers(bytes) {
+    const attributes = new Map();
+    // Fiddler's element is under 1 KiB. The cap and the \b keep matching
+    // linear on hostile metadata, such as one endlessly repeated letter.
+    const element = hasSazPayload(bytes)
+      ? /<SessionTimers\s([^<>]{0,4096})>/.exec(new TextDecoder().decode(bytes)) : null;
+    for (const match of element ? element[1].matchAll(/\b([A-Za-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g) : []) {
+      attributes.set(match[1], match[2] ?? match[3]);
     }
-    const method = requestParts.shift();
-    const httpVersion = requestParts.pop();
-    const url = requestParts.join(' ');
-    if (!method || !url || !httpVersion) throw createImportError('SAZ request start line is invalid.');
-    const responseHttpVersion = responseParts.shift();
-    const status = Number(responseParts.shift());
-    const statusText = responseParts.join(' ');
-    const mimeType = getNormalizedHeaderValue(server.headers, 'content-type').split(';')[0];
-    const bodySize = getUtf8ByteLength(server.body);
-    const requestBodyBoundary = findHttpHeaderBodySplit(clientBytes);
+    const at = (name) => parseSazTimestamp(attributes.get(name));
+    const milliseconds = (name) => /^\d{1,9}$/.test(attributes.get(name) || '') ? Number(attributes.get(name)) : 0;
+    const start = at('ClientBeginRequest');
+    const elapsed = getSazElapsed(start, at('ClientDoneResponse'));
+    // Fiddler writes 0 for a phase that did not happen, as on a reused
+    // connection. HAR says -1 for that.
+    const ssl = milliseconds('HTTPSHandshakeTime');
     return {
-      startedDateTime,
-      time: 0,
-      request: {
-        method,
-        url,
-        httpVersion,
-        headers: client.headers,
-        postData: client.body ? { mimeType: getNormalizedHeaderValue(client.headers, 'content-type'), text: client.body } : null,
-        bodySize: requestBodyBoundary >= 0 ? clientBytes.length - requestBodyBoundary - 4 : -1,
+      startedDateTime: start ? new Date(start.epoch + Math.floor(start.ticks / 10000)).toISOString() : '',
+      // A client that left early has no end of its own; the server's counts.
+      duration: elapsed < 0 ? getSazElapsed(start, at('ServerDoneResponse')) : elapsed,
+      timings: {
+        blocked: -1,
+        dns: milliseconds('DNSTime') || -1,
+        connect: milliseconds('TCPConnectTime') + ssl || -1,
+        ssl: ssl || -1,
+        send: getSazElapsed(at('FiddlerBeginRequest'), at('ServerGotRequest')),
+        wait: getSazElapsed(at('ServerGotRequest'), at('ServerBeginResponse')),
+        receive: getSazElapsed(at('ServerBeginResponse'), at('ServerDoneResponse')),
       },
-      response: {
-        status,
-        statusText,
-        httpVersion: responseHttpVersion,
-        headers: server.headers,
-        content: {
-          size: bodySize,
-          mimeType,
-          text: server.body,
-        },
-        bodySize,
-      },
-      timings: {},
+    };
+  }
+
+  // Either half may be missing: an aborted request has no response, and a
+  // trimmed archive may have lost the request. What is missing stays empty.
+  function createSazHarEntry(clientBytes, serverBytes, startedDateTime, metadataBytes) {
+    const client = hasSazPayload(clientBytes) ? parseSazHttpMessage(clientBytes) : null;
+    const server = hasSazPayload(serverBytes) ? parseSazHttpMessage(serverBytes) : null;
+    if (!client && !server) throw createImportError('SAZ HTTP payload is invalid.');
+    const request = { method: '', url: '', httpVersion: '', headers: [], postData: null, bodySize: -1 };
+    if (client) {
+      const requestParts = client.startLine.trim().split(/\s+/);
+      if (requestParts.length < 3) throw createImportError('SAZ request start line is invalid.');
+      request.method = requestParts.shift();
+      request.httpVersion = requestParts.pop();
+      request.url = requestParts.join(' ');
+      if (!request.method || !request.url || !request.httpVersion) {
+        throw createImportError('SAZ request start line is invalid.');
+      }
+      request.headers = client.headers;
+      if (client.body) {
+        request.postData = { mimeType: getNormalizedHeaderValue(client.headers, 'content-type'), text: client.body };
+      }
+      const requestBodyBoundary = findHttpHeaderBodySplit(clientBytes);
+      if (requestBodyBoundary >= 0) request.bodySize = clientBytes.length - requestBodyBoundary - 4;
+    }
+    // A row shows one protocol, so the half that exists names it for both.
+    const response = {
+      status: 0, statusText: '', httpVersion: request.httpVersion, headers: [], content: { size: -1, mimeType: '' }, bodySize: -1,
+    };
+    if (server) {
+      const responseParts = server.startLine.trim().split(/\s+/);
+      if (responseParts.length < 2 || !/^\d{3}$/.test(responseParts[1])) {
+        throw createImportError('SAZ response start line is invalid.');
+      }
+      response.httpVersion = responseParts.shift();
+      response.status = Number(responseParts.shift());
+      response.statusText = responseParts.join(' ');
+      response.headers = server.headers;
+      response.bodySize = getUtf8ByteLength(server.body);
+      response.content = {
+        size: response.bodySize,
+        mimeType: getNormalizedHeaderValue(server.headers, 'content-type').split(';')[0],
+        text: server.body,
+      };
+      if (!client) request.httpVersion = response.httpVersion;
+    }
+    const timers = parseSazSessionTimers(metadataBytes);
+    return {
+      startedDateTime: timers.startedDateTime || startedDateTime,
+      time: Math.max(0, timers.duration),
+      ...(timers.startedDateTime ? {} : { overviewUnknownStart: true }),
+      ...(timers.duration < 0 ? { overviewUnknownDuration: true } : {}),
+      request,
+      response,
+      timings: timers.timings,
       initiator: null,
     };
+  }
+
+  // The sessions an archive can show, oldest first. A lone half that is not
+  // HTTP leaves nothing to show, so only its own session is skipped; a
+  // malformed half of a complete session still fails the import.
+  function listSazSessionIds(extractedEntries) {
+    const ids = new Set(Array.from(extractedEntries.keys(), (key) => parseSazEntryPath(key)?.requestId).filter(Boolean));
+    return Array.from(ids).filter((id) => {
+      const [client, server] = ['c', 's'].map((kind) => extractedEntries.get(`raw/${id}_${kind}.txt`));
+      if (hasSazPayload(client) && hasSazPayload(server)) return true;
+      if (!hasSazPayload(client) && !hasSazPayload(server)) return false;
+      try {
+        createSazHarEntry(client, server, '');
+        return true;
+      } catch (error) {
+        if (error.name !== 'ImportError') throw error;
+        return false;
+      }
+    }).sort(compareSazRequestIds);
+  }
+
+  function createSazRow(extractedEntries, id, fallbackStart) {
+    const [client, server, metadata] = ['c.txt', 's.txt', 'm.xml'].map((name) => extractedEntries.get(`raw/${id}_${name}`));
+    const row = buildRowFromRequest(createSazHarEntry(client, server, fallbackStart, metadata), 0);
+    if (!hasSazPayload(server)) {
+      // Blank, like any row without a response yet: 0 would read as a status.
+      row.status = '';
+      row.responseContentState = 'unavailable';
+      row.responseContentReason = SAZ_RESPONSE_MISSING_REASON;
+    }
+    return row;
   }
 
   function classifyImportedResponseContent(entry) {
@@ -4915,6 +7543,7 @@ const _NetworkPlus = (function () {
     });
   }
 
+  /** @type {Readonly<Record<NetworkPlus.ResponseBodyIssue, UiTextKey>>} */
   const RESPONSE_BODY_ISSUE_REASONS = Object.freeze({
     timeout: 'responseBodyIssueTimeout',
     browser: 'responseBodyIssueBrowser',
@@ -4923,10 +7552,19 @@ const _NetworkPlus = (function () {
     navigation: 'responseBodyIssueNavigation',
   });
 
+  /**
+   * @param {unknown} issue
+   * @returns {NetworkPlus.ResponseBodyIssue | null}
+   */
   function normalizeResponseBodyIssue(issue) {
-    return typeof issue === 'string' && Object.hasOwn(RESPONSE_BODY_ISSUE_REASONS, issue) ? issue : null;
+    return typeof issue === 'string' && Object.hasOwn(RESPONSE_BODY_ISSUE_REASONS, issue)
+      ? /** @type {NetworkPlus.ResponseBodyIssue} */ (issue) : null;
   }
 
+  /**
+   * @param {{ message?: string } | null | undefined} error
+   * @returns {NetworkPlus.ResponseBodyIssue}
+   */
   function classifyResponseBodyIssue(error) {
     const message = error?.message || '';
     if (/timed out/i.test(message)) return 'timeout';
@@ -4935,6 +7573,10 @@ const _NetworkPlus = (function () {
     return 'browser';
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {boolean}
+   */
   function canReadResponseBody(row) {
     // DevTools returns no body for a failed request; a HAR may still have one.
     return !row._pendingRequest && !row._unfinishedResponse && row._responseBodyIssue !== 'navigation' &&
@@ -4944,6 +7586,11 @@ const _NetworkPlus = (function () {
         (typeof row._mirrorFetchBody === 'function' && row._mirrorBodyConnected?.() !== false));
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {NetworkPlus.ResponseBodyIssue | null} issue
+   * @returns {boolean} Whether the issue changed.
+   */
   function setResponseBodyIssue(row, issue) {
     const next = normalizeResponseBodyIssue(issue);
     const previous = normalizeResponseBodyIssue(row._responseBodyIssue);
@@ -4953,10 +7600,16 @@ const _NetworkPlus = (function () {
     return true;
   }
 
+  /**
+   * @param {Partial<NetworkPlus.RequestRow> | null | undefined} row
+   * @param {{ message?: string } | null} [error]
+   * @returns {NetworkPlus.MissingBodyDescription}
+   */
   function describeResponseContentState(row, error) {
     const rawState = row && row.responseContentState ? row.responseContentState : 'unavailable';
     const state = rawState === 'row-evicted' ? 'evicted' : rawState;
-    const label = ['omitted', 'evicted', 'unavailable'].includes(state) ? state : 'error';
+    const label = ['omitted', 'evicted', 'unavailable'].includes(state)
+      ? /** @type {'omitted' | 'evicted' | 'unavailable'} */ (state) : 'error';
     const fallback = label === 'error' ? BODY_RETRIEVAL_FAILED_REASON : BODY_UNAVAILABLE_REASON;
     return {
       label,
@@ -4985,7 +7638,12 @@ const _NetworkPlus = (function () {
     'Evicted from the bounded response-body cache; select or export to retry retrieval.';
   const IMPORT_BODY_MISSING_REASON =
     'Imported HAR does not include response content or an explicit zero body size.';
+  const SAZ_RESPONSE_MISSING_REASON = 'The SAZ capture has no response for this request.';
 
+  /**
+   * @param {(NetworkPlus.RequestRow | null)[] | null | undefined} rows
+   * @returns {NetworkPlus.RequestRow[]} The rows that lost their body.
+   */
   function markUnfetchedRowsForNavigation(rows) {
     const markedRows = [];
     for (const row of Array.isArray(rows) ? rows : []) {
@@ -5004,6 +7662,11 @@ const _NetworkPlus = (function () {
     return markedRows;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {{ message?: string } | null | undefined} error
+   * @returns {boolean}
+   */
   function markUnavailableBodyAfterNavigation(row, error) {
     if (!row._responseBodyNavigationObserved || row._retentionDisposed || typeof row.responseContent === 'string') return false;
     const message = error?.message || '';
@@ -5029,16 +7692,25 @@ const _NetworkPlus = (function () {
   // the row. Anything else stays unavailable.
   const NAVIGATED_BODY_READ_BATCH = 16;
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarEntry[]>} harEntries
+   * @returns {NetworkPlus.NavigatedRequests}
+   */
   function indexNavigatedRequests(harEntries) {
+    /** @type {NetworkPlus.NavigatedRequests} */
     const requestsByUrl = new Map();
     for (const entry of Array.isArray(harEntries) ? harEntries : []) {
       const url = entry?.request?.url;
       if (typeof url !== 'string') continue;
-      requestsByUrl.set(url, requestsByUrl.has(url) ? null : entry);
+      requestsByUrl.set(url, requestsByUrl.has(url) ? null : /** @type {NetworkPlus.NavigatedRequest} */ (entry));
     }
     return requestsByUrl;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {boolean}
+   */
   function canReadBackNavigatedBody(row) {
     if (!row || row._retentionDisposed || row._reqObj !== null || row.responseContentState !== 'unavailable') return false;
     if (row.responseContentReason !== NAVIGATION_BODY_UNAVAILABLE_REASON) return false;
@@ -5046,12 +7718,22 @@ const _NetworkPlus = (function () {
     return Number.isFinite(size) && size > 0 && size <= MAX_RESPONSE_BODY_BYTES;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {NetworkPlus.NavigatedRequests} requestsByUrl
+   * @returns {boolean}
+   */
   function namesNavigatedRequest(row, requestsByUrl) {
     if (!canReadBackNavigatedBody(row)) return false;
     const entry = requestsByUrl.get(row.url);
     return !!entry && entry.request.method === row.method && entry.startedDateTime === row.startedDateTime;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} rows
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarEntry[]>} harEntries
+   * @returns {NetworkPlus.RequestRow[]}
+   */
   function planNavigatedBodyReads(rows, harEntries) {
     const requestsByUrl = indexNavigatedRequests(harEntries);
     return (Array.isArray(rows) ? rows : []).filter((row) => namesNavigatedRequest(row, requestsByUrl));
@@ -5060,14 +7742,26 @@ const _NetworkPlus = (function () {
   // bodies[i] is what the page resource for rows[i] served, read after the
   // HAR the plan came from and before harEntries. The row holds the body only
   // until the response cache admits it.
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} rows
+   * @param {(NetworkPlus.RawResponsePayload | null)[] | null | undefined} bodies
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarEntry[]>} harEntries
+   * @returns {NetworkPlus.RequestRow[]}
+   */
   function restoreNavigatedBodies(rows, bodies, harEntries) {
     const requestsByUrl = indexNavigatedRequests(harEntries);
+    /** @type {NetworkPlus.RequestRow[]} */
     const restored = [];
     (Array.isArray(rows) ? rows : []).forEach((row, index) => {
       const body = Array.isArray(bodies) ? bodies[index] : null;
       if (!namesNavigatedRequest(row, requestsByUrl)) return;
       if (measureRecoveredBodyBytes(body?.content, body?.encoding) !== row.responseContentSize) return;
-      let held = { content: body.content, encoding: body.encoding };
+      // There is a body: without one the size above is -1, and the row's is positive.
+      /** @type {NetworkPlus.RawResponsePayload | null} */
+      let held = {
+        content: /** @type {NetworkPlus.RawResponsePayload} */ (body).content,
+        encoding: /** @type {NetworkPlus.RawResponsePayload} */ (body).encoding
+      };
       row._reqObj = {
         holdsNavigatedBody: true,
         getContent(callback) {
@@ -5086,6 +7780,11 @@ const _NetworkPlus = (function () {
     return restored;
   }
 
+  /**
+   * @param {unknown} content
+   * @param {unknown} encoding
+   * @returns {number}
+   */
   function measureRecoveredBodyBytes(content, encoding) {
     if (typeof content !== 'string') return -1;
     if (encoding !== 'base64') return getUtf8ByteLength(content);
@@ -5093,15 +7792,27 @@ const _NetworkPlus = (function () {
     return Math.floor(content.length / 4) * 3 - padding;
   }
 
+  /**
+   * @param {string} value
+   * @returns {number}
+   */
   function getUtf8ByteLength(value) {
     return new TextEncoder().encode(typeof value === 'string' ? value : '').length;
   }
 
+  /**
+   * @param {string} text
+   * @returns {boolean}
+   */
   function exceedsInspectorPayloadBudget(text) {
     return text.length > INSPECTOR_PAYLOAD_PREVIEW_BYTES ||
       getUtf8ByteLength(text) > INSPECTOR_PAYLOAD_PREVIEW_BYTES;
   }
 
+  /**
+   * @param {string} text
+   * @returns {string}
+   */
   function inspectorPayloadPrefix(text) {
     const scratch = new Uint8Array(INSPECTOR_PAYLOAD_PREVIEW_BYTES);
     const { read } = new TextEncoder().encodeInto(text.slice(0, scratch.length), scratch);
@@ -5111,11 +7822,23 @@ const _NetworkPlus = (function () {
   }
 
   // Charset declared by the response's Content-Type header, if any.
+  /**
+   * @param {Partial<NetworkPlus.RequestRow> | null | undefined} row
+   * @returns {string}
+   */
   function resolveRowResponseCharset(row) {
     const headers = row && Array.isArray(row.responseHeaders) ? row.responseHeaders : [];
     return extractCharsetFromContentType(getNormalizedHeaderValue(headers, 'content-type'));
   }
 
+  /**
+   * @param {unknown} content
+   * @param {unknown} encoding
+   * @param {string} [charset]
+   * @param {boolean} [sniffHtmlMeta]
+   * @param {number} [maxBytes]
+   * @returns {NetworkPlus.ResponsePayload}
+   */
   function measureResponsePayload(content, encoding, charset, sniffHtmlMeta, maxBytes = Infinity) {
     const rawContent = typeof content === 'string' ? content : '';
     // UTF-8 never occupies fewer bytes than UTF-16 code units. Skip allocation
@@ -5133,8 +7856,16 @@ const _NetworkPlus = (function () {
     };
   }
 
-  /** Debounce wrapper */
+  /**
+   * Debounce wrapper
+   *
+   * @template {unknown[]} Args
+   * @param {(...args: Args) => void} fn
+   * @param {number} ms
+   * @returns {(this: unknown, ...args: Args) => void}
+   */
   function debounce(fn, ms) {
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
     return function (...args) {
       if (timer) clearTimeout(timer);
@@ -5142,6 +7873,12 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {number} currentIndex
+   * @param {number} itemCount
+   * @param {string} key
+   * @returns {number}
+   */
   function getNextTabIndex(currentIndex, itemCount, key) {
     if (itemCount <= 0) return -1;
     const index = currentIndex >= 0 && currentIndex < itemCount ? currentIndex : 0;
@@ -5155,13 +7892,14 @@ const _NetworkPlus = (function () {
   /**
    * Highlight multiple keywords in text, each with its own color class.
    * @param {string} text
-   * @param {Array<{query: string, colorIdx: number}>} keywords
+   * @param {NetworkPlus.SearchKeyword[]} keywords
+   * @param {Partial<NetworkPlus.SearchOptions>} [options]
    * @returns {DocumentFragment}
    */
   function highlightTextMulti(text, keywords, options) {
     const fragment = document.createDocumentFragment();
     const source = text == null ? '' : String(text);
-    const highlights = planKeywordHighlights(source, keywords, options);
+    const highlights = /** @type {NetworkPlus.KeywordHighlight[]} */ (planKeywordHighlights(source, keywords, options));
     let lastIndex = 0;
     for (const highlight of highlights) {
       if (highlight.start > lastIndex) {
@@ -5179,17 +7917,34 @@ const _NetworkPlus = (function () {
     return fragment;
   }
 
+  // Rules a value out without lowercasing a copy of it. Only U+0130 and U+212A
+  // lowercase to text with an ASCII letter, so a value without them can match
+  // an ASCII query only where the query itself appears in either case.
+  let literalFilterQuery = null;
+  let literalFilter = null;
+  function getLiteralQueryFilter(query) {
+    if (literalFilterQuery !== query) {
+      literalFilterQuery = query;
+      literalFilter = /^\p{ASCII}+$/u.test(query)
+        ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '|[\\u0130\\u212a]', 'i')
+        : null;
+    }
+    return literalFilter;
+  }
+
   /**
    * Deep search: check if a row matches query in deep content fields.
    * Pure function (no DOM/state dependency) — testable.
-   * @param {object} row - Row object from buildRowFromRequest
-   * @param {string} query - Search keyword (case-insensitive)
-   * @param {object} scope - { reqBody, resBody, reqHeaders, resHeaders }
+   * @param {Partial<NetworkPlus.RequestRow>} row - Row object from buildRowFromRequest
+   * @param {string} query - Search keyword
+   * @param {Partial<NetworkPlus.SearchScope>} scope
+   * @param {Partial<NetworkPlus.SearchOptions>} [options]
    * @returns {boolean}
    */
   function deepSearchMatch(row, query, scope, options) {
     if (!query) return false;
     const opts = options || {};
+    /** @type {(value: string) => boolean} */
     let matchesValue;
     if (opts.regex || opts.wholeWord || opts.caseSensitive) {
       const compiled = compileSearchQuery(query, opts);
@@ -5201,14 +7956,15 @@ const _NetworkPlus = (function () {
       };
     } else {
       const lcq = query.toLowerCase();
-      matchesValue = (value) => value.toLowerCase().indexOf(lcq) > -1;
+      const mayMatch = getLiteralQueryFilter(query);
+      matchesValue = (value) => (!mayMatch || mayMatch.test(value)) && value.toLowerCase().indexOf(lcq) > -1;
     }
 
     // URL / Domain / Path search
     if (scope.url !== false) {
       const urlFields = [row.url, row.domain, row.path, row.method, String(row.status || ''), row.type, row.failureReason];
       for (let i = 0; i < urlFields.length; i++) {
-        if (urlFields[i] && matchesValue(urlFields[i])) return true;
+        if (urlFields[i] && matchesValue(/** @type {string} */ (urlFields[i]))) return true;
       }
     }
 
@@ -5244,6 +8000,10 @@ const _NetworkPlus = (function () {
   // Every row field deepSearchMatch reads, including what
   // hasBinaryCachedResponse reads. A row whose fields hold the same values
   // keeps its earlier answers.
+  /**
+   * @param {Partial<NetworkPlus.RequestRow>} row
+   * @returns {unknown[]}
+   */
   function readSearchedRowFields(row) {
     const post = row.requestPostData;
     return [
@@ -5253,13 +8013,23 @@ const _NetworkPlus = (function () {
     ];
   }
 
+  /**
+   * @param {unknown[]} fields
+   * @param {Partial<NetworkPlus.RequestRow>} row
+   * @returns {boolean}
+   */
   function hasSameSearchedRowFields(fields, row) {
-    const current = readSearchedRowFields(row);
-    for (let i = 0; i < current.length; i++) {
-      if (fields[i] !== current[i]) return false;
-    }
-    return true;
+    const post = row.requestPostData;
+    return fields[0] === row.url && fields[1] === row.domain && fields[2] === row.path &&
+      fields[3] === row.method && fields[4] === row.status && fields[5] === row.type &&
+      fields[6] === row.failureReason && fields[7] === post && fields[8] === (post && post.text) &&
+      fields[9] === row.requestHeaders && fields[10] === row.responseHeaders &&
+      fields[11] === row.responseContentState && fields[12] === row.responseContentEncoding &&
+      fields[13] === row.responseContent && fields[14] === row.responseContentText;
   }
+
+  // Answers are kept as one bit per query, for this many queries.
+  const SEARCH_MEMO_MAX_QUERIES = 30;
 
   // Answers deepSearchMatch for one search refresh, reusing the previous
   // refresh's answer for a row whose searched fields did not change. While
@@ -5272,7 +8042,20 @@ const _NetworkPlus = (function () {
   function createSearchMatcher(previousMemo, scope, options, queries) {
     const contextKey = JSON.stringify([scope, options]);
     const reusable = previousMemo && previousMemo.contextKey === contextKey ? previousMemo.rows : null;
-    const wanted = new Set(queries);
+    const wanted = Array.from(new Set(queries)).slice(0, SEARCH_MEMO_MAX_QUERIES);
+    const previousBits = wanted.map((query) => reusable ? previousMemo.queries.indexOf(query) : -1);
+    const sameQueries = reusable && previousMemo.queries.length === wanted.length &&
+      previousBits.every((bit, index) => bit === index);
+    // Another refresh may still be reading the previous entry, so it stays as it is.
+    const carryAnswers = (entry) => {
+      const carried = { fields: entry.fields, known: 0, hits: 0 };
+      previousBits.forEach((bit, index) => {
+        if (bit < 0) return;
+        carried.known |= ((entry.known >> bit) & 1) << index;
+        carried.hits |= ((entry.hits >> bit) & 1) << index;
+      });
+      return carried;
+    };
     const rows = new Map();
     const changedRows = [];
     const entryFor = (row) => {
@@ -5280,37 +8063,41 @@ const _NetworkPlus = (function () {
       if (entry) return entry;
       entry = reusable && reusable.get(row);
       if (entry && hasSameSearchedRowFields(entry.fields, row)) {
-        if (entry.results.size > wanted.size) {
-          for (const query of entry.results.keys()) {
-            if (!wanted.has(query)) entry.results.delete(query);
-          }
-        }
+        if (!sameQueries) entry = carryAnswers(entry);
       } else {
         if (entry) changedRows.push(row);
-        entry = { fields: readSearchedRowFields(row), results: new Map() };
+        entry = { fields: readSearchedRowFields(row), known: 0, hits: 0 };
       }
       rows.set(row, entry);
       return entry;
     };
     return {
-      memo: { contextKey, rows },
+      memo: { contextKey, queries: wanted, rows },
       changedRows,
       matches(row, query) {
-        const results = entryFor(row).results;
-        let result = results.get(query);
-        if (result === undefined) {
-          result = deepSearchMatch(row, query, scope, options);
-          results.set(query, result);
+        const bit = wanted.indexOf(query);
+        if (bit < 0) return deepSearchMatch(row, query, scope, options);
+        const entry = entryFor(row);
+        const mask = 1 << bit;
+        if (!(entry.known & mask)) {
+          entry.known |= mask;
+          if (deepSearchMatch(row, query, scope, options)) entry.hits |= mask;
         }
-        return result;
+        return (entry.hits & mask) !== 0;
       },
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} rows
+   * @param {Pick<NetworkPlus.FullResponseSearch, 'searched' | 'reasons'> | null} [search]
+   * @returns {number}
+   */
   function countUnsearchedResponseBodies(rows, search) {
     return Object.values(getUnsearchedResponseBodyReasons(rows, search)).reduce((total, count) => total + count, 0);
   }
 
+  /** @type {Readonly<Record<NetworkPlus.UnsearchedReason, UiTextKey>>} */
   const RESPONSE_SEARCH_COVERAGE_KEYS = Object.freeze({
     pending: 'payloadSearchCoveragePending',
     receiving: 'payloadSearchCoverageReceiving',
@@ -5322,17 +8109,31 @@ const _NetworkPlus = (function () {
     failed: 'payloadSearchCoverageFailed',
   });
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {boolean}
+   */
   function hasResponseSearchSource(row) {
     return !!row._responseSearchSource || typeof row._reqObj?.getContent === 'function' ||
       typeof row._mirrorSearchResponse === 'function';
   }
 
+  /**
+   * @param {Partial<NetworkPlus.RequestRow>} row
+   * @returns {boolean}
+   */
   function hasBinaryCachedResponse(row) {
     return row.responseContentState === 'cached' && row.responseContentEncoding === 'base64' &&
       !!row.responseContent && (!row.responseContentText || isUndecodableBodyText(row.responseContentText));
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} rows
+   * @param {Pick<NetworkPlus.FullResponseSearch, 'searched' | 'reasons'> | null} [search]
+   * @returns {NetworkPlus.UnsearchedBodyCounts}
+   */
   function getUnsearchedResponseBodyReasons(rows, search) {
+    /** @type {NetworkPlus.UnsearchedBodyCounts} */
     const counts = {};
     for (const row of rows || []) {
       if (!row) continue;
@@ -5354,9 +8155,14 @@ const _NetworkPlus = (function () {
     return counts;
   }
 
+  // #region typed: copies
   /**
    * Format a row's summary as human-readable text for clipboard copy.
    * Pure function (no DOM/state dependency) — testable.
+   *
+   * @template {string} Text
+   * @param {NetworkPlus.OutboundRow<Text>} row
+   * @returns {Text}
    */
   function formatRowSummary(row) {
     const lines = [];
@@ -5368,18 +8174,27 @@ const _NetworkPlus = (function () {
     lines.push('Time: ' + (row.clientStart || '') + ' - ' + (row.serverDone || ''));
     if (row.domain) lines.push('Domain: ' + row.domain);
     if (row.initiator && row.initiator.text) lines.push('Initiator: ' + row.initiator.text);
-    return lines.join('\n');
+    return /** @type {Text} */ (lines.join('\n'));
   }
 
   // Markdown copies exist to paste straight into an issue or a chat thread,
   // which is exactly where an unsanitized query value would leak — so they
   // ride the same sanitizer as the summary copy.
+  /**
+   * @param {unknown} value
+   * @returns {string}
+   */
   function escapeMarkdownTableCell(value) {
     return String(value == null ? '' : value)
       .replace(/\|/g, '\\|')
       .replace(/\r?\n/g, ' ');
   }
 
+  /**
+   * @template {string} Text
+   * @param {NetworkPlus.OutboundRow<Text>} row
+   * @returns {Text}
+   */
   function formatRowMarkdown(row) {
     const fields = [
       ['Status', formatRequestStatusText(row)],
@@ -5390,15 +8205,20 @@ const _NetworkPlus = (function () {
       ['Time', (row.clientStart || '') + ' – ' + (row.serverDone || '')],
       ...(row.initiator && row.initiator.text ? [['Initiator', row.initiator.text]] : []),
     ];
-    return [
+    return /** @type {Text} */ ([
       '### ' + (row.method || '') + ' ' + (row.url || ''),
       '',
       '| Field | Value |',
       '| --- | --- |',
       ...fields.map(([key, value]) => '| ' + key + ' | ' + escapeMarkdownTableCell(value) + ' |'),
-    ].join('\n');
+    ].join('\n'));
   }
 
+  /**
+   * @template {string} Text
+   * @param {NetworkPlus.OutboundRow<Text>[]} rows
+   * @returns {Text}
+   */
   function formatRowsMarkdownTable(rows) {
     const lines = [
       '| # | Method | Status | URL | Duration | Size |',
@@ -5414,9 +8234,13 @@ const _NetworkPlus = (function () {
         ' | ' + escapeMarkdownTableCell(formatRowSizeText(row)) + ' |',
       );
     });
-    return lines.join('\n');
+    return /** @type {Text} */ (lines.join('\n'));
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @returns {NetworkPlus.SanitizedTextResult}
+   */
   function buildMarkdownTablePayload(rows) {
     try {
       const orderedRows = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => a.id - b.id);
@@ -5429,6 +8253,10 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {string}
+   */
   function escapeCsvField(value) {
     let text = value == null ? '' : String(value);
     // Spreadsheet importers may skip whitespace/control prefixes and accept
@@ -5447,6 +8275,11 @@ const _NetworkPlus = (function () {
 
   // Metadata-only spreadsheet view: numeric duration/size for pivoting,
   // the redacted URL and its derived domain, and never a header or body.
+  /**
+   * @template {string} Text
+   * @param {NetworkPlus.OutboundRow<Text>[]} rows
+   * @returns {Text}
+   */
   function formatRowsCsv(rows) {
     const lines = ['id,method,status,statusText,domain,type,operation,durationMs,sizeBytes,url'];
     for (const row of Array.isArray(rows) ? rows : []) {
@@ -5467,9 +8300,13 @@ const _NetworkPlus = (function () {
           .join(','),
       );
     }
-    return lines.join('\r\n') + '\r\n';
+    return /** @type {Text} */ (lines.join('\r\n') + '\r\n');
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @returns {NetworkPlus.SanitizedTextResult}
+   */
   function buildCsvPayload(rows) {
     try {
       const orderedRows = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => a.id - b.id);
@@ -5481,6 +8318,7 @@ const _NetworkPlus = (function () {
       return { ok: false, text: '' };
     }
   }
+  // #endregion typed: copies
 
   // Chrome's HAR export carries WebSocket conversations as _webSocketMessages;
   // importing them threads the frames into the same panes live capture uses.
@@ -5493,6 +8331,10 @@ const _NetworkPlus = (function () {
   // importer mislabel the row as a websocket. Binary frames carry no
   // captured payload (the page wrapper ships a size placeholder), so they
   // export as opcode 2 without data and are counted honestly.
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {NetworkPlus.StreamFrame} frame
+   */
   function recordWsFrame(row, frame) {
     if (!row._wsFrames) row._wsFrames = [];
     if (row._wsFrames.length >= HAR_WS_MESSAGE_IMPORT_LIMIT) {
@@ -5508,7 +8350,16 @@ const _NetworkPlus = (function () {
   // of update frames; evicting by age alone pushed the prompt out. With an odd
   // total there is never a tie, so each direction keeps at least its latest
   // half of the limit, and evenly mixed traffic still keeps the latest frames.
-  function getWsMessageEvictionIndex(messages, incomingType, typeOf = (message) => message.type) {
+  /**
+   * @template Item
+   * @param {Item[]} messages
+   * @param {NetworkPlus.StreamFrame['type']} incomingType
+   * @param {(message: Item) => NetworkPlus.StreamFrame['type']} [typeOf] Needed unless the messages are frames.
+   * @returns {number}
+   */
+  function getWsMessageEvictionIndex(
+    messages, incomingType, typeOf = (message) => /** @type {NetworkPlus.StreamFrame} */ (message).type
+  ) {
     let sent = incomingType === 'send' ? 1 : 0;
     for (const message of messages) {
       if (typeOf(message) === 'send') sent += 1;
@@ -5518,6 +8369,10 @@ const _NetworkPlus = (function () {
     return index >= 0 ? index : 0;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {Omit<NetworkPlus.StreamMessage, 'id'>} frame
+   */
   function recordWsMessage(row, frame) {
     if (!row._wsMessages) row._wsMessages = [];
     if (row._wsMessages.length === WS_MESSAGE_HISTORY_LIMIT) {
@@ -5528,6 +8383,10 @@ const _NetworkPlus = (function () {
     row._wsMessages.push({ ...frame, id: row._wsMessageId });
   }
 
+  /**
+   * @param {{ readonly time?: unknown }} message
+   * @returns {number | null} Epoch milliseconds, or null without a usable time.
+   */
   function getHarWsTime(message) {
     const input = message.time;
     const value = typeof input === 'string' && input.trim() ? Number(input) : input;
@@ -5537,14 +8396,20 @@ const _NetworkPlus = (function () {
     return message.time != null && isStreamEpoch(time) ? time : null;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow | null | undefined} row
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarWebSocketMessage[]>} messages
+   * @returns {number} How many messages the transcript got.
+   */
   function applyHarWebSocketMessages(row, messages) {
     if (!row || !Array.isArray(messages) || messages.length === 0) return 0;
+    /** @param {string} text */
     const previewText = (text) => text.length <= WS_FRAME_PREVIEW_CHARS
       ? text : text.slice(0, WS_FRAME_PREVIEW_CHARS).split('').join('');
-    const usable = messages
+    const usable = /** @type {{ message: NetworkPlus.ImportedWebSocketMessage, fullIndex: number }[]} */ (messages
       .map((message, fullIndex) => ({ message, fullIndex }))
       .filter(({ message }) => message && typeof message === 'object' && (message.type === 'send' || message.type === 'receive'))
-      .sort((a, b) => (getHarWsTime(a.message) ?? 0) - (getHarWsTime(b.message) ?? 0));
+    ).sort((a, b) => (getHarWsTime(a.message) ?? 0) - (getHarWsTime(b.message) ?? 0));
     if (usable.length === 0) return 0;
     const limited = usable.slice(0, HAR_WS_MESSAGE_IMPORT_LIMIT);
     let applied = 0;
@@ -5582,6 +8447,7 @@ const _NetworkPlus = (function () {
       applied += 1;
     }
     // Select the same frames live capture would have kept.
+    /** @type {typeof usable} */
     const recent = [];
     for (const item of usable) {
       if (recent.length === WS_MESSAGE_HISTORY_LIMIT) {
@@ -5619,31 +8485,37 @@ const _NetworkPlus = (function () {
   }
 
   /**
-   * Compute a symmetric diff of two header arrays.
-   * Each entry in headersA / headersB must be { name, value }.
-   * Returns an array sorted by name, each entry:
-   *   { name, valueA, valueB, state: 'match' | 'changed' | 'only-a' | 'only-b' }
+   * Compute a symmetric diff of two header arrays, sorted by name.
    *
    * Duplicate header names (e.g. Set-Cookie) are preserved by occurrence index;
    * each pair is emitted independently so no occurrence is silently dropped.
+   *
+   * @param {NetworkPlus.NamedValue[] | null | undefined} headersA
+   * @param {NetworkPlus.NamedValue[] | null | undefined} headersB
+   * @returns {NetworkPlus.DiffEntry[]}
    */
   function diffHeaders(headersA, headersB) {
     const safeA = Array.isArray(headersA) ? headersA : [];
     const safeB = Array.isArray(headersB) ? headersB : [];
     // Build multimap: name.toLowerCase() -> [{name, value}]
     // Preserves duplicate headers such as Set-Cookie, aligned by occurrence index.
+    /** @param {NetworkPlus.NamedValue[]} arr */
     const makeMultimap = (arr) => {
+      /** @type {Map<string, NetworkPlus.NamedValue[]>} */
       const m = new Map();
       for (const h of arr) {
         const key = (h && typeof h.name === 'string' ? h.name : '').toLowerCase();
         if (!m.has(key)) m.set(key, []);
-        m.get(key).push({ name: h.name || '', value: typeof h.value === 'string' ? h.value : '' });
+        /** @type {NetworkPlus.NamedValue[]} */ (m.get(key)).push(
+          { name: h.name || '', value: typeof h.value === 'string' ? h.value : '' }
+        );
       }
       return m;
     };
     const mapA = makeMultimap(safeA);
     const mapB = makeMultimap(safeB);
     const allKeys = new Set([...mapA.keys(), ...mapB.keys()]);
+    /** @type {NetworkPlus.DiffEntry[]} */
     const result = [];
     for (const key of allKeys) {
       const listA = mapA.get(key) || [];
@@ -5666,28 +8538,33 @@ const _NetworkPlus = (function () {
   }
 
   /**
-   * Compute a symmetric diff of two query-parameter arrays.
-   * Each entry must be { name, value }.  Duplicate names are kept as separate
-   * entries (unlike headers where multimap-paired semantics apply).
-   * Returns entries sorted by name then value, each with the same shape as
-   * diffHeaders plus an `indexA` / `indexB` original-position hint.
+   * Compute a symmetric diff of two query-parameter arrays, sorted by name.
+   *
+   * @param {NetworkPlus.NamedValue[] | null | undefined} paramsA
+   * @param {NetworkPlus.NamedValue[] | null | undefined} paramsB
+   * @returns {NetworkPlus.DiffEntry[]}
    */
   function diffQueryParams(paramsA, paramsB) {
     const safeA = Array.isArray(paramsA) ? paramsA : [];
     const safeB = Array.isArray(paramsB) ? paramsB : [];
     // Query names are case-sensitive; pair repeated exact names in occurrence order.
+    /** @param {NetworkPlus.NamedValue[]} arr */
     const makeMultimap = (arr) => {
+      /** @type {Map<string, NetworkPlus.NamedValue[]>} */
       const m = new Map();
       for (const p of arr) {
         const key = p && typeof p.name === 'string' ? p.name : '';
         if (!m.has(key)) m.set(key, []);
-        m.get(key).push({ name: p.name || '', value: typeof p.value === 'string' ? p.value : '' });
+        /** @type {NetworkPlus.NamedValue[]} */ (m.get(key)).push(
+          { name: p.name || '', value: typeof p.value === 'string' ? p.value : '' }
+        );
       }
       return m;
     };
     const mapA = makeMultimap(safeA);
     const mapB = makeMultimap(safeB);
     const allKeys = new Set([...mapA.keys(), ...mapB.keys()]);
+    /** @type {NetworkPlus.DiffEntry[]} */
     const result = [];
     for (const key of allKeys) {
       const listA = mapA.get(key) || [];
@@ -5712,8 +8589,12 @@ const _NetworkPlus = (function () {
   /**
    * Return a description of the response body for comparison purposes.
    * Uses only already-cached data — never triggers a new fetch.
-   * Returns { text: string|null, stateLabel: string, totalLength?: number }
-   *   stateLabel: 'available' | 'empty' | 'truncated' | 'missing' | 'omitted' | 'evicted' | 'unavailable'
+   *
+   * @param {{
+   *   responseContentState?: NetworkPlus.ResponseContentState | 'embedded',
+   *   responseContentText?: string | null,
+   * } | null | undefined} row
+   * @returns {NetworkPlus.ComparedBody}
    */
   function describeBodyForComparison(row) {
     if (!row) return { text: null, stateLabel: 'missing' };
@@ -5734,8 +8615,9 @@ const _NetworkPlus = (function () {
   /**
    * Return a description of the request body for comparison purposes.
    * Uses only already-cached data — never triggers a new fetch.
-   * Returns { text: string|null, stateLabel: string, totalLength?: number }
-   *   stateLabel: 'available' | 'empty' | 'truncated' | 'missing'
+   *
+   * @param {{ requestPostData?: { text?: unknown } | null } | null | undefined} row
+   * @returns {NetworkPlus.ComparedBody}
    */
   function describeRequestBodyForComparison(row) {
     if (!row) return { text: null, stateLabel: 'missing' };
@@ -5749,10 +8631,14 @@ const _NetworkPlus = (function () {
     return { text: full, stateLabel: 'available' };
   }
 
+  /**
+   * @param {unknown} status
+   * @returns {NetworkPlus.StatusClass}
+   */
   function classifyStatusClass(status) {
     if (!Number.isInteger(status)) return 'other';
     const statusClass = `${Math.floor(status / 100)}xx`;
-    return STATUS_CLASS_KEYS.includes(statusClass) ? statusClass : 'other';
+    return STATUS_CLASS_KEYS.includes(statusClass) ? /** @type {NetworkPlus.StatusClass} */ (statusClass) : 'other';
   }
 
   const TRAFFIC_TIMELINE_BINS = 12;
@@ -5762,24 +8648,43 @@ const _NetworkPlus = (function () {
   const MAX_OVERVIEW_EPOCH = 8640000000000000;
   const LATENCY_BANDS = [100, 300, 1000, 3000, Infinity];
 
+  /**
+   * @param {Pick<NetworkPlus.RequestRow, 'clientStartEpoch' | '_overviewUnknownStart'>} row
+   * @returns {number | null} Epoch milliseconds, or null when the start is unknown.
+   */
   function getOverviewStart(row) {
     const start = row.clientStartEpoch;
     return row._overviewUnknownStart || !Number.isSafeInteger(start) || Math.abs(start) > MAX_OVERVIEW_EPOCH ? null : start;
   }
 
+  /**
+   * @param {Partial<NetworkPlus.RequestRow>} row
+   * @returns {number | null} Milliseconds, or null for a live stream, a request under way or an unknown duration.
+   */
   function getOverviewDuration(row) {
     return row._pendingRequest || row._overviewUnknownDuration || isLiveStreamRow(row) || row._mirrorStreamRevision != null ||
       !Number.isFinite(row.duration) || row.duration < 0 ? null : row.duration;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {NetworkPlus.EpochRange | null | undefined} range
+   * @returns {boolean}
+   */
   function requestOverlapsRange(row, range) {
     if (!range) return true;
     const start = getOverviewStart(row);
     if (start === null || start >= range.end) return false;
-    const duration = getOverviewDuration(row);
+    // An unknown duration is null, which is not greater than 0 either.
+    const duration = /** @type {number} */ (getOverviewDuration(row));
     return duration > 0 ? start + duration > range.start : start >= range.start;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {NetworkPlus.EpochRange | null} [viewport] The time to zoom in to.
+   * @returns {NetworkPlus.TrafficTimeline}
+   */
   function computeTrafficTimeline(rows, viewport) {
     let first = Infinity;
     let end = -Infinity;
@@ -5793,6 +8698,7 @@ const _NetworkPlus = (function () {
       first = Math.min(first, start);
       end = Math.max(end, start + Math.max(1, Math.ceil(getOverviewDuration(row) ?? 0)));
     }
+    /** @type {NetworkPlus.TrafficBin[]} */
     const bins = [];
     if (first === Infinity) return { bins, untimed, peak: null, range: null };
 
@@ -5821,19 +8727,31 @@ const _NetworkPlus = (function () {
       const statusClass = classifyRequestFacet(row);
       if (statusClass === '4xx' || statusClass === '5xx' || isFailedRequestRow(row)) bin.errors += 1;
     }
-    const peak = bins.reduce((best, bin) => bin.errors > (best?.errors || 0) ? bin : best, null);
+    const peak = bins.reduce(
+      (best, bin) => bin.errors > (best?.errors || 0) ? bin : best, /** @type {NetworkPlus.TrafficBin | null} */ (null)
+    );
     return { bins, untimed, peak, range, fullRange };
   }
 
+  /**
+   * @param {number} total
+   * @param {number} scrollTop
+   * @returns {{ start: number, end: number }} Row indexes, from the first to after the last.
+   */
   function planOverviewRequestWindow(total, scrollTop) {
     const first = Math.max(0, Math.min(total - 1, Math.floor(scrollTop / OVERVIEW_ROW_HEIGHT)));
     const start = Math.max(0, first - OVERVIEW_OVERSCAN);
     return { start, end: Math.min(total, start + OVERVIEW_ROW_POOL) };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row One that overlaps the range, so its start is known.
+   * @param {NetworkPlus.EpochRange} range
+   * @returns {NetworkPlus.OverviewEntry}
+   */
   function buildOverviewRequestEntry(row, range) {
     const span = range.end - range.start;
-    const start = getOverviewStart(row);
+    const start = /** @type {number} */ (getOverviewStart(row));
     const duration = getOverviewDuration(row);
     const clippedStart = Math.min(range.end, Math.max(range.start, start));
     const clippedEnd = Math.min(range.end, start + (duration ?? 0));
@@ -5846,10 +8764,15 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @returns {NetworkPlus.LatencyDistribution}
+   */
   function computeLatencyDistribution(rows) {
     const bands = LATENCY_BANDS.map(() => 0);
     let measured = 0;
     let pending = 0;
+    /** @type {NetworkPlus.RequestRow | null} */
     let slowest = null;
     for (const row of rows) {
       if (row._pendingRequest) {
@@ -5869,8 +8792,8 @@ const _NetworkPlus = (function () {
   /**
    * Compute aggregate statistics for a set of rows.
    * Pure function — no DOM/state dependency.
-   * @param {Array} rows - Array of row objects (from buildRowFromRequest)
-   * @returns {{ count: number, totalDuration: number, avgDuration: number, minDuration: number, maxDuration: number, totalSize: number, statusClassCounts: Record<string, number> }}
+   * @param {(Partial<NetworkPlus.RequestRow> | null)[] | null | undefined} rows
+   * @returns {NetworkPlus.TrafficStats}
    */
   function computeStats(rows) {
     const validRows = Array.isArray(rows) ? rows : [];
@@ -5894,6 +8817,7 @@ const _NetworkPlus = (function () {
     let maxDuration = -Infinity;
     let totalSize = 0;
     for (const row of validRows) {
+      /** @type {Partial<NetworkPlus.RequestRow>} */
       const sourceRow = row && typeof row === 'object' ? row : {};
       // Requests still under way and stream lifetimes have no duration to
       // average, as in the traffic overview.
@@ -5922,12 +8846,14 @@ const _NetworkPlus = (function () {
   /**
    * Aggregate rows into a per-domain summary for the domain panel.
    * Pure function — no DOM/state dependency.
-   * @param {Array} rows - Array of row objects (from buildRowFromRequest)
-   * @returns {Array<{ domain: string, count: number, totalBytes: number, errorCount: number }>}
+   * @param {(Partial<NetworkPlus.RequestRow> | null)[] | null | undefined} rows
+   * @returns {NetworkPlus.DomainSummary[]}
    */
   function computeDomainSummary(rows) {
+    /** @type {Map<string, NetworkPlus.DomainSummary>} */
     const buckets = new Map();
     for (const row of Array.isArray(rows) ? rows : []) {
+      /** @type {Partial<NetworkPlus.RequestRow>} */
       const sourceRow = row && typeof row === 'object' ? row : {};
       const domain = typeof sourceRow.domain === 'string' ? sourceRow.domain : '';
       let bucket = buckets.get(domain);
@@ -5948,12 +8874,17 @@ const _NetworkPlus = (function () {
   /**
    * Compute waterfall bar layout for a row within a time range.
    * Pure function — no DOM/state dependency.
-   * @param {object} row - Row object with clientStartEpoch, serverDoneEpoch, duration, timings
-   * @param {{ start: number, end: number }} range - Epoch ms range for the full waterfall
-   * @returns {{ offsetPct: number, widthPct: number, segments: Array<{ label: string, pct: number }> }|null}
+   * @param {Pick<NetworkPlus.RequestRow, 'clientStartEpoch' | 'duration' | 'timings' | '_overviewUnknownStart'> | null | undefined} row
+   * @param {NetworkPlus.EpochRange | null | undefined} range The time of the whole waterfall.
+   * @returns {{
+   *   offsetPct: number,
+   *   widthPct: number,
+   *   segments: { label: NetworkPlus.TimingPhase, pct: number }[],
+   * } | null}
    */
   function computeWaterfallBar(row, range) {
-    if (!row || !range) return null;
+    // An unknown start holds the import time, which is no place on the axis.
+    if (!row || !range || row._overviewUnknownStart) return null;
     const rangeStart = Number.isFinite(range.start) ? range.start : 0;
     const rangeEnd = Number.isFinite(range.end) ? range.end : 0;
     const rangeTotal = rangeEnd - rangeStart;
@@ -5968,6 +8899,7 @@ const _NetworkPlus = (function () {
     const minWidth = Math.min(0.5, availablePct);
     const widthPct = Math.min(Math.max(rawWidthPct, minWidth), availablePct);
     const timingBreakdown = calculateTimingSegments(row.timings || {}, dur);
+    /** @type {{ label: NetworkPlus.TimingPhase, pct: number }[]} */
     const segments = [];
     let segTotalPct = 0;
     for (const segment of timingBreakdown.segments) {
@@ -5990,15 +8922,15 @@ const _NetworkPlus = (function () {
    * Extracted to allow O(1) per-row waterfall rendering: callers compute this once per
    * render pass and pass the result to computeWaterfallBar for every row.
    * Pure function — no DOM/state dependency.
-   * @param {Array} rows
-   * @returns {{ start: number, end: number }|null}
+   * @param {Pick<NetworkPlus.RequestRow, 'clientStartEpoch' | 'duration' | '_overviewUnknownStart'>[] | null | undefined} rows
+   * @returns {NetworkPlus.EpochRange | null}
    */
   function computeWaterfallRange(rows) {
     if (!Array.isArray(rows) || rows.length === 0) return null;
     let rangeStart = Infinity;
     let rangeEnd = -Infinity;
     for (const r of rows) {
-      if (Number.isFinite(r.clientStartEpoch) && r.clientStartEpoch > 0) {
+      if (!r._overviewUnknownStart && Number.isFinite(r.clientStartEpoch) && r.clientStartEpoch > 0) {
         if (r.clientStartEpoch < rangeStart) rangeStart = r.clientStartEpoch;
         const end = r.clientStartEpoch + (Number.isFinite(r.duration) ? r.duration : 0);
         if (end > rangeEnd) rangeEnd = end;
@@ -6013,6 +8945,7 @@ const _NetworkPlus = (function () {
   // ============================================================
   // Section 4: State Management
   // ============================================================
+  /** @type {NetworkPlus.PanelState} */
   const state = {
     columns: DEFAULT_COLUMNS.map((c) => ({ ...c })),
     // Auto-hide is a fit decision, not a preference: it stays here and never
@@ -6096,14 +9029,27 @@ const _NetworkPlus = (function () {
       perKeyword: new Map(),
       // The last refresh's per-row answers (createSearchMatcher).
       matchMemo: null,
+      // True while prepareSearchAnswers works on an edited search, and the
+      // number that tells its run from later ones.
+      preparing: false,
+      run: 0,
+      // getSearchRenderKey of a search the regex engine gave up on. It matches
+      // nothing until it is edited, so renders do not run into it again.
+      failedKey: null,
       // Rows whose matches may differ from what their element shows, checked
       // by the next incremental append or late-body refresh.
       repaintCandidates: new Set(),
     },
   };
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let clearUndoTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let pendingLiveCommitTimer = null;
 
+  /**
+   * @param {NetworkPlus.PrefetchSchedulerOptions} options
+   * @returns {NetworkPlus.PrefetchScheduler}
+   */
   function createAutomaticResponsePrefetchScheduler(options) {
     const config = options || {};
     if (typeof config.isEligible !== 'function') {
@@ -6124,10 +9070,12 @@ const _NetworkPlus = (function () {
       Number.isFinite(config.failureMaxWaitMs) && config.failureMaxWaitMs >= failureDebounceMs
         ? config.failureMaxWaitMs
         : Math.max(AUTOMATIC_RESPONSE_PREFETCH_FAILURE_MAX_WAIT_MS, failureDebounceMs);
+    /** @type {(row: NetworkPlus.RequestRow) => boolean} */
     const isCached =
       typeof config.isCached === 'function'
         ? config.isCached
         : (row) => typeof row.responseContent === 'string';
+    /** @type {(row: NetworkPlus.RequestRow) => Promise<unknown> | null | undefined} */
     const getExistingPromise =
       typeof config.getExistingPromise === 'function'
         ? config.getExistingPromise
@@ -6144,19 +9092,29 @@ const _NetworkPlus = (function () {
     const getFailureContext =
       typeof config.getFailureContext === 'function' ? config.getFailureContext : () => undefined;
 
+    /** @type {(NetworkPlus.PrefetchQueueEntry | null)[]} */
     let queue = [];
     let queueHead = 0;
     let queuedTombstones = 0;
+    /** @type {Map<NetworkPlus.RequestRow, NetworkPlus.PrefetchQueueEntry>} */
     const queuedRows = new Map();
+    /** @type {Map<NetworkPlus.RequestRow, NetworkPlus.PrefetchLoad>} */
     const backgroundRows = new Map();
+    /** @type {Map<NetworkPlus.RequestRow, NetworkPlus.PrefetchLoad>} */
     const observedForegroundRows = new Map();
+    /** @type {Set<() => void>} */
     const idleWaiters = new Set();
     let draining = false;
+    /** @type {Set<NetworkPlus.RequestRow>} */
     const pendingFailureRows = new Set();
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let failureDebounceTimer = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let failureMaxWaitTimer = null;
+    /** @type {unknown} */
     let failureContext;
 
+    /** @param {unknown} error */
     const reportInternalError = (error) => {
       try {
         onInternalError(error);
@@ -6165,6 +9123,13 @@ const _NetworkPlus = (function () {
       }
     };
 
+    /**
+     * @template {unknown[]} Args
+     * @template Result
+     * @param {(...args: Args) => Result} callback
+     * @param {Args} args
+     * @returns {Result | undefined} Undefined when the callback threw.
+     */
     const callSafely = (callback, ...args) => {
       try {
         return callback(...args);
@@ -6174,8 +9139,11 @@ const _NetworkPlus = (function () {
       }
     };
 
+    /** @param {NetworkPlus.RequestRow} row */
     const rowIsEligible = (row) => callSafely(config.isEligible, row) === true;
+    /** @param {NetworkPlus.RequestRow} row */
     const rowIsCached = (row) => callSafely(isCached, row) === true;
+    /** @param {NetworkPlus.RequestRow} row */
     const existingPromiseFor = (row) => callSafely(getExistingPromise, row);
 
     const isIdle = () =>
@@ -6204,6 +9172,7 @@ const _NetworkPlus = (function () {
         remainingStorage >= AUTOMATIC_RESPONSE_PREFETCH_QUEUE_COMPACT_THRESHOLD &&
         queuedTombstones * 2 >= remainingStorage;
       if (!shouldCompactConsumedPrefix && !shouldCompactTombstones) return;
+      /** @type {NetworkPlus.PrefetchQueueEntry[]} */
       const compacted = [];
       for (let index = queueHead; index < queue.length; index++) {
         const entry = queue[index];
@@ -6214,6 +9183,7 @@ const _NetworkPlus = (function () {
       queuedTombstones = 0;
     };
 
+    /** @param {NetworkPlus.RequestRow} row */
     const detachQueuedRow = (row) => {
       const entry = queuedRows.get(row);
       if (!entry) return false;
@@ -6265,6 +9235,10 @@ const _NetworkPlus = (function () {
       }
     };
 
+    /**
+     * @param {NetworkPlus.RequestRow} row
+     * @param {unknown} error
+     */
     const queueFailureSummary = (row, error) => {
       if (callSafely(shouldReportFailure, row, error) !== true) return;
       const startsWindow = pendingFailureRows.size === 0;
@@ -6277,8 +9251,15 @@ const _NetworkPlus = (function () {
       failureDebounceTimer = setTimeout(flushFailureSummary, failureDebounceMs);
     };
 
+    /** @type {() => void} */
     let drain;
 
+    /**
+     * @param {NetworkPlus.RequestRow} row
+     * @param {NetworkPlus.PrefetchLoad} record
+     * @param {unknown} error
+     * @param {unknown} result
+     */
     const settleObservedForeground = (row, record, error, result) => {
       if (observedForegroundRows.get(row) !== record) return;
       observedForegroundRows.delete(row);
@@ -6290,17 +9271,27 @@ const _NetworkPlus = (function () {
       resolveIdleWaiters();
     };
 
+    /**
+     * @param {NetworkPlus.RequestRow} row
+     * @param {Promise<unknown>} promise
+     */
     const observeForegroundPromise = (row, promise) => {
       const record = { canceled: false };
       observedForegroundRows.set(row, record);
       Promise.resolve(promise)
         .then(
           (result) => settleObservedForeground(row, record, null, result),
-          (error) => settleObservedForeground(row, record, error, undefined),
+          (/** @type {unknown} */ error) => settleObservedForeground(row, record, error, undefined),
         )
         .catch(reportInternalError);
     };
 
+    /**
+     * @param {NetworkPlus.RequestRow} row
+     * @param {NetworkPlus.PrefetchLoad} record
+     * @param {unknown} error
+     * @param {unknown} result
+     */
     const settleBackground = (row, record, error, result) => {
       if (backgroundRows.get(row) !== record) return;
       backgroundRows.delete(row);
@@ -6313,6 +9304,7 @@ const _NetworkPlus = (function () {
       resolveIdleWaiters();
     };
 
+    /** @param {NetworkPlus.RequestRow} row */
     const startBackground = (row) => {
       const record = { canceled: false };
       backgroundRows.set(row, record);
@@ -6326,7 +9318,7 @@ const _NetworkPlus = (function () {
       Promise.resolve(pending)
         .then(
           (result) => settleBackground(row, record, null, result),
-          (error) => settleBackground(row, record, error, undefined),
+          (/** @type {unknown} */ error) => settleBackground(row, record, error, undefined),
         )
         .catch(reportInternalError);
     };
@@ -6353,6 +9345,7 @@ const _NetworkPlus = (function () {
       }
     };
 
+    /** @param {NetworkPlus.RequestRow} row */
     const enqueue = (row) => {
       if (
         !row ||
@@ -6376,6 +9369,10 @@ const _NetworkPlus = (function () {
       return true;
     };
 
+    /**
+     * @param {NetworkPlus.RequestRow} row
+     * @param {Promise<unknown>} promise
+     */
     const observeForeground = (row, promise) => {
       if (!row || !promise || backgroundRows.has(row) || observedForegroundRows.has(row)) {
         return false;
@@ -6387,6 +9384,7 @@ const _NetworkPlus = (function () {
       return true;
     };
 
+    /** @param {Iterable<NetworkPlus.RequestRow> | null | undefined} rows */
     const cancelRows = (rows) => {
       for (const row of rows || []) {
         detachQueuedRow(row);
@@ -6402,6 +9400,7 @@ const _NetworkPlus = (function () {
       resolveIdleWaiters();
     };
 
+    /** @param {Iterable<NetworkPlus.RequestRow> | null | undefined} rows */
     const resumeRows = (rows) => {
       for (const row of rows || []) {
         const backgroundRecord = backgroundRows.get(row);
@@ -6419,12 +9418,14 @@ const _NetworkPlus = (function () {
       drain();
     };
 
+    /** @param {NetworkPlus.RequestRow} row */
     const markRecovered = (row) => {
       if (!pendingFailureRows.delete(row)) return false;
       if (pendingFailureRows.size === 0) resetFailureSummary();
       return true;
     };
 
+    /** @returns {Promise<void>} */
     const whenIdle = () => {
       if (isIdle()) return Promise.resolve();
       return new Promise((resolve) => idleWaiters.add(resolve));
@@ -6450,6 +9451,10 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {boolean} resetFailures
+   */
   function cancelAutomaticResponsePrefetchRows(rows, resetFailures) {
     const scheduler = state.automaticResponsePrefetchScheduler;
     if (!scheduler) return;
@@ -6457,7 +9462,9 @@ const _NetworkPlus = (function () {
     if (resetFailures) scheduler.resetFailureSummary();
   }
 
+  /** @returns {void} */
   function loadRetentionSetting() {
+    /** @type {unknown} */
     let parsed = null;
     let parseWarning = '';
     try {
@@ -6472,6 +9479,7 @@ const _NetworkPlus = (function () {
     state.retention.settingWarning = parseWarning || normalized.warning;
   }
 
+  /** @returns {boolean} Whether the setting was stored. */
   function saveRetentionSetting() {
     try {
       localStorage.setItem(
@@ -6489,6 +9497,12 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {string} action What happened, in English.
+   * @param {NetworkPlus.RetentionTotals} retention
+   * @param {NetworkPlus.CaptureSource} [source]
+   * @returns {string}
+   */
   function formatRetentionSummary(action, retention, source) {
     if (source === 'import') {
       return uiTextFormat('importRetentionSummary', {
@@ -6506,10 +9520,19 @@ const _NetworkPlus = (function () {
         retention.truncatedBodies + ' previews truncated.';
   }
 
+  /**
+   * @param {string} action
+   * @param {NetworkPlus.CaptureSource} [source]
+   */
   function queueRetentionSummary(action, source) {
     queueRetentionAnnouncement(formatRetentionSummary(action, state.retention, source));
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {NetworkPlus.ResponseContentState} nextState
+   * @param {boolean} countEviction
+   */
   function releaseResponseContent(row, nextState, countEviction) {
     const cachedBytes = state.retention.responseCacheRows.get(row) || 0;
     if (cachedBytes > 0 || state.retention.responseCacheRows.has(row)) {
@@ -6529,11 +9552,17 @@ const _NetworkPlus = (function () {
   // The search memo must not keep a released body reachable while the panel
   // is hidden and no refresh runs. The row's painted matches are checked at
   // the next refresh instead.
+  /** @param {NetworkPlus.RequestRow} row */
   function forgetSearchAnswers(row) {
     const search = state.search;
     if (search.matchMemo && search.matchMemo.rows.delete(row)) search.repaintCandidates.add(row);
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {NetworkPlus.ResponsePayload} payload
+   * @returns {NetworkPlus.RequestRow}
+   */
   function admitResponsePayload(row, payload) {
     if (!row || row._retentionDisposed) {
       throw new Error('Response content arrived after its request was evicted');
@@ -6587,13 +9616,18 @@ const _NetworkPlus = (function () {
     return row;
   }
 
+  /** @param {NetworkPlus.RequestRow} row */
   function touchResponseCacheRow(row) {
     if (!state.retention.responseCacheRows.has(row)) return;
-    const bytes = state.retention.responseCacheRows.get(row);
+    const bytes = /** @type {number} */ (state.retention.responseCacheRows.get(row));
     state.retention.responseCacheRows.delete(row);
     state.retention.responseCacheRows.set(row, bytes);
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} evictedRows
+   * @param {boolean} countRetention
+   */
   function cleanupEvictedRowReferences(evictedRows, countRetention) {
     if (!evictedRows || evictedRows.length === 0) return;
     cancelAutomaticResponsePrefetchRows(evictedRows, false);
@@ -6638,6 +9672,7 @@ const _NetworkPlus = (function () {
     for (const renderedRow of renderedRows) {
       if (evictedRowIds.has(renderedRow.dataset.rowId)) renderedRow.remove();
     }
+    evictGridWindowRows(evictedSet);
 
     let detailsWereCleared = false;
     for (const row of evictedRows) {
@@ -6680,6 +9715,10 @@ const _NetworkPlus = (function () {
     updateRetentionStatus();
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {boolean} countRetention
+   */
   function removeRowsFromState(rows, countRetention) {
     const removedSet = new Set(rows || []);
     if (removedSet.size === 0) return;
@@ -6698,6 +9737,10 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {NetworkPlus.CaptureSource | 'settings'} source
+   */
   function normalizeIncomingResponseContent(rows, source) {
     for (const row of rows) {
       if (!isRetainedRow(row, state.retainedRows)) continue;
@@ -6714,13 +9757,28 @@ const _NetworkPlus = (function () {
         try {
           admitResponsePayload(row, payload);
         } catch (error) {
-          row.responseContentError = error;
+          row.responseContentError = /** @type {Error} */ (error);
         }
       }
       if (source === 'import' || source === 'sample') row._reqObj = null;
     }
   }
 
+  /**
+   * @overload
+   * @param {[]} rows With no new rows, it applies changed limits to the rows that are there.
+   * @param {'settings'} source
+   * @returns {NetworkPlus.RequestRow[]}
+   *
+   * @overload
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {NetworkPlus.CaptureSource} source
+   * @returns {NetworkPlus.RequestRow[]} The given rows that were kept.
+   *
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {NetworkPlus.CaptureSource} source Also 'settings', but then there are no rows to mark.
+   * @returns {NetworkPlus.RequestRow[]}
+   */
   function addRowsWithRetention(rows, source) {
     const incomingRows = rows || [];
     const captureSource = ['sample', 'import', 'live'].includes(source) ? source : 'live';
@@ -6750,12 +9808,14 @@ const _NetworkPlus = (function () {
     return retainedIncomingRows;
   }
 
+  /** @returns {void} */
   function cancelPendingLiveCommitTimer() {
     if (pendingLiveCommitTimer === null) return;
     clearTimeout(pendingLiveCommitTimer);
     pendingLiveCommitTimer = null;
   }
 
+  /** @returns {void} */
   function armPendingLiveCommitTimer() {
     if (pendingLiveCommitTimer !== null) return;
     pendingLiveCommitTimer = setTimeout(() => {
@@ -6764,6 +9824,7 @@ const _NetworkPlus = (function () {
     }, LIVE_COMMIT_MAX_WAIT_MS);
   }
 
+  /** @returns {NetworkPlus.RequestRow[]} The queued rows that were kept. */
   function commitPendingLiveRows() {
     cancelPendingLiveCommitTimer();
     const queuedRows = state.pendingLiveRows.splice(0, state.pendingLiveRows.length);
@@ -6778,7 +9839,9 @@ const _NetworkPlus = (function () {
     return liveRows;
   }
 
+  /** @param {() => void} render */
   function scheduleCaptureRender(render) {
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
     let rendered = false;
     const renderOnce = () => {
@@ -6804,6 +9867,7 @@ const _NetworkPlus = (function () {
     updateFallback();
   }
 
+  /** @param {number} skippedCount */
   function recordSkippedImportRows(skippedCount) {
     if (!Number.isInteger(skippedCount) || skippedCount <= 0) return;
     state.nextId += skippedCount;
@@ -6812,22 +9876,28 @@ const _NetworkPlus = (function () {
     queueRetentionSummary(skippedCount + ' imported requests skipped by the retention limit', 'import');
   }
 
+  /** @returns {void} */
   function clearStoredRows() {
     state.search.fullResponses?.controller.abort();
     state.search.fullResponses = null;
+    state.search.failedKey = null;
     removeRowsFromState(state.rows.slice(), false);
     state.filteredRows = [];
     state.requestScopeRows = null;
     state.visibleBytes = 0;
   }
 
+  /**
+   * @param {boolean} searchPanelVisible
+   * @returns {NetworkPlus.ClearUndoSnapshot}
+   */
   function createClearUndoSnapshot(searchPanelVisible) {
     const rows = state.rows.slice();
     const currentSearchRow =
       state.search.currentIndex >= 0 && state.search.currentIndex < state.search.matches.length
         ? state.search.matches[state.search.currentIndex]
         : null;
-    const searchPerKeywordCurrentRows = Array.from(
+    const searchPerKeywordCurrentRows = /** @type {[number, NetworkPlus.RequestRow][]} */ (Array.from(
       state.search.perKeyword,
       ([keywordIndex, keywordState]) => [
         keywordIndex,
@@ -6835,7 +9905,7 @@ const _NetworkPlus = (function () {
           ? keywordState.matches[keywordState.currentIndex]
           : null,
       ],
-    ).filter((entry) => entry[1]);
+    ).filter((entry) => entry[1]));
     return {
       rows,
       originalCount: rows.length,
@@ -6875,6 +9945,7 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /** @returns {void} */
   function detachStoredRowsForClearUndo() {
     state.search.fullResponses?.controller.abort();
     state.search.fullResponses = null;
@@ -6887,6 +9958,7 @@ const _NetworkPlus = (function () {
     if (state.sampleCaptureActive) exitSampleCaptureMode();
   }
 
+  /** @returns {void} */
   function updateClearUndoAction() {
     const button = $('#undoClearBtn');
     if (!button) return;
@@ -6908,6 +9980,10 @@ const _NetworkPlus = (function () {
       : '';
   }
 
+  /**
+   * @param {NetworkPlus.ClearUndoAction} action
+   * @returns {NetworkPlus.ConsumedClearUndo | null} Null when there is no snapshot, or the action keeps it.
+   */
   function consumeClearUndoSnapshot(action) {
     const snapshot = state.clearUndoSnapshot;
     const transition = planClearUndoAction(snapshot, action);
@@ -6920,15 +9996,23 @@ const _NetworkPlus = (function () {
       clearUndoTimer = null;
     }
     updateClearUndoAction();
-    return { snapshot, disposition: transition.disposition, undoHadFocus };
+    return /** @type {NetworkPlus.ConsumedClearUndo} */ (
+      { snapshot, disposition: transition.disposition, undoHadFocus }
+    );
   }
 
+  /** @param {NetworkPlus.ConsumedClearUndo | null} consumed */
   function focusClearAfterUndoUnavailable(consumed) {
     if (!consumed || !consumed.undoHadFocus) return;
     const clearButton = $('#clearBtn');
     if (clearButton) clearButton.focus({ preventScroll: true });
   }
 
+  /**
+   * @param {NetworkPlus.ClearUndoAction} action
+   * @param {string} [statusMessage]
+   * @returns {boolean} Whether a snapshot was dropped.
+   */
   function disposeClearUndoSnapshot(action, statusMessage) {
     const consumed = consumeClearUndoSnapshot(action);
     if (!consumed || consumed.disposition !== 'dispose') return false;
@@ -6941,6 +10025,10 @@ const _NetworkPlus = (function () {
     return true;
   }
 
+  /**
+   * @param {NetworkPlus.ClearUndoSnapshot} snapshot
+   * @returns {boolean} Whether Undo is offered.
+   */
   function armClearUndoSnapshot(snapshot) {
     if (!snapshot || snapshot.rows.length === 0) return false;
     state.clearUndoSnapshot = snapshot;
@@ -6962,6 +10050,7 @@ const _NetworkPlus = (function () {
     return true;
   }
 
+  /** @returns {void} */
   function reconcileClearUndoAfterRetentionPressure() {
     const snapshot = state.clearUndoSnapshot;
     if (!snapshot) return;
@@ -6982,9 +10071,15 @@ const _NetworkPlus = (function () {
   // string preference (theme, language): extension storage first, panel
   // localStorage as the fallback, 'system' as the default, and the named
   // wrappers keep the public (and tested) API stable.
+  /**
+   * @param {string} key
+   * @param {string} label The name of the preference in warnings.
+   * @param {NetworkPlus.StoredPrefCallback} cb
+   */
   function loadStoredPref(key, label, cb) {
     let called = false;
     let fallbackAttempted = false;
+    /** @type {NetworkPlus.StoredPrefCallback} */
     const done = (v, warn) => {
       if (called) return;
       called = true;
@@ -7022,10 +10117,16 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {string} key
+   * @param {string} label The name of the preference in warnings.
+   * @param {string} v
+   */
   function saveStoredPref(key, label, v) {
     let saved = false;
     let fallbackAttempted = false;
     try {
+      /** @type {Record<string, string>} */
       const data = {};
       data[key] = v;
       chrome.storage.local.set(data, () => {
@@ -7055,6 +10156,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @param {NetworkPlus.StoredPrefCallback} cb */
   function loadThemePref(cb) {
     loadStoredPref(THEME_KEY, 'Theme', cb);
   }
@@ -7062,9 +10164,11 @@ const _NetworkPlus = (function () {
   // Search preferences persist like the theme: booleans only, never keyword
   // text (see normalizeSearchPrefs). Failures fall back to defaults silently —
   // preferences are a convenience, not data.
+  /** @param {(prefs: NetworkPlus.SearchPrefs) => void} cb */
   function loadSearchPrefs(cb) {
     // Deliver asynchronously even if the storage backend calls back
     // synchronously, so init-order assumptions cannot break.
+    /** @param {unknown} value */
     const deliver = (value) => queueMicrotask(() => cb(normalizeSearchPrefs(value)));
     try {
       chrome.storage.local.get([SEARCH_PREFS_KEY], (obj) => {
@@ -7076,6 +10180,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @param {NetworkPlus.SearchPrefs} prefs */
   function saveSearchPrefs(prefs) {
     try {
       chrome.storage.local.set({ [SEARCH_PREFS_KEY]: normalizeSearchPrefs(prefs) }, () => {
@@ -7086,6 +10191,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @returns {NetworkPlus.SearchPrefs} */
   function currentSearchPrefs() {
     return {
       scope: { ...state.search.scope },
@@ -7094,19 +10200,24 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /** @param {string} v */
   function saveThemePref(v) {
     saveStoredPref(THEME_KEY, 'Theme', v);
   }
 
   // The stored theme applies quietly when the panel opens; a choice in
   // Settings, or one made in the other page, is announced.
+  /**
+   * @param {unknown} pref
+   * @param {boolean} [announce]
+   */
   function applyTheme(pref, announce = true) {
     const html = document.documentElement;
     html.removeAttribute('data-theme');
     if (pref === 'light') html.setAttribute('data-theme', 'light');
     if (pref === 'dark') html.setAttribute('data-theme', 'dark');
     const select = $('#themeSelect');
-    if (select) select.value = THEMES.includes(pref) ? pref : 'system';
+    if (select) select.value = THEMES.includes(pref) ? /** @type {string} */ (pref) : 'system';
     if (announce) setStatus(uiTextFormat('statusThemeApplied', { theme: pref }));
   }
 
@@ -7117,26 +10228,40 @@ const _NetworkPlus = (function () {
   // the panel grows; Standard and Compact fix the layout whatever the height.
   // The choice persists like the theme. Compact only tightens vertical space:
   // every control keeps its 24px target and focus ring, and nothing moves.
+  /**
+   * @param {unknown} value
+   * @returns {NetworkPlus.DensityPref}
+   */
   function normalizeDensityPref(value) {
-    return DENSITIES.includes(value) ? value : 'auto';
+    return DENSITIES.includes(value) ? /** @type {NetworkPlus.DensityPref} */ (value) : 'auto';
   }
 
+  /**
+   * @param {unknown} pref
+   * @param {unknown} isShortPanel Only true counts as short.
+   * @returns {boolean}
+   */
   function resolveCompactDensity(pref, isShortPanel) {
     const density = normalizeDensityPref(pref);
     return density === 'compact' || (density === 'auto' && isShortPanel === true);
   }
 
+  /** @param {NetworkPlus.StoredPrefCallback} cb */
   function loadDensityPref(cb) {
     loadStoredPref(DENSITY_KEY, 'Density', cb);
   }
 
+  /** @param {string} v */
   function saveDensityPref(v) {
     saveStoredPref(DENSITY_KEY, 'Density', v);
   }
 
+  /** @type {NetworkPlus.DensityPref} */
   let densityPref = 'auto';
+  /** @type {MediaQueryList | null} */
   let shortPanelQuery = null;
 
+  /** @returns {void} */
   function syncDensity() {
     const isShortPanel = Boolean(shortPanelQuery && shortPanelQuery.matches);
     if (resolveCompactDensity(densityPref, isShortPanel)) {
@@ -7144,8 +10269,10 @@ const _NetworkPlus = (function () {
     } else {
       document.documentElement.removeAttribute('data-density');
     }
+    syncGridWindow(true);
   }
 
+  /** @param {unknown} pref */
   function applyDensity(pref) {
     densityPref = normalizeDensityPref(pref);
     const select = $('#densitySelect');
@@ -7155,6 +10282,7 @@ const _NetworkPlus = (function () {
 
   // Without matchMedia the panel never counts as short, so Auto stays
   // Standard; a fixed Compact still applies.
+  /** @returns {void} */
   function watchShortPanel() {
     const matchMediaApi = getMatchMediaApi();
     if (!matchMediaApi) return;
@@ -7174,14 +10302,20 @@ const _NetworkPlus = (function () {
   // The language preference persists exactly like the theme through the
   // shared loadStoredPref/saveStoredPref machinery. Only explanations and
   // guide dialogs translate — control labels stay English by design.
+  /** @param {NetworkPlus.StoredPrefCallback} cb */
   function loadLangPref(cb) {
     loadStoredPref(LANG_KEY, 'Language', cb);
   }
 
+  /** @param {string} v */
   function saveLangPref(v) {
     saveStoredPref(LANG_KEY, 'Language', v);
   }
 
+  /**
+   * @param {unknown} pref
+   * @returns {'en' | 'ja'}
+   */
   function resolveLanguage(pref) {
     if (pref === 'en' || pref === 'ja') return pref;
     const nav =
@@ -7890,16 +11024,16 @@ const _NetworkPlus = (function () {
       ja: 'ブラウザから結果を確認できませんでした。再試行する前に送信先を確認してください',
     },
     dataSafetyWarnRedacts: {
-      en: 'Sanitized output redacts every URL query and form-like fragment value, both URL userinfo components, Cookie values, and every header value outside a small structural allowlist.',
-      ja: 'サニタイズ済み出力では、URL クエリとフォーム形式のフラグメント値、URL のユーザー情報 2 要素、Cookie 値、そして小さな構造的許可リスト外のすべてのヘッダー値が伏せ字化されます。',
+      en: 'Sanitized output redacts secret-shaped values wherever they appear, URL query values other than request settings such as api-version, form-like fragment values, both URL userinfo components, Cookie values, and every header value outside a small structural and diagnostic allowlist.',
+      ja: 'サニタイズ済み出力では、場所を問わず秘密らしい形の値、api-version などのリクエスト設定を除く URL クエリ値、フォーム形式のフラグメント値、URL のユーザー情報 2 要素、Cookie 値、そして構造・診断用の小さな許可リスト外のすべてのヘッダー値が伏せ字化されます。',
     },
     dataSafetyWarnExposeTitle: {
       en: 'Full output bypasses those protections and can expose:',
       ja: '完全出力はこれらの保護を通らず、次を露出させる可能性があります:',
     },
     dataSafetyWarnExposeHeaders: {
-      en: 'Authorization, proxy authorization, custom, security, trace, request-ID, and client-certificate headers',
-      ja: 'Authorization・プロキシ認証・カスタム・セキュリティ・トレース・リクエスト ID・クライアント証明書の各ヘッダー',
+      en: 'Authorization, proxy authorization, custom, security, and client-certificate headers',
+      ja: 'Authorization・プロキシ認証・カスタム・セキュリティ・クライアント証明書の各ヘッダー',
     },
     dataSafetyWarnExposeCookies: {
       en: 'Cookie and Set-Cookie values',
@@ -8328,6 +11462,10 @@ const _NetworkPlus = (function () {
     reasonImportNoContent: {
       en: IMPORT_BODY_MISSING_REASON,
       ja: 'インポートした HAR にレスポンス内容も明示的なボディサイズ 0 も含まれていません。',
+    },
+    reasonSazNoResponse: {
+      en: SAZ_RESPONSE_MISSING_REASON,
+      ja: 'この SAZ には、このリクエストに対するレスポンスが記録されていません。',
     },
     reasonBodyRetrievalFailed: {
       en: BODY_RETRIEVAL_FAILED_REASON,
@@ -9697,6 +12835,340 @@ const _NetworkPlus = (function () {
       en: 'Network+ opened in a browser tab; DevTools stayed put — undock it into its own window to have it minimized automatically.',
       ja: 'Network+ をブラウザータブで開きました。DevTools は元の位置にあります。独立したウィンドウにすると、自動で最小化できます。',
     },
+    // Diagnosis findings: one cause and one next step per ID in diagnostics.js.
+    // The label in front hedges, so a cause is a plain phrase.
+    diagnosisRegionLabel: {
+      en: 'Diagnosis',
+      ja: '診断',
+    },
+    diagnosisLikely: {
+      en: 'Likely cause',
+      ja: '可能性が高い原因',
+    },
+    diagnosisPossible: {
+      en: 'Possible cause',
+      ja: '考えられる原因',
+    },
+    diagnosisDnsLookup: {
+      en: 'the host name could not be resolved (DNS)',
+      ja: 'ホスト名の名前解決 (DNS) の失敗',
+    },
+    diagnosisDnsLookupHint: {
+      en: 'Check the host name for a typo, then the DNS server, VPN and hosts file of this device.',
+      ja: 'ホスト名の誤りと、この端末の DNS サーバー、VPN、hosts ファイルの設定を確認してください。',
+    },
+    diagnosisProxyAuthentication: {
+      en: 'the proxy asked for a sign-in',
+      ja: 'プロキシの認証要求',
+    },
+    diagnosisProxyAuthenticationHint: {
+      en: 'Check the proxy credentials, and whether this client can sign in to the proxy on its own.',
+      ja: 'プロキシの資格情報と、このクライアントがプロキシに自動で認証できるかを確認してください。',
+    },
+    diagnosisProxyTunnel: {
+      en: 'the proxy did not open a connection to this host',
+      ja: 'プロキシが接続先への中継を確立しなかったこと',
+    },
+    diagnosisProxyTunnelHint: {
+      en: 'Check whether the proxy allows this host and port, and look at the proxy log.',
+      ja: 'プロキシがこのホストとポートを許可しているかと、プロキシのログを確認してください。',
+    },
+    diagnosisProxyConnection: {
+      en: 'the proxy could not be reached or used',
+      ja: 'プロキシへの接続または設定の問題',
+    },
+    diagnosisProxyConnectionHint: {
+      en: 'Check the proxy address, the PAC file and whether the proxy is running.',
+      ja: 'プロキシのアドレス、PAC ファイル、プロキシの稼働状況を確認してください。',
+    },
+    diagnosisTlsCertificateDate: {
+      en: 'the server certificate is outside its validity period',
+      ja: 'サーバー証明書の有効期間外',
+    },
+    diagnosisTlsCertificateDateHint: {
+      en: 'Check the certificate expiry date and the clock of this device.',
+      ja: '証明書の有効期限と、この端末の時刻を確認してください。',
+    },
+    diagnosisTlsCertificateAuthority: {
+      en: 'the issuer of the server certificate is not trusted',
+      ja: 'サーバー証明書の発行元が信頼されていないこと',
+    },
+    diagnosisTlsCertificateAuthorityHint: {
+      en: 'Check for a self-signed certificate, a missing intermediate certificate, or a device that inspects TLS traffic.',
+      ja: '自己署名証明書、中間証明書の不足、TLS 通信を検査する機器の有無を確認してください。',
+    },
+    diagnosisTlsCertificateName: {
+      en: 'the server certificate is for another host name',
+      ja: 'サーバー証明書のホスト名の不一致',
+    },
+    diagnosisTlsCertificateNameHint: {
+      en: 'Compare the host name with the names in the certificate, and check that DNS points to the intended server.',
+      ja: 'ホスト名と証明書に記載された名前を比べ、DNS が意図したサーバーを指しているか確認してください。',
+    },
+    diagnosisTlsCertificate: {
+      en: 'the browser rejected the server certificate',
+      ja: 'ブラウザーによるサーバー証明書の拒否',
+    },
+    diagnosisTlsCertificateHint: {
+      en: 'Open the address in a tab and read the certificate details; the error code names the check that failed.',
+      ja: 'アドレスをタブで開いて証明書の詳細を確認してください。エラーコードが失敗した検証を示します。',
+    },
+    diagnosisTlsClientCertificate: {
+      en: 'the server asked for a client certificate',
+      ja: 'クライアント証明書の要求',
+    },
+    diagnosisTlsClientCertificateHint: {
+      en: 'Check that a valid client certificate is installed and that the browser may use it for this host.',
+      ja: '有効なクライアント証明書があるかと、このホストで使用できる設定かを確認してください。',
+    },
+    diagnosisTlsHandshake: {
+      en: 'the TLS handshake failed',
+      ja: 'TLS ハンドシェイクの失敗',
+    },
+    diagnosisTlsHandshakeHint: {
+      en: 'Check the TLS versions and cipher suites of the server, and any device that inspects TLS traffic.',
+      ja: 'サーバーの TLS バージョンと暗号スイート、TLS 通信を検査する機器の有無を確認してください。',
+    },
+    diagnosisBlockedByClient: {
+      en: 'an extension or the browser blocked the request',
+      ja: '拡張機能またはブラウザーによるブロック',
+    },
+    diagnosisBlockedByClientHint: {
+      en: 'Try again with ad blockers and privacy extensions turned off for this site.',
+      ja: '広告ブロッカーやプライバシー系の拡張機能をこのサイトで無効にして、再度試してください。',
+    },
+    diagnosisBlockedByPolicy: {
+      en: 'an administrator policy blocked the request',
+      ja: '管理者ポリシーによるブロック',
+    },
+    diagnosisBlockedByPolicyHint: {
+      en: 'Look at the browser policies (chrome://policy or edge://policy) and ask the administrator.',
+      ja: 'ブラウザーのポリシー (chrome://policy または edge://policy) を確認し、管理者に問い合わせてください。',
+    },
+    diagnosisBlockedByResponse: {
+      en: 'a cross-origin policy blocked the response',
+      ja: 'クロスオリジンポリシーによるレスポンスのブロック',
+    },
+    diagnosisBlockedByResponseHint: {
+      en: 'Check the Cross-Origin-Resource-Policy and Cross-Origin-Embedder-Policy headers and the content type.',
+      ja: 'Cross-Origin-Resource-Policy、Cross-Origin-Embedder-Policy ヘッダーとコンテンツ種別を確認してください。',
+    },
+    diagnosisTimeoutConnection: {
+      en: 'the connection timed out',
+      ja: '接続のタイムアウト',
+    },
+    diagnosisTimeoutConnectionHint: {
+      en: 'Check that the server is running, and that a firewall, VPN or route does not drop the traffic.',
+      ja: 'サーバーの稼働状況と、ファイアウォール、VPN、経路で通信が破棄されていないかを確認してください。',
+    },
+    diagnosisConnectionRefused: {
+      en: 'nothing accepted the connection on this port',
+      ja: '接続先ポートでの接続拒否',
+    },
+    diagnosisConnectionRefusedHint: {
+      en: 'Check that the service is running and listens on this port.',
+      ja: 'サービスが稼働し、このポートで待ち受けているかを確認してください。',
+    },
+    diagnosisConnectionDropped: {
+      en: 'the connection closed before the response was complete',
+      ja: 'レスポンス完了前の接続切断',
+    },
+    diagnosisConnectionDroppedHint: {
+      en: 'Check the server log for a crash or restart, and any load balancer or firewall on the way.',
+      ja: 'サーバーの異常終了や再起動の有無と、経路上のロードバランサーやファイアウォールを確認してください。',
+    },
+    diagnosisConnectionFailed: {
+      en: 'the server could not be reached',
+      ja: 'サーバーに到達できなかったこと',
+    },
+    diagnosisConnectionFailedHint: {
+      en: 'Check the address, the route to it, the VPN and the firewall.',
+      ja: 'アドレス、経路、VPN、ファイアウォールを確認してください。',
+    },
+    diagnosisOffline: {
+      en: 'this device had no network connection',
+      ja: 'この端末のネットワーク未接続',
+    },
+    diagnosisOfflineHint: {
+      en: 'Check the network connection, then send the request again.',
+      ja: 'ネットワーク接続を確認してから、再度送信してください。',
+    },
+    diagnosisNetworkChanged: {
+      en: 'the network changed during the request',
+      ja: '通信中のネットワークの切り替わり',
+    },
+    diagnosisNetworkChangedHint: {
+      en: 'Send the request again; a VPN or Wi-Fi switch can interrupt it.',
+      ja: '再度送信してください。VPN や Wi-Fi の切り替えで通信が中断されることがあります。',
+    },
+    diagnosisProtocolError: {
+      en: 'an HTTP/2 or HTTP/3 protocol error',
+      ja: 'HTTP/2 または HTTP/3 のプロトコルエラー',
+    },
+    diagnosisProtocolErrorHint: {
+      en: 'Check the server or load balancer log, and compare with HTTP/1.1.',
+      ja: 'サーバーやロードバランサーのログを確認し、HTTP/1.1 での結果と比べてください。',
+    },
+    diagnosisRedirectLoop: {
+      en: 'the redirects form a loop',
+      ja: 'リダイレクトのループ',
+    },
+    diagnosisRedirectLoopHint: {
+      en: 'Follow the redirects in the list; check cookies and the HTTP to HTTPS rules on both ends.',
+      ja: '一覧でリダイレクトをたどり、Cookie と、双方の HTTP から HTTPS への転送設定を確認してください。',
+    },
+    diagnosisProxyResponse: {
+      en: 'a proxy answered instead of the server',
+      ja: 'サーバーではなくプロキシからの応答',
+    },
+    diagnosisProxyResponseHint: {
+      en: 'Read the response body and the proxy log before you look at the server.',
+      ja: 'サーバーを調べる前に、レスポンス本文とプロキシのログを確認してください。',
+    },
+    diagnosisCaptivePortal: {
+      en: 'the network asks for a sign-in first',
+      ja: 'ネットワーク側のログイン要求',
+    },
+    diagnosisCaptivePortalHint: {
+      en: 'Open any page in a tab and complete the sign-in of the Wi-Fi or guest network.',
+      ja: '任意のページをタブで開き、Wi-Fi やゲストネットワークのログインを完了してください。',
+    },
+    diagnosisCorsBlocked: {
+      en: 'the response does not allow this origin (CORS)',
+      ja: 'レスポンスがこのオリジンを許可していないこと (CORS)',
+    },
+    diagnosisCorsBlockedHint: {
+      en: 'Compare the Origin request header with Access-Control-Allow-Origin in the response.',
+      ja: 'リクエストの Origin と、レスポンスの Access-Control-Allow-Origin を比べてください。',
+    },
+    diagnosisCorsPreflight: {
+      en: 'the server did not accept the CORS preflight',
+      ja: 'サーバーが CORS プリフライトを受け付けなかったこと',
+    },
+    diagnosisCorsPreflightHint: {
+      en: 'Check that the server answers OPTIONS with a 2xx status, without a sign-in or a redirect.',
+      ja: 'サーバーが OPTIONS に認証やリダイレクトなしで 2xx を返すか確認してください。',
+    },
+    diagnosisTimeoutGateway: {
+      en: 'the server behind the gateway did not answer in time',
+      ja: 'ゲートウェイの背後にあるサーバーの応答時間切れ',
+    },
+    diagnosisTimeoutGatewayHint: {
+      en: 'Check the load and the slow operations of the server behind the gateway, then the gateway time limit.',
+      ja: '背後のサーバーの負荷と時間のかかる処理を確認し、次にゲートウェイの制限時間を確認してください。',
+    },
+    diagnosisTimeoutRequest: {
+      en: 'the server gave up waiting for the request',
+      ja: 'サーバー側でのリクエスト受信の時間切れ',
+    },
+    diagnosisTimeoutRequestHint: {
+      en: 'Check the upload size and the speed of the connection.',
+      ja: '送信データの大きさと回線の速度を確認してください。',
+    },
+    diagnosisTimeoutClient: {
+      en: 'the page gave up before an answer arrived',
+      ja: '応答待ち中のページ側での中止 (時間切れなど)',
+    },
+    diagnosisTimeoutClientHint: {
+      en: 'Look for a time limit or an abort in the page script, and find out why the server is slow. Leaving the page looks the same.',
+      ja: 'ページのスクリプトの制限時間や中止処理と、サーバーの応答が遅い理由を確認してください。ページの移動でも同じ結果になります。',
+    },
+    diagnosisServerError: {
+      en: 'an error inside the server application',
+      ja: 'サーバーアプリケーション内部のエラー',
+    },
+    diagnosisServerErrorHint: {
+      en: 'Look at the server log for this time; the response body may name the error.',
+      ja: 'この時刻のサーバーログを確認してください。レスポンス本文にエラー内容が含まれることもあります。',
+    },
+    diagnosisServerBadGateway: {
+      en: 'the gateway got no usable answer from the server behind it',
+      ja: 'ゲートウェイの背後にあるサーバーからの応答不良',
+    },
+    diagnosisServerBadGatewayHint: {
+      en: 'Check that the server behind the gateway is running and reachable from it.',
+      ja: '背後のサーバーが稼働しており、ゲートウェイから到達できるかを確認してください。',
+    },
+    diagnosisServerUnavailable: {
+      en: 'the service is overloaded or under maintenance',
+      ja: 'サービスの過負荷またはメンテナンス',
+    },
+    diagnosisServerUnavailableHint: {
+      en: 'Check the service status and its capacity. Retry-After, when present, says when to try again.',
+      ja: 'サービスの稼働状況と処理能力を確認してください。Retry-After があれば再試行の目安になります。',
+    },
+    diagnosisRateLimited: {
+      en: 'too many requests in a short time (rate limit)',
+      ja: '短時間のリクエスト過多 (レート制限)',
+    },
+    diagnosisRateLimitedHint: {
+      en: 'Send fewer requests, and wait as long as Retry-After says when it is present.',
+      ja: 'リクエストの頻度を下げ、Retry-After があればその時間だけ待ってください。',
+    },
+    diagnosisAuthRequired: {
+      en: 'the request was not signed in, or its credentials were rejected',
+      ja: '未認証、または資格情報の拒否',
+    },
+    diagnosisAuthRequiredHint: {
+      en: 'Check that the token or cookie is sent and has not expired.',
+      ja: 'トークンや Cookie が送信されているかと、有効期限を確認してください。',
+    },
+    diagnosisAccessDenied: {
+      en: 'no permission for this resource',
+      ja: 'リソースへのアクセス権限の不足',
+    },
+    diagnosisAccessDeniedHint: {
+      en: 'Check the permissions of the account. A firewall or a CSRF check can answer 403 too.',
+      ja: 'アカウントの権限を確認してください。ファイアウォールや CSRF 対策が 403 を返す場合もあります。',
+    },
+    diagnosisAuthRedirect: {
+      en: 'a sign-in is needed, so the server sent the page to a sign-in page',
+      ja: 'サインインが必要なため、サインインページへ転送されたこと',
+    },
+    diagnosisAuthRedirectHint: {
+      en: 'This is normal for a first visit. After a sign-in, check that the session cookie is saved and sent.',
+      ja: '初回アクセスでは通常の動作です。サインイン後にも起きる場合は、セッション Cookie の保存と送信を確認してください。',
+    },
+    diagnosisAuthRedirectApi: {
+      en: 'the session is missing or expired, so the server sent an API call to a sign-in page',
+      ja: 'セッションがないか期限切れのため、API 呼び出しがサインインページへ転送されたこと',
+    },
+    diagnosisAuthRedirectApiHint: {
+      en: 'Sign in again. Scripts usually cannot use a sign-in page, so a 401 from the API is easier to handle.',
+      ja: '再度サインインしてください。スクリプトは通常サインインページを処理できないため、API 側では 401 を返すほうが扱いやすくなります。',
+    },
+    diagnosisAuthRedirectLoop: {
+      en: 'the sign-in does not last, so the page returns to it again and again',
+      ja: 'サインイン状態が保持されず、転送が繰り返されていること',
+    },
+    diagnosisAuthRedirectLoopHint: {
+      en: 'Check whether the session cookie is saved and sent (SameSite, Secure, Domain), and the clock of the server.',
+      ja: 'セッション Cookie の保存と送信 (SameSite、Secure、Domain) と、サーバーの時刻を確認してください。',
+    },
+    diagnosisSlowDns: {
+      en: 'a slow name lookup (DNS)',
+      ja: '名前解決 (DNS) の遅延',
+    },
+    diagnosisSlowDnsHint: {
+      en: 'Check the DNS server and the VPN of this device.',
+      ja: 'この端末の DNS サーバーと VPN を確認してください。',
+    },
+    diagnosisSlowConnect: {
+      en: 'a slow connection setup (TCP or TLS)',
+      ja: '接続確立 (TCP または TLS) の遅延',
+    },
+    diagnosisSlowConnectHint: {
+      en: 'Check the distance to the server, packet loss, and any proxy on the way.',
+      ja: 'サーバーまでの距離、パケット損失、経路上のプロキシを確認してください。',
+    },
+    diagnosisSlowServer: {
+      en: 'a slow answer from the server',
+      ja: 'サーバーの応答の遅延',
+    },
+    diagnosisSlowServerHint: {
+      en: 'Look at the server for slow queries or calls to other services in this time.',
+      ja: 'この時間帯のサーバーで、遅いクエリや他サービスの呼び出しがないか確認してください。',
+    },
     responseBodyIssueTitle: {
       en: 'Could not read the response body',
       ja: 'レスポンス本文を取得できませんでした',
@@ -10319,8 +13791,8 @@ const _NetworkPlus = (function () {
       ja: 'SAZ のレスポンス開始行が正しくありません。',
     },
     importReasonSazSessionsMissing: {
-      en: 'SAZ contains no complete HTTP sessions.',
-      ja: 'SAZ に完全な HTTP セッションがありません。',
+      en: 'SAZ contains no HTTP sessions.',
+      ja: 'SAZ に HTTP セッションがありません。',
     },
     importReasonTransferSuperseded: {
       en: 'The import transfer was superseded by a newer one.',
@@ -10470,17 +13942,28 @@ const _NetworkPlus = (function () {
       en: 'Could not load the WebSocket preference. Capture is off.',
       ja: 'WebSocketの記録設定を読み込めなかったため、記録はオフです。',
     },
+    statusSearchFailed: {
+      en: 'The search failed. Try a simpler pattern.',
+      ja: '検索に失敗しました。より単純なパターンで試してください。',
+    },
     statusWsCapturePrefNotSaved: {
       en: 'Could not save the WebSocket preference for the next session.',
       ja: '次回のためのWebSocket記録設定を保存できませんでした。',
     },
   };
 
+  /** @typedef {keyof typeof UI_TEXT} UiTextKey */
+
+  /** @type {'en' | 'ja'} */
   let activeLanguage = 'en';
 
   // Resolves a dictionary key for strings the panel composes in JavaScript
   // (empty states, timing guidance, body-unavailability reasons). Falls back
   // to the English entry so a stale activeLanguage can never blank the UI.
+  /**
+   * @param {UiTextKey} key
+   * @returns {string}
+   */
   function uiText(key) {
     const entry = UI_TEXT[key];
     if (!entry) return '';
@@ -10489,31 +13972,46 @@ const _NetworkPlus = (function () {
 
   // Fills {name} slots in a dictionary entry. Values (methods, labels, header
   // names) stay verbatim; only the frame around them translates.
+  /**
+   * @param {UiTextKey} key
+   * @param {Record<string, unknown>} [replacements]
+   * @returns {string}
+   */
   function uiTextFormat(key, replacements) {
     let text = uiText(key);
     for (const name of Object.keys(replacements || {})) {
       // split/join, not String.replace: capture-derived values (URL paths,
       // domains, cell values, header names) reach here, and $&, $`, $', $$ or
       // $<name> inside one would be read as a replacement pattern.
-      text = text.split('{' + name + '}').join(String(replacements[name]));
+      text = text.split('{' + name + '}').join(String(/** @type {Record<string, unknown>} */ (replacements)[name]));
     }
     return text;
   }
 
   // A count of one reads from the entry's "<key>One" form where English
   // needs a singular ("1 body unavailable"); other counts keep the entry.
+  /**
+   * @param {UiTextKey} key
+   * @param {number} count
+   * @param {Record<string, unknown>} [replacements]
+   * @returns {string}
+   */
   function uiTextCount(key, count, replacements) {
-    const singular = count === 1 && UI_TEXT[key + 'One'] ? key + 'One' : key;
+    const singular = /** @type {UiTextKey} */ (
+      count === 1 && UI_TEXT[/** @type {UiTextKey} */ (key + 'One')] ? key + 'One' : key
+    );
     return uiTextFormat(singular, { ...replacements, count });
   }
 
   // Rows keep their canonical English responseContentReason (it crosses the
   // mirror port and lands in exports); only these fixed reasons translate,
   // and only where they are rendered.
+  /** @type {Map<string, UiTextKey>} */
   const LOCALIZED_REASON_KEYS = new Map([
     [NAVIGATION_BODY_UNAVAILABLE_REASON, 'reasonNavigationBodyUnavailable'],
     [BODY_EVICTED_REASON, 'reasonBodyEvicted'],
     [IMPORT_BODY_MISSING_REASON, 'reasonImportNoContent'],
+    [SAZ_RESPONSE_MISSING_REASON, 'reasonSazNoResponse'],
     [BODY_RETRIEVAL_FAILED_REASON, 'reasonBodyRetrievalFailed'],
     [HAR_EXPLICIT_RESPONSE_REASON, 'reasonHarExplicitResponse'],
     [BODY_UNAVAILABLE_REASON, 'reasonBodyUnavailable'],
@@ -10525,6 +14023,10 @@ const _NetworkPlus = (function () {
     [UI_TEXT.importReasonSessionDisconnectedBeforeResponse.en, 'importReasonSessionDisconnectedBeforeResponse'],
   ]);
 
+  /**
+   * @param {string} reason
+   * @returns {string}
+   */
   function localizeBodyReason(reason) {
     const key = LOCALIZED_REASON_KEYS.get(reason);
     if (key) return uiText(key);
@@ -10539,21 +14041,34 @@ const _NetworkPlus = (function () {
 
   // Error messages remain canonical in logs, results and mirror messages.
   // Translate only exact, application-owned reasons at the import display boundary.
+  /** @type {Map<string, UiTextKey>} */
   const LOCALIZED_IMPORT_REASON_KEYS = new Map(
     Object.entries(UI_TEXT)
       .filter(([key]) => key.startsWith('importReason'))
-      .map(([key, entry]) => [entry.en, key]),
+      .map(([key, entry]) => [entry.en, /** @type {UiTextKey} */ (key)]),
   );
 
+  /**
+   * @param {string} reason
+   * @returns {string}
+   */
   function localizeImportReason(reason) {
     const key = LOCALIZED_IMPORT_REASON_KEYS.get(reason);
     return key ? uiText(key) : reason;
   }
 
+  /**
+   * @param {string} reason
+   * @returns {string}
+   */
   function formatImportFailure(reason) {
     return uiTextFormat('statusImportFailed', { reason: localizeImportReason(reason) });
   }
 
+  /**
+   * @param {string} action
+   * @returns {string}
+   */
   function localizeImportRetentionAction(action) {
     if (action === UI_TEXT.importRetentionBodyOmitted.en) return uiText('importRetentionBodyOmitted');
     const cached = /^(\d+) cached response bodies evicted by the 32 MiB cache limit$/.exec(action);
@@ -10565,10 +14080,15 @@ const _NetworkPlus = (function () {
     return action;
   }
 
+  /**
+   * @param {string} limitation
+   * @returns {string}
+   */
   function localizeTimingLimitation(limitation) {
     return limitation === TIMING_EVIDENCE_LIMITATION ? uiText('timingEvidenceLimitation') : limitation;
   }
 
+  /** @type {Readonly<Record<NetworkPlus.TimingPhase, UiTextKey>>} */
   const TIMING_PHASE_TEXT_KEYS = Object.freeze({
     blocked: 'timingPhaseBlocked',
     dns: 'timingPhaseDns',
@@ -10579,6 +14099,7 @@ const _NetworkPlus = (function () {
     receive: 'timingPhaseReceive',
   });
 
+  /** @type {Readonly<Record<NetworkPlus.TimingPhase, UiTextKey>>} */
   const TIMING_PHASE_LABEL_KEYS = Object.freeze({
     blocked: 'timingPhaseLabelBlocked',
     dns: 'timingPhaseLabelDns',
@@ -10591,26 +14112,39 @@ const _NetworkPlus = (function () {
 
   // The phase name the table and the guide show, in the reader's language.
   // A key the guide does not document is rendered as itself, as before.
+  /**
+   * @param {string} phase
+   * @returns {string}
+   */
   function timingPhaseLabel(phase) {
     const guidance = getTimingPhaseGuidance(phase);
     if (!guidance) return typeof phase === 'string' ? phase : '';
-    return uiText(TIMING_PHASE_LABEL_KEYS[phase]) || guidance.label;
+    return uiText(TIMING_PHASE_LABEL_KEYS[/** @type {NetworkPlus.TimingPhase} */ (phase)]) || guidance.label;
   }
 
   // The main workbench divider's aria-valuetext and its keyboard-resize
   // status line are one sentence, exactly as inspectorPercentValue pairs the
   // inspector divider's two announcements. The separators sit next to each
   // other, so they must read alike in either language.
+  /**
+   * @param {number} percent
+   * @returns {string}
+   */
   function mainSplitPercentValue(percent) {
     return uiTextFormat('mainSplitPercentValue', { percent: String(percent) });
   }
 
   // The stored preference is applied on every load; only a change the person
   // made is announced, so the status bar does not open on a stale message.
+  /**
+   * @param {unknown} pref
+   * @param {boolean} [announce]
+   */
   function applyLanguage(pref, announce = true) {
-    const normalized = LANGS.includes(pref) ? pref : 'system';
+    const normalized = LANGS.includes(pref) ? /** @type {string} */ (pref) : 'system';
     activeLanguage = resolveLanguage(normalized);
     document.documentElement.lang = activeLanguage;
+    /** @type {NodeListOf<NetworkPlus.TranslatedElement<'data-i18n', UiTextKey>>} */
     const elements = document.querySelectorAll('[data-i18n]');
     for (const el of elements) {
       const entry = UI_TEXT[el.getAttribute('data-i18n')];
@@ -10619,6 +14153,7 @@ const _NetworkPlus = (function () {
     // Tooltips are explanations too. Only titles that no JavaScript path
     // rewrites carry data-i18n-title; dynamic titles (pause, undo, retention)
     // keep their composed English text.
+    /** @type {NodeListOf<NetworkPlus.TranslatedElement<'data-i18n-title', UiTextKey>>} */
     const titled = document.querySelectorAll('[data-i18n-title]');
     for (const el of titled) {
       const entry = UI_TEXT[el.getAttribute('data-i18n-title')];
@@ -10626,6 +14161,7 @@ const _NetworkPlus = (function () {
     }
     // A tooltip that translates while its aria-label does not leaves screen
     // readers on English; icon-only controls carry the hook on both.
+    /** @type {NodeListOf<NetworkPlus.TranslatedElement<'data-i18n-aria-label', UiTextKey>>} */
     const labelled = document.querySelectorAll('[data-i18n-aria-label]');
     for (const el of labelled) {
       const entry = UI_TEXT[el.getAttribute('data-i18n-aria-label')];
@@ -10664,6 +14200,7 @@ const _NetworkPlus = (function () {
   // reopened a pane the reader had explicitly dismissed the moment they
   // switched language. The pane's own hidden flag is what says whether it is
   // open.
+  /** @returns {void} */
   function refreshSelectedRowDetailsLanguage() {
     const details = $('#details');
     if (!details || details.hidden) return;
@@ -10677,6 +14214,7 @@ const _NetworkPlus = (function () {
 
   // The details header's empty state is the only header text that translates;
   // a selected request or a comparison keeps its own composed title.
+  /** @returns {void} */
   function refreshDetailsEmptyTitle() {
     if (state.selectedRow || state.comparedRows) return;
     const title = $('#detailsTitle');
@@ -10686,6 +14224,7 @@ const _NetworkPlus = (function () {
   // ============================================================
   // Section 6: Column Preferences
   // ============================================================
+  /** @returns {void} */
   function saveColumnPrefs() {
     const prefs = state.columns.map((c) => ({ id: c.id, visible: c.visible, width: c.width }));
     try {
@@ -10699,6 +14238,7 @@ const _NetworkPlus = (function () {
   // "Show anyway" is a user choice, so it persists; the auto-hidden set it
   // opts out of never does. Kept in its own key so a stored column entry
   // keeps the exact { id, visible, width } shape everything else reads.
+  /** @returns {void} */
   function saveColumnPins() {
     try {
       localStorage.setItem(COL_PIN_KEY, JSON.stringify(Array.from(state.pinnedColumnIds)));
@@ -10707,6 +14247,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @returns {void} */
   function loadColumnPins() {
     try {
       const saved = localStorage.getItem(COL_PIN_KEY);
@@ -10716,8 +14257,11 @@ const _NetworkPlus = (function () {
       // Only ids that still name a column. A pin for something that no longer
       // exists — a renamed id, a hand-edited store — can never be seen or
       // undone in the menu, because the menu only ever lists real columns.
+      /** @type {Set<unknown>} */
       const knownIds = new Set(DEFAULT_COLUMNS.map((column) => column.id));
-      state.pinnedColumnIds = new Set(savedIds.filter((id) => typeof id === 'string' && knownIds.has(id)));
+      state.pinnedColumnIds = new Set(savedIds.filter(
+        /** @returns {id is NetworkPlus.ColumnId} */ (id) => typeof id === 'string' && knownIds.has(id),
+      ));
       // Written back only when something was actually dropped, so the stored
       // set converges instead of carrying the junk to the next session.
       if (state.pinnedColumnIds.size !== savedIds.length) saveColumnPins();
@@ -10726,16 +14270,20 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @returns {void} */
   function loadColumnPrefs() {
     try {
       const saved = localStorage.getItem(COL_PREF_KEY);
       if (saved) {
-        const savedCols = JSON.parse(saved);
+        // An entry without a known id is skipped. A null entry, or a value that is not iterable, ends in the catch.
+        const savedCols = /** @type {NonNullable<NetworkPlus.Untrusted<NetworkPlus.Column>>[]} */ (JSON.parse(saved));
         const savedVersion = Number(localStorage.getItem(COL_PREF_VERSION_KEY)) || 0;
         const needsVisReset = savedVersion < COL_PREF_VERSION;
 
         // Restore saved order — iterate savedCols first, then append any new defaults
+        /** @type {NetworkPlus.Column[]} */
         const ordered = [];
+        /** @type {Set<unknown>} */
         const used = new Set();
         for (const sc of savedCols) {
           const def = DEFAULT_COLUMNS.find((d) => d.id === sc.id);
@@ -10746,7 +14294,8 @@ const _NetworkPlus = (function () {
             // migrations must preserve the person's chosen width.
             const vis = needsVisReset ? def.visible : sc.visible;
             const width = savedVersion < MATCH_GUTTER_PREF_VERSION && def.id === 'match' ? def.width : sc.width;
-            ordered.push({ ...def, visible: vis, width });
+            // Stored values are not checked. clampColumnWidth replaces a width that is not a number.
+            ordered.push(/** @type {NetworkPlus.Column} */ ({ ...def, visible: vis, width }));
             used.add(sc.id);
           }
         }
@@ -10775,11 +14324,13 @@ const _NetworkPlus = (function () {
   // other column preferences.
   let customHeaderColumnName = '';
 
+  /** @returns {void} */
   function syncCustomHeaderColumnLabel() {
     const column = state.columns.find((c) => c.id === 'customHeader');
     if (column) column.label = customHeaderColumnName || CUSTOM_HEADER_DEFAULT_LABEL;
   }
 
+  /** @returns {void} */
   function loadCustomHeaderColumnName() {
     try {
       customHeaderColumnName = String(localStorage.getItem(CUSTOM_HEADER_COLUMN_KEY) || '').trim();
@@ -10789,6 +14340,7 @@ const _NetworkPlus = (function () {
     syncCustomHeaderColumnLabel();
   }
 
+  /** @param {string} name */
   function saveCustomHeaderColumnName(name) {
     customHeaderColumnName = String(name || '').trim();
     try {
@@ -10800,6 +14352,7 @@ const _NetworkPlus = (function () {
     syncCustomHeaderColumnLabel();
   }
 
+  /** @returns {boolean} */
   function loadDomainSummaryPref() {
     try {
       return localStorage.getItem(DOMAIN_SUMMARY_KEY) === '1';
@@ -10808,6 +14361,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @param {boolean} visible */
   function saveDomainSummaryPref(visible) {
     try {
       if (visible) localStorage.setItem(DOMAIN_SUMMARY_KEY, '1');
@@ -10819,6 +14373,7 @@ const _NetworkPlus = (function () {
 
   // Side-by-side details pane width. Only a dragged/keyed width is stored;
   // the stacked (narrow) split is stored apart, as the list's share below.
+  /** @returns {number | null} */
   function loadDetailsWidthPref() {
     try {
       const width = Number(localStorage.getItem(DETAILS_WIDTH_KEY));
@@ -10828,6 +14383,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @param {number} width */
   function saveDetailsWidthPref(width) {
     try {
       localStorage.setItem(DETAILS_WIDTH_KEY, String(Math.round(width)));
@@ -10840,6 +14396,7 @@ const _NetworkPlus = (function () {
   // dragged or keyed split follows the panel's height across opens. Only a
   // whole percent from 1 to 99 (after rounding) is used; the stylesheet's
   // 45/55 and the panes' minimum heights cover the rest.
+  /** @returns {number | null} */
   function loadStackedSplitPref() {
     try {
       const raw = localStorage.getItem(STACKED_SPLIT_KEY);
@@ -10850,6 +14407,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @param {number} percent */
   function saveStackedSplitPref(percent) {
     try {
       localStorage.setItem(STACKED_SPLIT_KEY, String(Math.round(percent)));
@@ -10860,6 +14418,7 @@ const _NetworkPlus = (function () {
 
   // Request/response split inside the details pane: the dragged or keyed
   // percent and which half (if any) is collapsed to its label + tab bar.
+  /** @returns {NetworkPlus.InspectorSplitPref} */
   function loadInspectorSplitPref() {
     try {
       return normalizeInspectorSplitPref(JSON.parse(localStorage.getItem(INSPECTOR_SPLIT_KEY) || 'null'));
@@ -10868,6 +14427,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @param {NetworkPlus.InspectorSplitPref} pref */
   function saveInspectorSplitPref(pref) {
     try {
       localStorage.setItem(INSPECTOR_SPLIT_KEY, JSON.stringify(normalizeInspectorSplitPref(pref)));
@@ -10878,6 +14438,11 @@ const _NetworkPlus = (function () {
 
   // Pure: restores the factory visibility and width of every column while
   // keeping the person's order and the configurable header's bound name.
+  /**
+   * @param {NetworkPlus.Column[]} columns
+   * @param {readonly NetworkPlus.Column[]} defaults
+   * @returns {NetworkPlus.Column[]}
+   */
   function applyDefaultColumnLayout(columns, defaults) {
     for (const column of columns) {
       const def = defaults.find((candidate) => candidate.id === column.id);
@@ -10888,6 +14453,10 @@ const _NetworkPlus = (function () {
     return columns;
   }
 
+  /**
+   * @param {NetworkPlus.ColumnValues} row
+   * @returns {string}
+   */
   function getRowHeaderColumnValue(row) {
     if (!customHeaderColumnName) return '';
     const fromResponse = getNormalizedHeaderValue(
@@ -10901,6 +14470,10 @@ const _NetworkPlus = (function () {
     );
   }
 
+  /**
+   * @param {string} fromId
+   * @param {NetworkPlus.ColumnId} toId
+   */
   function moveColumn(fromId, toId) {
     const fromIdx = state.columns.findIndex((c) => c.id === fromId);
     const toIdx = state.columns.findIndex((c) => c.id === toId);
@@ -10910,6 +14483,11 @@ const _NetworkPlus = (function () {
     saveColumnPrefs();
   }
 
+  /**
+   * @param {NetworkPlus.ColumnId} colId
+   * @param {-1 | 1} direction
+   * @returns {boolean}
+   */
   function moveColumnByKeyboard(colId, direction) {
     const adjacentId = getAdjacentVisibleColumnId(
       state.columns,
@@ -10930,6 +14508,11 @@ const _NetworkPlus = (function () {
   // ============================================================
   // Section 7: Filtering [U3][U5][P3]
   // ============================================================
+  /**
+   * @param {NetworkPlus.ColumnValues} row
+   * @param {NetworkPlus.ColumnId} colId
+   * @returns {string | number}
+   */
   function getRowFilterValue(row, colId) {
     if (colId === 'customHeader') return getRowHeaderColumnValue(row);
     if (colId === 'initiator') return row.initiator ? row.initiator.text : '';
@@ -10945,6 +14528,11 @@ const _NetworkPlus = (function () {
   // from one matches that single request and nothing else, which is the
   // opposite of what "exclude this noise" is asking for. Cutting at the query
   // leaves the unit people actually mean by "this kind of request".
+  /**
+   * @param {NetworkPlus.ColumnValues} row
+   * @param {NetworkPlus.ColumnId} colId
+   * @returns {string}
+   */
   function getQuickFilterValue(row, colId) {
     const value = String(getRowFilterValue(row, colId) || '').trim();
     if (colId !== 'path' && colId !== 'url') return value;
@@ -10959,6 +14547,10 @@ const _NetworkPlus = (function () {
   // rule and the tooltip still carry the whole value.
   const QUICK_FILTER_LABEL_MAX_CHARS = 48;
 
+  /**
+   * @param {string} value
+   * @returns {string}
+   */
   function shortenMenuValue(value) {
     const text = String(value == null ? '' : value);
     return text.length > QUICK_FILTER_LABEL_MAX_CHARS
@@ -10970,6 +14562,7 @@ const _NetworkPlus = (function () {
   // the name has to translate with the sentence it sits in. This lookup is
   // for menu text only: the grid header and its stored layout keep the
   // DEFAULT_COLUMNS label, and every entry's en matches that label verbatim.
+  /** @type {Record<NetworkPlus.ColumnId, UiTextKey>} */
   const MENU_COLUMN_LABEL_KEYS = {
     match: 'menuColumnMatch',
     id: 'menuColumnId',
@@ -10989,6 +14582,11 @@ const _NetworkPlus = (function () {
     waterfall: 'menuColumnWaterfall',
   };
 
+  /**
+   * @param {NetworkPlus.ColumnId} colId
+   * @param {string} fallback
+   * @returns {string}
+   */
   function menuColumnLabel(colId, fallback) {
     const runtimeLabel = String(fallback == null ? '' : fallback);
     // The custom-header column is renamed at runtime to the header it shows
@@ -11010,6 +14608,7 @@ const _NetworkPlus = (function () {
   // English names; only what the reader sees is translated. Both palettes
   // resolve through this one map, so the row menu and the search panel can
   // never name one colour two ways inside a single language.
+  /** @type {{ [colorName: string]: UiTextKey | undefined }} */
   const SWATCH_COLOR_LABEL_KEYS = {
     Yellow: 'menuColorYellow',
     Red: 'menuColorRed',
@@ -11019,16 +14618,28 @@ const _NetworkPlus = (function () {
     Orange: 'menuColorOrange',
   };
 
+  /**
+   * @param {{ name: string }} swatchColor
+   * @returns {string}
+   */
   function swatchColorLabel(swatchColor) {
     const key = SWATCH_COLOR_LABEL_KEYS[swatchColor && swatchColor.name];
     const localized = key ? uiText(key) : '';
     return localized || (swatchColor && swatchColor.name) || '';
   }
 
+  /**
+   * @param {{ name: string }} highlightColor
+   * @returns {string}
+   */
   function menuHighlightColorLabel(highlightColor) {
     return swatchColorLabel(highlightColor);
   }
 
+  /**
+   * @param {{ name: string }} searchColor
+   * @returns {string}
+   */
   function searchColorLabel(searchColor) {
     return swatchColorLabel(searchColor);
   }
@@ -11036,12 +14647,22 @@ const _NetworkPlus = (function () {
   // The one allow-list a method may become a class token through. Every
   // caller that colours by method goes through it, so a hostile method string
   // ("GET evil", 'GET"') can never inject an extra token.
+  /**
+   * @param {string | null | undefined} method
+   * @returns {string}
+   */
   function methodClassToken(method) {
     const upper = String(method == null ? '' : method).toUpperCase();
     if (HTTP_METHODS.indexOf(upper) > -1 || upper === 'WS' || upper === 'SSE') return 'method-' + upper;
     return '';
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} a
+   * @param {NetworkPlus.RequestRow} b
+   * @param {NetworkPlus.ColumnId} colId
+   * @returns {number}
+   */
   function compareRowValues(a, b, colId) {
     // As in DevTools, responses that never came over the network sort before
     // the transferred ones, then by body size.
@@ -11072,6 +14693,12 @@ const _NetworkPlus = (function () {
     return 0;
   }
 
+  /**
+   * @param {string | number | null | undefined} rawValue
+   * @param {NetworkPlus.FilterRule} rule
+   * @param {boolean} isNumeric
+   * @returns {boolean}
+   */
   function evaluateFilterRule(rawValue, rule, isNumeric) {
     const value = rawValue == null ? '' : String(rawValue);
 
@@ -11179,6 +14806,10 @@ const _NetworkPlus = (function () {
     const sorted = rows.slice();
     if (!state.sort.colId || !state.sort.direction) return sorted;
     const dir = state.sort.direction === 'asc' ? 1 : -1;
+    // Rows are kept in ID order, so the default order needs a check, not a sort.
+    if (state.sort.colId === 'id' && sorted.every((row, index) => index === 0 || sorted[index - 1].id < row.id)) {
+      return dir > 0 ? sorted : sorted.reverse();
+    }
     sorted.sort((a, b) => compareRowValues(a, b, state.sort.colId) * dir);
     return sorted;
   }
@@ -11189,14 +14820,22 @@ const _NetworkPlus = (function () {
       const colId = col.id;
       if (isVisualOnlyColumn(colId)) continue;
       const rule = getApplicableFilterRule(state.columnFilterRules[colId]);
-      if (rule) filters.push({ colId, rule, isNumeric: NUMERIC_COLUMNS.indexOf(colId) > -1 });
+      if (!rule) continue;
+      // A capture has few methods and statuses, so each is judged once.
+      const answers = rule.mode === 'methodSet' || rule.mode === 'statusSet' ? new Map() : null;
+      filters.push({ colId, rule, isNumeric: NUMERIC_COLUMNS.indexOf(colId) > -1, answers });
     }
     const scopeRows = state.rows.filter((r) => {
       if (!matchesRequestTypeFilter(r)) return false;
       // Per-column advanced filters
       for (const filter of filters) {
         const rowValue = getRowFilterValue(r, filter.colId);
-        if (!evaluateFilterRule(rowValue, filter.rule, filter.isNumeric)) return false;
+        let accepted = filter.answers?.get(rowValue);
+        if (accepted === undefined) {
+          accepted = evaluateFilterRule(rowValue, filter.rule, filter.isNumeric);
+          filter.answers?.set(rowValue, accepted);
+        }
+        if (!accepted) return false;
       }
       return true;
     });
@@ -11206,39 +14845,64 @@ const _NetworkPlus = (function () {
 
   // A response that is still arriving already has its status code. A failed
   // request is Other even when a CORS block kept the server's status code.
+  /**
+   * @param {Partial<
+   *   Pick<NetworkPlus.RequestRow, 'status' | 'failureReason' | '_pendingRequest' | '_receivingResponse'>
+   * >} row
+   * @returns {'pending' | NetworkPlus.StatusClass}
+   */
   function classifyRequestFacet(row) {
     if (row._pendingRequest === true && !row._receivingResponse) return 'pending';
     return isFailedRequestRow(row) ? 'other' : classifyStatusClass(row.status);
   }
 
+  /** @returns {boolean} */
   function hasRequestFacets() {
     return !state.sampleCaptureActive &&
       (state.requestStatusFacet !== 'all' || state.responseBodyIssuesOnly || state.requestHostFacet !== '' || !!state.requestTimeFacet);
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {boolean}
+   */
   function matchesRequestHostFacet(row) {
     return !state.requestHostFacet || row.domain === state.requestHostFacet;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {boolean}
+   */
   function matchesRequestStatusFacet(row) {
     return state.requestStatusFacet === 'all' || classifyRequestFacet(row) === state.requestStatusFacet;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {boolean}
+   */
   function matchesBodyIssueFacet(row) {
     return !state.responseBodyIssuesOnly || Boolean(normalizeResponseBodyIssue(row._responseBodyIssue));
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {boolean}
+   */
   function matchesRequestFacets(row) {
     return matchesRequestHostFacet(row) && matchesRequestStatusFacet(row) &&
       matchesBodyIssueFacet(row) && requestOverlapsRange(row, state.requestTimeFacet);
   }
 
+  /** @returns {void} */
   function repaintRequestScope() {
     renderBody();
     syncSearchUIAfterRender();
     state.syncTrafficOverview?.(true);
   }
 
+  /** @returns {void} */
   function clearColumnFilters() {
     if (!state.sampleCaptureActive) {
       state.webSocketOnly = false;
@@ -11253,6 +14917,10 @@ const _NetworkPlus = (function () {
     setStatus(uiText('statusColumnFiltersCleared'));
   }
 
+  /**
+   * @param {unknown} preset
+   * @returns {boolean} Whether the preset was valid and could be stored.
+   */
   function saveViewPreset(preset) {
     try {
       const normalized = normalizeViewPreset(preset);
@@ -11268,6 +14936,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @returns {NetworkPlus.ViewPreset | null} */
   function migrateLegacyFilterPresets() {
     // One-time: the retired multi-preset store's first entry seeds the single
     // view preset's filters so a previously saved setup survives the redesign.
@@ -11275,7 +14944,7 @@ const _NetworkPlus = (function () {
       const saved = localStorage.getItem(LEGACY_FILTER_PRESET_KEY);
       if (!saved) return null;
       localStorage.removeItem(LEGACY_FILTER_PRESET_KEY);
-      const parsed = JSON.parse(saved);
+      const parsed = /** @type {NetworkPlus.Untrusted<{ filterRules: unknown }[]>} */ (JSON.parse(saved));
       if (!Array.isArray(parsed)) return null;
       const first = parsed.find((p) => p && p.filterRules != null);
       if (!first) return null;
@@ -11287,8 +14956,8 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @returns {{ preset: NetworkPlus.ViewPreset | null, error: string | null }} */
   function loadViewPreset() {
-    // Returns { preset: object|null, error: string|null }.
     // error is non-null when stored data is present but unreadable (corruption/oversize).
     // A missing key returns { preset: null, error: null } — applying a null preset
     // restores the factory default view, so Apply is meaningful before any Update.
@@ -11313,6 +14982,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @returns {boolean} */
   function clearViewPreset() {
     try {
       localStorage.removeItem(VIEW_PRESET_KEY);
@@ -11322,6 +14992,7 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @returns {boolean} */
   function hasStoredViewPreset() {
     try {
       return localStorage.getItem(VIEW_PRESET_KEY) != null;
@@ -11330,19 +15001,25 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /** @returns {NetworkPlus.ViewPreset} */
   function buildViewPresetFromState() {
+    /** @type {NetworkPlus.ViewPreset['columns']} */
     const columns = {};
     for (const column of state.columns) columns[column.id] = !!column.visible;
-    return { columns, filterRules: serializeFilterState(state.columnFilterRules) };
+    return {
+      columns,
+      filterRules: /** @type {NetworkPlus.ColumnFilterRules} */ (serializeFilterState(state.columnFilterRules)),
+    };
   }
 
+  /** @param {NetworkPlus.ViewPreset | null} preset */
   function applyViewPreset(preset) {
     // A null preset (never saved) restores the factory default view.
     for (const column of state.columns) {
       const def = DEFAULT_COLUMNS.find((d) => d.id === column.id);
       const stored =
         preset && Object.prototype.hasOwnProperty.call(preset.columns, column.id)
-          ? preset.columns[column.id]
+          ? /** @type {boolean} */ (preset.columns[column.id])
           : def
             ? def.visible
             : column.visible;
@@ -11354,6 +15031,10 @@ const _NetworkPlus = (function () {
   // ============================================================
   // Section 8: Data Model
   // ============================================================
+  /**
+   * @param {string} isoStr
+   * @returns {string}
+   */
   function fmtLocalTime(isoStr) {
     if (!isoStr) return '';
     const d = new Date(isoStr);
@@ -11365,6 +15046,10 @@ const _NetworkPlus = (function () {
     return hh + ':' + mm + ':' + ss + '.' + ms;
   }
 
+  /**
+   * @param {string} isoStr
+   * @returns {string}
+   */
   function fmtFilterTime(isoStr) {
     if (!isoStr) return '';
     const d = new Date(isoStr);
@@ -11377,6 +15062,10 @@ const _NetworkPlus = (function () {
   // API calls can be scanned, sorted, and filtered by what they do.
   const OPERATION_BODY_PARSE_LIMIT_CHARS = 262144;
 
+  /**
+   * @param {string} source
+   * @returns {string}
+   */
   function matchGraphQlOperation(source) {
     const named = /\b(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(source);
     if (named) return named[1];
@@ -11385,6 +15074,10 @@ const _NetworkPlus = (function () {
     return /^\s*\{/.test(source) ? 'query' : '';
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarPostData>} postData
+   * @returns {string}
+   */
   function extractOperationLabel(postData) {
     if (!postData || typeof postData !== 'object') return '';
     const text = typeof postData.text === 'string' ? postData.text : '';
@@ -11400,10 +15093,13 @@ const _NetworkPlus = (function () {
     }
     let parsed;
     try {
-      parsed = JSON.parse(text);
+      parsed = /** @type {NetworkPlus.Untrusted<NetworkPlus.OperationCall | NetworkPlus.OperationCall[]>} */ (
+        JSON.parse(text)
+      );
     } catch (_error) {
       return '';
     }
+    /** @param {NetworkPlus.Untrusted<NetworkPlus.OperationCall | NetworkPlus.OperationCall[]>} entry */
     const describeEntry = (entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return '';
       if (typeof entry.operationName === 'string' && entry.operationName) return entry.operationName;
@@ -11430,20 +15126,40 @@ const _NetworkPlus = (function () {
   // status code the server sent, so only the error says that it failed.
   const REQUEST_FAILURE_REASON_MAX_CHARS = 200;
 
+  /**
+   * @param {{
+   *   readonly response?: { readonly _error?: unknown, readonly _failureText?: unknown } | null,
+   * } | null | undefined} req
+   * @returns {string}
+   */
   function getRequestFailureReason(req) {
-    const error = req && req.response && req.response._error;
+    const response = (req && req.response) || {};
+    // Playwright writes the same text to _failureText.
+    const error = response._error || response._failureText;
     return typeof error === 'string' ? error.trim().slice(0, REQUEST_FAILURE_REASON_MAX_CHARS) : '';
   }
 
+  /**
+   * @param {{ failureReason?: string, _pendingRequest?: boolean }} row
+   * @returns {boolean}
+   */
   function isFailedRequestRow(row) {
     return Boolean(row.failureReason) && !row._pendingRequest;
   }
 
+  /**
+   * @param {{ failureReason?: string }} row
+   * @returns {'statusCanceled' | 'statusFailed'}
+   */
   function getRequestFailureLabelKey(row) {
     return row.failureReason === 'net::ERR_ABORTED' ? 'statusCanceled' : 'statusFailed';
   }
 
   // The error, and the status code a CORS block kept, for titles and details.
+  /**
+   * @param {NetworkPlus.RequestOutcome} row
+   * @returns {string}
+   */
   function describeRequestFailure(row) {
     const status = Number(row.status);
     return row.failureReason + (Number.isInteger(status) && status > 0 ? ' · HTTP ' + status : '');
@@ -11451,12 +15167,21 @@ const _NetworkPlus = (function () {
 
   // Copies and comparisons name a failure instead of a bare 0 or the 200 a
   // CORS block kept.
+  /**
+   * @param {NetworkPlus.RequestOutcome} row
+   * @returns {string}
+   */
   function formatRequestStatusText(row) {
     const status = row.status ? String(row.status) + (row.statusText ? ' ' + row.statusText : '') : '';
     if (!isFailedRequestRow(row)) return status;
     return UI_TEXT[getRequestFailureLabelKey(row)].en + ' (' + row.failureReason + (status ? ' · HTTP ' + status : '') + ')';
   }
 
+  /**
+   * @param {NetworkPlus.CapturedEntry} req
+   * @param {number} [assignedId]
+   * @returns {NetworkPlus.RequestRow}
+   */
   function buildRowFromRequest(req, assignedId) {
     const isoStr = (req && req.startedDateTime) || '';
     const durationMs = req && Number.isFinite(req.time) ? req.time : 0;
@@ -11471,7 +15196,8 @@ const _NetworkPlus = (function () {
     const embeddedResponseContent =
       embeddedContent && typeof embeddedContent.text === 'string' ? embeddedContent.text : null;
     const embeddedResponseEncoding =
-      embeddedResponseContent !== null && embeddedContent.encoding === 'base64' ? 'base64' : '';
+      embeddedResponseContent !== null &&
+      /** @type {Partial<NetworkPlus.HarContent>} */ (embeddedContent).encoding === 'base64' ? 'base64' : '';
     const failureReason = getRequestFailureReason(req);
     const failedWithoutBody = Boolean(failureReason) && embeddedResponseContent === null;
     const requestBodySize = req && req.request ? req.request.bodySize : undefined;
@@ -11485,6 +15211,7 @@ const _NetworkPlus = (function () {
       ? embeddedContent.compression : null;
     const inferredResponseBodySize = responseCompression === null || responseCompression === 0
       ? responseContentSize : -1;
+    /** @type {Omit<NetworkPlus.RequestRow, 'id' | 'domain' | 'path'> & Partial<NetworkPlus.RequestRow>} */
     const r = {
       _reqObj: req,
       method: (req && req.request && req.request.method) || '',
@@ -11494,7 +15221,11 @@ const _NetworkPlus = (function () {
       type: (req && req.response && req.response.content && req.response.content.mimeType) || '',
       protocol: req && req.response && req.response.httpVersion ? String(req.response.httpVersion).toUpperCase() : '',
       size:
-        Math.max(0, (req && req.response && (req.response.bodySize > 0 ? req.response.bodySize : (req.response.content && req.response.content.size > 0 ? req.response.content.size : 0))) || 0),
+        Math.max(0, (req && req.response && (
+          /** @type {number} */ (req.response.bodySize) > 0 ? req.response.bodySize
+            : (req.response.content && /** @type {number} */ (req.response.content.size) > 0
+              ? req.response.content.size : 0)
+        )) || 0),
       requestBodySize:
         Number.isFinite(requestBodySize) && requestBodySize >= 0
           ? requestBodySize
@@ -11528,7 +15259,10 @@ const _NetworkPlus = (function () {
       requestPostData: (req && req.request && req.request.postData) || null,
       operation: extractOperationLabel((req && req.request && req.request.postData) || null),
       timings: (req && req.timings) || {},
-      initiator: formatInitiator(req.initiator),
+      // DevTools writes the initiator as the HAR extension field _initiator.
+      initiator: formatInitiator(req.initiator || req._initiator),
+      resourceType: HAR_RESOURCE_TYPES.has(req._resourceType) ? req._resourceType : '',
+      redirectURL: req.response && typeof req.response.redirectURL === 'string' ? req.response.redirectURL : '',
       responseContent: embeddedResponseContent,
       responseContentEncoding: embeddedResponseEncoding,
       responseContentText: null,
@@ -11546,13 +15280,18 @@ const _NetworkPlus = (function () {
     r.domain = p.domain;
     r.path = p.path;
     r.id = Number.isInteger(assignedId) ? assignedId : state.nextId++;
-    return r;
+    return /** @type {NetworkPlus.RequestRow} */ (r);
   }
 
   // Rows found together share out the IDs they were given in the order their
   // requests started; rows that started together keep the order they were
   // found in. Returns the rows in that order.
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @returns {NetworkPlus.RequestRow[]}
+   */
   function renumberRowsInStartOrder(rows) {
+    /** @param {NetworkPlus.RequestRow} row */
     const startOf = (row) => (Number.isFinite(row.clientStartEpoch) ? row.clientStartEpoch : INVALID_REQUEST_EPOCH);
     const ids = rows.map((row) => row.id).sort((first, second) => first - second);
     const ordered = rows.slice().sort((first, second) => startOf(first) - startOf(second) || first.id - second.id);
@@ -11595,6 +15334,10 @@ const _NetworkPlus = (function () {
   // outlived an earlier DevTools session before giving up.
   const MIRROR_ADOPT_PROBE_ATTEMPTS = 5;
 
+  /**
+   * @param {string | undefined} search
+   * @returns {{ viewerMode: boolean, sourceTabId: string }}
+   */
   function getMirrorViewParams(search) {
     const params = new URLSearchParams(typeof search === 'string' ? search : '');
     return {
@@ -11603,11 +15346,16 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /** @returns {boolean} */
   function isOfflinePanelView() {
     return typeof window !== 'undefined' && window.location &&
       new URLSearchParams(window.location.search || '').get('view') === 'offline';
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {NetworkPlus.MirrorWireRow}
+   */
   function serializeRowForMirror(row) {
     const issue = normalizeResponseBodyIssue(row._responseBodyIssue);
     const harSource = row._mirrorHarSource;
@@ -11627,10 +15375,12 @@ const _NetworkPlus = (function () {
       ...(row._wsArchive ? { wsArchive: true } : {}),
       ...(row._wsArchiveOmitted ? { wsArchiveOmitted: row._wsArchiveOmitted } : {}),
       ...(isLiveStreamRow(row) ? { streamRevision: row._streamRevision || 0 } : {}),
-      ...((row.method === 'WS' && !row._wsArchive) || row._wsFrames?.length > 0 ? { webSocket: true } : {}),
+      ...((row.method === 'WS' && !row._wsArchive) || /** @type {number} */ (row._wsFrames?.length) > 0
+        ? { webSocket: true } : {}),
       startedDateTime: row.startedDateTime,
       time: row.duration,
       initiator: row.initiator || null,
+      ...toHarResourceType(row.resourceType),
       ...toHarFromCache(row.servedFrom),
       request: {
         method: row.method,
@@ -11643,6 +15393,7 @@ const _NetworkPlus = (function () {
         status: row.status,
         statusText: row.statusText,
         ...(row.failureReason ? { _error: row.failureReason } : {}),
+        ...(row.redirectURL ? { redirectURL: row.redirectURL } : {}),
         ...toHarServiceWorkerFlag(row.servedFrom),
         httpVersion: row.protocol,
         headers: Array.isArray(row.responseHeaders) ? row.responseHeaders : [],
@@ -11657,9 +15408,16 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.MirrorWireRow>} wireRow
+   * @returns {NetworkPlus.CapturedEntry}
+   */
   function buildMirrorEntryFromWire(wireRow) {
+    /** @type {NonNullable<NetworkPlus.Untrusted<NetworkPlus.MirrorWireRow>>} */
     const wire = wireRow && typeof wireRow === 'object' ? wireRow : {};
+    /** @type {NonNullable<NetworkPlus.Untrusted<NetworkPlus.MirrorWireRow['request']>>} */
     const request = wire.request && typeof wire.request === 'object' ? wire.request : {};
+    // The DevTools session wrote request, response and timings from a row of its own: they are taken as they are.
     return {
       startedDateTime: typeof wire.startedDateTime === 'string' ? wire.startedDateTime : '',
       time: Number.isFinite(wire.time) ? wire.time : 0,
@@ -11668,15 +15426,20 @@ const _NetworkPlus = (function () {
       ...(wire.wsArchive === true ? { wsArchive: true } : {}),
       ...(Number.isSafeInteger(wire.wsArchiveOmitted) && wire.wsArchiveOmitted > 0 ? { wsArchiveOmitted: wire.wsArchiveOmitted } : {}),
       ...toHarFromCache(wire._fromCache),
+      ...toHarResourceType(wire._resourceType),
       request: {
-        method: request.method,
-        url: request.url,
-        headers: request.headers,
-        postData: request.postData || null,
-        bodySize: request.bodySize,
+        method: /** @type {string} */ (request.method),
+        url: /** @type {string} */ (request.url),
+        headers: /** @type {NetworkPlus.NamedValue[]} */ (request.headers),
+        postData: /** @type {NetworkPlus.HarPostData | null} */ (request.postData || null),
+        bodySize: /** @type {number} */ (request.bodySize),
       },
-      response: wire.response && typeof wire.response === 'object' ? wire.response : {},
-      timings: wire.timings && typeof wire.timings === 'object' ? wire.timings : {},
+      response: /** @type {NetworkPlus.CapturedResponse} */ (
+        wire.response && typeof wire.response === 'object' ? wire.response : {}
+      ),
+      timings: /** @type {NetworkPlus.HarTimings} */ (
+        wire.timings && typeof wire.timings === 'object' ? wire.timings : {}
+      ),
     };
   }
 
@@ -11714,31 +15477,59 @@ const _NetworkPlus = (function () {
   const MIRROR_STREAM_HAR_TOTAL_CHARS = 16 * 1024 * 1024;
   const STREAM_HAR_UNAVAILABLE_REASON = 'A consistent stream snapshot is unavailable from the DevTools session.';
 
+  /**
+   * @param {unknown} method
+   * @param {unknown} url
+   * @param {unknown} status
+   * @param {NetworkPlus.Untrusted<NetworkPlus.NamedValue[]>} responseHeaders
+   * @returns {boolean}
+   */
   function isWebSocketRequest(method, url, status, responseHeaders) {
-    return method === 'WS' || /^wss?:/i.test(url) ||
+    // test() makes a string of whatever it is given.
+    return method === 'WS' || /^wss?:/i.test(/** @type {string} */ (url)) ||
       (status === 101 && Array.isArray(responseHeaders) && responseHeaders.some((header) =>
-        header && /^upgrade$/i.test(header.name) && /^websocket$/i.test(String(header.value).trim()),
+        header && /^upgrade$/i.test(/** @type {string} */ (header.name)) &&
+          /^websocket$/i.test(String(header.value).trim()),
       ));
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {boolean}
+   */
   function matchesRequestTypeFilter(row) {
     return !state.webSocketOnly || state.sampleCaptureActive || isWebSocketRow(row);
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} entry
+   * @returns {entry is NetworkPlus.NativeWebSocketEntry}
+   */
   function isNativeWebSocketEntry(entry) {
     return Array.isArray(entry?._webSocketMessages) && typeof entry.request?.url === 'string' &&
       entry.request.url.length <= STREAM_URL_LIMIT_CHARS && /^wss?:\/\//i.test(entry.request.url) &&
-      Number.isFinite(Date.parse(entry.startedDateTime));
+      Number.isFinite(Date.parse(/** @type {string} */ (entry.startedDateTime)));
   }
 
   // Public HAR entries do not expose DevTools' request ID. Only entries with
   // the same start time, method and URL are taken for the same request.
+  /**
+   * @param {{
+   *   readonly startedDateTime?: unknown,
+   *   readonly request?: { readonly method?: unknown, readonly url?: unknown } | null,
+   * }} entry
+   * @returns {string}
+   */
   function getHarRequestKey(entry) {
     return JSON.stringify([entry.startedDateTime, entry.request && entry.request.method, entry.request && entry.request.url]);
   }
 
   // An event stream, from EventSource or from fetch. An EventSource request is
   // known from its start; a fetch one only once its response headers arrive.
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} entry
+   * @returns {entry is NetworkPlus.EventStreamEntry}
+   */
   function isEventStreamHarEntry(entry) {
     if (!entry || !isRecord(entry.response)) return false;
     if (Array.isArray(entry._eventSourceMessages) || entry._resourceType === 'eventsource') return true;
@@ -11751,17 +15542,30 @@ const _NetworkPlus = (function () {
 
   // Stream capture records an event stream it can key and bound. Any other
   // stays an ordinary request, pending until DevTools reports its end.
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} entry
+   * @returns {entry is NetworkPlus.RecordableEventStream}
+   */
   function isRecordableEventStream(entry) {
     return isEventStreamHarEntry(entry) && isRecord(entry.request) && typeof entry.request.url === 'string' &&
-      entry.request.url.length <= STREAM_URL_LIMIT_CHARS && Number.isFinite(Date.parse(entry.startedDateTime));
+      entry.request.url.length <= STREAM_URL_LIMIT_CHARS &&
+      Number.isFinite(Date.parse(/** @type {string} */ (entry.startedDateTime)));
   }
 
   // Chrome's HAR lists the events of an event stream, open or finished, as
   // _eventSourceMessages ({ time in epoch seconds, eventName, eventId, data }).
   // Each event becomes a received line in the row's transcript, written as
   // the page wrapper writes it: named events carry their name first.
+  /**
+   * @param {{ readonly _eventSourceMessages?: unknown }} entry
+   * @param {number} cursor How many of the messages have been read.
+   * @param {number} socketId
+   * @param {number} minimumEpoch Messages up to this time are left out.
+   * @returns {NetworkPlus.StreamReadPlan}
+   */
   function planNativeEventStreamMessages(entry, cursor, socketId, minimumEpoch) {
     const messages = Array.isArray(entry._eventSourceMessages) ? entry._eventSourceMessages : [];
+    /** @type {NetworkPlus.StreamDataEvent[]} */
     const events = [];
     const first = Math.max(cursor, messages.length - WS_QUEUE_CAP);
     for (let index = first; index < messages.length; index += 1) {
@@ -11779,6 +15583,10 @@ const _NetworkPlus = (function () {
     return { events, cursor: Math.max(cursor, messages.length), skipped: Math.max(0, first - cursor) };
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} entry
+   * @returns {string} '' for an entry that is not a WebSocket or does not state its key.
+   */
   function getNativeWebSocketKey(entry) {
     if (!isNativeWebSocketEntry(entry)) return '';
     const headers = entry.request.headers;
@@ -11789,8 +15597,16 @@ const _NetworkPlus = (function () {
       : '';
   }
 
+  /**
+   * @param {Pick<NetworkPlus.NativeWebSocketEntry, '_webSocketMessages'>} entry
+   * @param {number} cursor How many of the messages have been read.
+   * @param {number} socketId
+   * @param {number} minimumEpoch Messages up to this time are left out.
+   * @returns {NetworkPlus.StreamReadPlan}
+   */
   function planNativeWebSocketFrames(entry, cursor, socketId, minimumEpoch) {
     const messages = entry._webSocketMessages;
+    /** @type {NetworkPlus.StreamDataEvent[]} */
     const events = [];
     const first = Math.max(cursor, messages.length - WS_QUEUE_CAP);
     for (let index = first; index < messages.length; index += 1) {
@@ -11814,6 +15630,10 @@ const _NetworkPlus = (function () {
     return { events, cursor: Math.max(cursor, messages.length), skipped: Math.max(0, first - cursor) };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {NetworkPlus.WebSocketExport}
+   */
   function describeWebSocketExport(row) {
     const frames = row._wsFrames || [];
     return {
@@ -11823,9 +15643,14 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.StreamFrame} frame
+   * @returns {NetworkPlus.HarWebSocketMessage}
+   */
   function toHarWebSocketMessage(frame) {
     // Chrome's HAR extension uses epoch seconds. Binary capture stores only
     // placeholders, so preserve the opcode and omit its uncaptured payload.
+    /** @type {NetworkPlus.HarWebSocketMessage} */
     const message = {
       type: frame.type,
       time: Number.isFinite(frame.time) ? frame.time / 1000 : 0,
@@ -11835,11 +15660,16 @@ const _NetworkPlus = (function () {
     return message;
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarWebSocketMessage>} message
+   * @returns {message is NetworkPlus.HarWebSocketMessage}
+   */
   function isBoundedHarWebSocketMessage(message) {
-    return message && (message.type === 'send' || message.type === 'receive') &&
+    // Without a message this gives null or undefined, which every() takes for false.
+    return /** @type {boolean} */ (message && (message.type === 'send' || message.type === 'receive') &&
       Number.isFinite(message.time) &&
       (message.opcode === 2 && message.data === undefined ||
-        message.opcode === 1 && typeof message.data === 'string' && message.data.length <= WS_FRAME_PREVIEW_CHARS);
+        message.opcode === 1 && typeof message.data === 'string' && message.data.length <= WS_FRAME_PREVIEW_CHARS));
   }
 
   function pageWebSocketWrapper(queueCap, previewChars, urlLimit, fullLimit, fullChunkSize, allowFullCapture, captureKey) {
@@ -12365,22 +16195,34 @@ const _NetworkPlus = (function () {
     return wire + ']';
   }
 
+  /**
+   * @param {'__networkPlusWS__' | '__networkPlusSSE__'} queueKey
+   * @returns {string}
+   */
   function buildStreamDrainSource(queueKey) {
     return '(' + String(pageDrainStream) + ')(' +
       [JSON.stringify(queueKey), WS_QUEUE_CAP + 1, WS_FRAME_PREVIEW_CHARS, STREAM_URL_LIMIT_CHARS,
         STREAM_DRAIN_WIRE_CHARS].join(',') + ')';
   }
 
+  /**
+   * @param {unknown} wire
+   * @returns {NetworkPlus.Untrusted<NetworkPlus.DrainedStreamEvent>[]}
+   */
   function readDrainedStream(wire) {
     if (typeof wire !== 'string' || wire.length > STREAM_DRAIN_WIRE_CHARS) return [];
     try {
-      const messages = JSON.parse(wire);
+      const messages = /** @type {NetworkPlus.Untrusted<NetworkPlus.DrainedStreamEvent[]>} */ (JSON.parse(wire));
       return Array.isArray(messages) ? messages : [];
     } catch (_error) {
       return [];
     }
   }
 
+  /**
+   * @param {NetworkPlus.StreamLineEvent} event
+   * @returns {string}
+   */
   function formatWsFrameLine(event) {
     // Local time, as the Start column shows it.
     const stamp = isStreamEpoch(event.at) ? fmtLocalTime(new Date(event.at).toISOString()) : '??:??:??.???';
@@ -12397,6 +16239,12 @@ const _NetworkPlus = (function () {
     return '';
   }
 
+  /**
+   * @param {string} existing
+   * @param {string} line
+   * @param {number} limitChars
+   * @returns {string}
+   */
   function appendBoundedWsText(existing, line, limitChars) {
     const next = existing ? existing + '\n' + line : line;
     if (next.length <= limitChars) return next;
@@ -12414,10 +16262,15 @@ const _NetworkPlus = (function () {
   // directly in the shape admission would have produced and stay out of the
   // cache map entirely. Imported WS conversations are static text and keep
   // ordinary admission.
+  /**
+   * @param {Pick<NetworkPlus.RequestRow, '_wsSocketId'> | null | undefined} row
+   * @returns {boolean}
+   */
   function isLiveStreamRow(row) {
     return Boolean(row) && typeof row._wsSocketId === 'number';
   }
 
+  /** @param {NetworkPlus.RequestRow} row */
   function publishStreamTranscript(row) {
     const content = typeof row.responseContent === 'string' ? row.responseContent : '';
     row.responseContent = content;
@@ -12429,10 +16282,19 @@ const _NetworkPlus = (function () {
     row.responseContentError = null;
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {value is NetworkPlus.CheckedNumber}
+   */
   function isStreamEpoch(value) {
     return Number.isFinite(value) && Math.abs(value) <= MAX_DATE_EPOCH_MS;
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.DrainedStreamEvent>} event
+   * @param {NetworkPlus.StreamVariant | undefined} variant
+   * @returns {event is NetworkPlus.StreamEvent}
+   */
   function isValidStreamEvent(event, variant) {
     if (!event || typeof event !== 'object' || !Number.isSafeInteger(event.socketId) ||
         event.socketId <= 0 || !isStreamEpoch(event.at)) return false;
@@ -12462,13 +16324,20 @@ const _NetworkPlus = (function () {
 
   // Applies drained wrapper events to rows. The context supplies row lookup
   // and creation so the same logic is testable without a DevTools session.
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.DrainedStreamEvent>[]} events
+   * @param {NetworkPlus.StreamIngestContext} context
+   * @returns {NetworkPlus.RequestRow[]} The rows that changed.
+   */
   function ingestWsEvents(events, context) {
+    /** @type {Set<NetworkPlus.RequestRow>} */
     const changedRows = new Set();
+    /** @type {Set<NetworkPlus.RequestRow>} */
     const responseRows = new Set();
     for (const event of Array.isArray(events) ? events : []) {
       if (!isValidStreamEvent(event, context.variant)) continue;
       if (event.kind === 'ws-open-attempt') {
-        context.createRow(event);
+        /** @type {NonNullable<NetworkPlus.StreamIngestContext['createRow']>} */ (context.createRow)(event);
         continue;
       }
       const row = context.getRow(event.socketId);
@@ -12525,6 +16394,7 @@ const _NetworkPlus = (function () {
       }
       if (hasStructuredFrame) {
         const binary = event.binary === true;
+        /** @type {NetworkPlus.StreamFrame} */
         const frame = {
           type: sent ? 'send' : 'receive',
           time: event.at,
@@ -12549,8 +16419,10 @@ const _NetworkPlus = (function () {
               /^[a-z0-9-]{1,64}$/.test(event.fullId) && Number.isSafeInteger(event.fullLength) &&
               event.fullLength > WS_FRAME_PREVIEW_CHARS && event.fullLength <= WS_FULL_TEXT_LIMIT_CHARS
               ? { fullId: event.fullId, fullLength: event.fullLength, fullGeneration: context.fullFrameGeneration } : {}),
+            // planNativeWebSocketFrames gives the index and the length together.
             ...(row._readWsHarEntry && Number.isSafeInteger(event.fullIndex)
-              ? { fullIndex: event.fullIndex, fullLength: event.fullLength, fullGeneration: context.fullFrameGeneration } : {}),
+              ? { fullIndex: event.fullIndex, fullLength: /** @type {number} */ (event.fullLength),
+                fullGeneration: context.fullFrameGeneration } : {}),
           });
         } else {
           row._wsMessagesOmitted = (row._wsMessagesOmitted || 0) + 1;
@@ -12564,14 +16436,25 @@ const _NetworkPlus = (function () {
 
   // Base64 travels the mirror port for import bytes; both directions stay
   // chunk-safe so a large SAZ never builds one giant call-stack string.
+  /**
+   * @param {Uint8Array} bytes
+   * @returns {string}
+   */
   function bytesToBase64(bytes) {
     let binary = '';
     for (let index = 0; index < bytes.length; index += 8192) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(index, index + 8192));
+      // apply() takes any array-like object.
+      binary += String.fromCharCode.apply(
+        null, /** @type {number[]} */ (/** @type {unknown} */ (bytes.subarray(index, index + 8192)))
+      );
     }
     return btoa(binary);
   }
 
+  /**
+   * @param {string} base64
+   * @returns {Uint8Array<ArrayBuffer>}
+   */
   function base64ToBytes(base64) {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
@@ -12579,17 +16462,26 @@ const _NetworkPlus = (function () {
     return bytes;
   }
 
+  /** @returns {string} */
   function mirrorSessionToken() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
     return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {string | null}
+   */
   function normalizeHarSourceToken(value) {
     return typeof value === 'string' && /^[a-z0-9-]{1,64}$/i.test(value) ? value : null;
   }
 
   // Rough serialized size of a wire row, for chunking. Counting the two
   // transcript directions and headers covers everything that actually grows.
+  /**
+   * @param {NetworkPlus.MirrorWireRow} wireRow
+   * @returns {number}
+   */
   function estimateWireRowChars(wireRow) {
     let chars = 256 + (wireRow.request.url ? wireRow.request.url.length : 0);
     if (wireRow.harSource) chars += 192;
@@ -12598,7 +16490,7 @@ const _NetworkPlus = (function () {
     if (postData && Array.isArray(postData.params)) {
       for (const param of postData.params) {
         chars += 64;
-        for (const key of ['name', 'value', 'fileName', 'contentType', 'comment']) {
+        for (const key of /** @type {const} */ (['name', 'value', 'fileName', 'contentType', 'comment'])) {
           if (param && typeof param[key] === 'string') chars += param[key].length;
         }
       }
@@ -12614,11 +16506,19 @@ const _NetworkPlus = (function () {
 
   const WS_MESSAGES_UNAVAILABLE_REASON = 'WebSocket messages are unavailable from this DevTools session.';
 
+  /**
+   * @param {unknown} revision
+   * @param {unknown} frames
+   * @param {unknown} omitted
+   * @returns {NetworkPlus.StreamMessagesSnapshot | null} null when any part of it is not as expected.
+   */
   function readWsMessagesSnapshot(revision, frames, omitted) {
     if (!Number.isSafeInteger(revision) || revision < 0 ||
         !Number.isSafeInteger(omitted) || omitted < 0 ||
         !Array.isArray(frames) || frames.length > WS_MESSAGE_HISTORY_LIMIT) return null;
+    /** @type {NetworkPlus.StreamMessage[]} */
     const messages = [];
+    /** @type {Set<number>} */
     const ids = new Set();
     // Only bounded fields travel over the port. Even with six-character JSON
     // escapes throughout every preview, 100 messages fit below 2 MiB.
@@ -12638,6 +16538,7 @@ const _NetworkPlus = (function () {
     return { revision, frames: messages, omitted };
   }
 
+  /** @param {NetworkPlus.MirrorHostOptions} options */
   function createMirrorHostSession({
     postMessage,
     getRows,
@@ -12651,7 +16552,9 @@ const _NetworkPlus = (function () {
     let snapshotGeneration = 0;
     let pendingRowsEnabled = false;
     const getMirroredRows = () => getRows().filter((row) => pendingRowsEnabled || !row._pendingRequest);
+    /** @type {Map<string, NetworkPlus.MirrorImportTransfer>} */
     const importTransfers = new Map();
+    /** @type {Map<string, AbortController>} */
     const fullSearches = new Map();
     // Row ids restart at 1 in every DevTools session, and a mirror tab keeps
     // its rows after a disconnect. Without a session identity, a reattached
@@ -12659,7 +16562,13 @@ const _NetworkPlus = (function () {
     // present the wrong evidence. The token travels on everything that
     // carries or reconciles rows.
     const sessionToken = mirrorSessionToken();
+    /** @param {{ readonly viewer?: unknown, readonly commandId?: unknown }} message */
     const transferKey = (message) => String(message.viewer || '') + ':' + message.commandId;
+    /**
+     * @param {string} key
+     * @param {NetworkPlus.MirrorImportTransfer} transfer
+     * @param {string} error
+     */
     const failImport = (key, transfer, error) => {
       if (importTransfers.get(key) !== transfer) return;
       importTransfers.delete(key);
@@ -12681,6 +16590,7 @@ const _NetworkPlus = (function () {
         fullPayloadSearch: true,
         streamHarExport: true,
       });
+      /** @type {NetworkPlus.MirrorWireRow[]} */
       let chunk = [];
       let chunkChars = 0;
       const flushChunk = () => {
@@ -12714,14 +16624,25 @@ const _NetworkPlus = (function () {
         control: typeof getControlState === 'function' ? getControlState() : null,
       });
     };
+    /**
+     * @param {unknown} commandId
+     * @param {string} error
+     * @param {unknown} viewer
+     */
     const sendCommandResult = (commandId, error, viewer) => {
       postMessage({ type: 'command-result', commandId, viewer, ok: !error, error: error || '' });
     };
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorWebSocketExportRequest>} message */
     const sendWebSocketExport = ({ requestId, viewer, rowId, session, includeFrames }) => {
       if (session !== sessionToken || typeof viewer !== 'string' || !viewer ||
           !Number.isSafeInteger(requestId) || !Number.isSafeInteger(rowId) ||
           typeof includeFrames !== 'boolean') return;
-      const result = { type: 'ws-export-result', requestId, viewer, rowId, session };
+      // The rest of the answer is added below.
+      const result = /** @type {NetworkPlus.MirrorWebSocketExportResult} */ (
+        /** @type {NetworkPlus.MirrorRowAnswer<'ws-export-result'>} */ (
+          { type: 'ws-export-result', requestId, viewer, rowId, session }
+        )
+      );
       const row = getRows().find((candidate) => candidate.id === rowId && (pendingRowsEnabled || !candidate._pendingRequest));
       if (!row) {
         postMessage({ ...result, ok: false });
@@ -12738,11 +16659,13 @@ const _NetworkPlus = (function () {
         postMessage({ ...result, offset, frames: chunk, complete: offset + chunk.length === frames.length });
       }
     };
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorMessagesRequest>} message */
     const sendWsMessages = ({ requestId, viewer, rowId, session, minimumRevision }) => {
       if (session !== sessionToken || typeof viewer !== 'string' || !viewer || viewer.length > 128 ||
           !Number.isSafeInteger(requestId) || requestId <= 0 ||
           !Number.isSafeInteger(rowId) || rowId <= 0 ||
           !Number.isSafeInteger(minimumRevision) || minimumRevision < 0) return;
+      /** @type {NetworkPlus.MirrorRowAnswer<'ws-messages-result'>} */
       const result = { type: 'ws-messages-result', requestId, viewer, rowId, session };
       const row = getRows().find((candidate) => candidate.id === rowId && !candidate._pendingRequest);
       const revision = row?._streamRevision || 0;
@@ -12753,13 +16676,17 @@ const _NetworkPlus = (function () {
       const snapshot = readWsMessagesSnapshot(revision, row._wsMessages ?? [], row._wsMessagesOmitted ?? 0);
       postMessage(snapshot ? { ...result, ok: true, ...snapshot } : { ...result, ok: false });
     };
+    /** @param {{ readonly viewer?: unknown, readonly requestId?: unknown }} message */
     const fullSearchKey = ({ viewer, requestId }) => viewer + ':' + requestId;
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorFullSearchRequest>} message */
     const sendFullSearch = async (message) => {
       const { requestId, viewer, rowId, session, queries, options, after, frameIds, coverage } = message;
       if (session !== sessionToken || typeof viewer !== 'string' || !viewer || viewer.length > 128 ||
           !Number.isSafeInteger(requestId) || requestId <= 0 || !Number.isSafeInteger(rowId) || rowId <= 0) return;
+      /** @type {NetworkPlus.MirrorRowAnswer<'full-search-result'>} */
       const result = { type: 'full-search-result', requestId, viewer, rowId, session };
-      const withReason = (reason) => coverage === true && reason ? { reason } : {};
+      const withReason = (/** @type {NetworkPlus.UnsearchedReason | null | undefined} */ reason) =>
+        coverage === true && reason ? { reason } : {};
       if (!Array.isArray(queries) || queries.length === 0 || queries.length > 16 ||
           queries.some(query => typeof query !== 'string' || !query.trim() || query.length > 2048) || fullSearches.size >= 8) {
         postMessage({ ...result, ok: false, ...withReason('failed') });
@@ -12776,7 +16703,9 @@ const _NetworkPlus = (function () {
       fullSearches.set(key, controller);
       const current = () => !controller.signal.aborted && !row._retentionDisposed;
       try {
+        /** @type {NetworkPlus.MirrorFullSearchResult['hits']} */
         let hits = null;
+        /** @type {NetworkPlus.UnsearchedReason | null | undefined} */
         let reason;
         if (Array.isArray(frameIds) && queries.length === 1 && frameIds.length <= WS_MESSAGE_HISTORY_LIMIT &&
             frameIds.every(id => Number.isSafeInteger(id) && id > 0)) {
@@ -12790,9 +16719,9 @@ const _NetworkPlus = (function () {
             wholeWord: options?.wholeWord === true,
             regex: options?.regex === true,
           };
-          const rules = queries.map(query => compileSearchQuery(query, queryOptions).regex);
+          const rules = /** @type {string[]} */ (queries).map(query => compileSearchQuery(query, queryOptions).regex);
           if (rules.every(Boolean)) {
-            const search = createPayloadSearcher(controller.signal);
+            const search = /** @type {NetworkPlus.PayloadSearcher} */ (createPayloadSearcher(controller.signal));
             try {
               if (coverage === true) {
                 if (typeof row.responseContent !== 'string' && !row._responseSearchSource && !canReadResponseBody(row)) {
@@ -12821,10 +16750,12 @@ const _NetworkPlus = (function () {
         fullSearches.delete(key);
       }
     };
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorStreamHarRequest>} message */
     const sendStreamHar = ({ requestId, viewer, rowId, session, minimumRevision, includeBodies }) => {
       if (session !== sessionToken || typeof viewer !== 'string' || !viewer ||
           !Number.isSafeInteger(requestId) || !Number.isSafeInteger(rowId) ||
           !Number.isSafeInteger(minimumRevision) || minimumRevision < 0 || typeof includeBodies !== 'boolean') return;
+      /** @type {NetworkPlus.MirrorRowAnswer<'stream-har-result'>} */
       const result = { type: 'stream-har-result', requestId, viewer, rowId, session };
       const row = getRows().find((candidate) => candidate.id === rowId && isLiveStreamRow(candidate));
       const revision = row?._streamRevision || 0;
@@ -12838,10 +16769,13 @@ const _NetworkPlus = (function () {
       if (!includeBodies) {
         // The viewer applies the usual HAR sanitizer at download time.
         // Exclude secrets from the snapshot transport itself as well.
+        const rawQuery = getUrlQueryText(entry.request.url);
         entry.request.url = sanitizeUrl(entry.request.url).value;
         entry.request.headers = sanitizeHeaders(entry.request.headers).value;
-        entry.request.queryString = sanitizeNamedValues(entry.request.queryString).value;
+        entry.request.queryString = sanitizeNamedValues(markBareFields(entry.request.queryString, rawQuery), true).value;
         entry.response.headers = sanitizeHeaders(entry.response.headers).value;
+        entry.response.redirectURL = sanitizeRedirectUrl(entry.response.redirectURL).value;
+        if (entry._initiator) entry._initiator = sanitizeHarInitiator(entry._initiator).value;
       }
       const snapshot = JSON.stringify(entry);
       if (snapshot.length > MIRROR_STREAM_HAR_TOTAL_CHARS) {
@@ -12855,6 +16789,7 @@ const _NetworkPlus = (function () {
         });
       }
     };
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorViewerMessage> | null | undefined} message */
     const handleMessage = (message) => {
       if (!message || typeof message !== 'object') return;
       if (message.type === 'hello' || message.type === 'snapshot-request') {
@@ -12878,7 +16813,7 @@ const _NetworkPlus = (function () {
                 content: payload.content,
                 encoding: payload.encoding,
               }),
-            (error) =>
+            (/** @type {Error | null | undefined} */ error) =>
               postMessage({
                 type: 'body-result',
                 requestId,
@@ -12938,11 +16873,13 @@ const _NetworkPlus = (function () {
           }
         }
         const key = transferKey(message);
+        /** @type {NetworkPlus.MirrorImportTransfer} */
         const transfer = {
           commandId: message.commandId,
           viewer: message.viewer,
-          fileName: message.fileName,
-          size: message.size,
+          // validateImportSource has tested these two.
+          fileName: /** @type {string} */ (message.fileName),
+          size: /** @type {number} */ (message.size),
           harSourceToken: getImportFormat(message.fileName) === 'har' ? normalizeHarSourceToken(message.harSourceToken) : null,
           parts: [],
           receivedBytes: 0,
@@ -12955,9 +16892,10 @@ const _NetworkPlus = (function () {
             failImport(key, transfer, 'Reload both Network+ views to stream this HAR.');
             return;
           }
+          /** @type {TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>} */
           const channel = new TransformStream();
           transfer.writer = channel.writable.getWriter();
-          receiveHarStream(message.fileName, channel.readable, (error) => {
+          receiveHarStream(/** @type {string} */ (message.fileName), channel.readable, (error) => {
             if (error) {
               failImport(key, transfer, error);
             } else if (importTransfers.get(key) === transfer) {
@@ -13046,6 +16984,10 @@ const _NetworkPlus = (function () {
       sendSnapshot,
       sendSync,
       handleMessage,
+      /**
+       * @param {NetworkPlus.RequestRow} row
+       * @param {boolean} [completedPending] The row was a pending request until now.
+       */
       pushRow: (row, completedPending = false) => {
         if (!pendingRowsEnabled) {
           if (row._pendingRequest) return;
@@ -13058,6 +17000,7 @@ const _NetworkPlus = (function () {
         }
         postMessage({ type: 'row', session: sessionToken, row: serializeRowForMirror(row) });
       },
+      /** @param {NetworkPlus.RequestRow} row */
       pushResponseBodyIssue: (row) => {
         postMessage({
           type: 'response-body-issue',
@@ -13079,6 +17022,7 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /** @param {NetworkPlus.MirrorViewerOptions} options */
   function createMirrorViewerSession({
     postMessage,
     appendWireRow,
@@ -13088,10 +17032,13 @@ const _NetworkPlus = (function () {
     getLocalMaxId,
     onHostSync,
   }) {
+    /** @type {NetworkPlus.MirrorPendingSnapshot | null} */
     let pendingSnapshot = null;
     let nextExportRequestId = 1;
     let nextCommandId = 1;
+    /** @type {Map<unknown, NetworkPlus.MirrorPendingRequest>} */
     const pendingExportCallbacks = new Map();
+    /** @type {Map<unknown, NetworkPlus.MirrorPendingCommand>} */
     const pendingCommandCallbacks = new Map();
     // chrome.runtime.connect fires onConnect in every extension context, so a
     // duplicated mirror tab shares the host's port. Every request carries this
@@ -13099,16 +17046,26 @@ const _NetworkPlus = (function () {
     // the callbacks of the tab that asked. Results without an echo (an older
     // host) are accepted as before.
     const viewerNonce = mirrorSessionToken();
+    /** @param {{ readonly viewer?: unknown }} message */
     const resultIsForAnotherViewer = (message) => message.viewer != null && message.viewer !== viewerNonce;
     // The host session that produced the rows currently on screen. Row ids
     // restart at 1 per DevTools session, so rows may only ever be matched by
     // id within one session; a new token means the table must be rebuilt, not
     // reconciled.
+    /**
+     * A pushed row can set it to anything, because it is only ever compared.
+     * @type {unknown}
+     */
     let hostSessionToken = null;
     let webSocketExportSupported = false;
     let webSocketMessagesSupported = false;
     let fullPayloadSearchSupported = false;
     let streamHarExportSupported = false;
+    /**
+     * @param {unknown} requestId
+     * @param {Error | null} error
+     * @param {NetworkPlus.MirrorAnswers[keyof NetworkPlus.MirrorAnswers] | null} [payload]
+     */
     const settleExport = (requestId, error, payload = null) => {
       const pending = pendingExportCallbacks.get(requestId);
       if (!pending) return;
@@ -13116,11 +17073,18 @@ const _NetworkPlus = (function () {
       clearTimeout(pending.timer);
       pending.callback(error, payload);
     };
+    /**
+     * @template {NetworkPlus.MirrorRowRequest['type']} Type
+     * @param {Type} type
+     * @param {number} rowId
+     * @param {NetworkPlus.MirrorCallback<NetworkPlus.MirrorAnswers[Type]>} callback
+     * @param {NetworkPlus.MirrorRequestOptions<Type>} [options]
+     */
     const requestExport = (type, rowId, callback, options) => {
       const requestId = nextExportRequestId++;
       // Same discipline commands got: a host that drops the result must not
       // park this entry (and its closure) in the map until disconnect.
-      const pending = { type, rowId, callback, ...options };
+      const pending = /** @type {NetworkPlus.MirrorPendingRequest} */ ({ type, rowId, callback, ...options });
       const timeoutReason = {
         'body-request': 'The DevTools session did not answer the body request in time.',
         'ws-export-request': 'The DevTools session did not answer the WebSocket export request in time.',
@@ -13141,7 +17105,9 @@ const _NetworkPlus = (function () {
       pendingExportCallbacks.set(requestId, pending);
       if (pending.timer && typeof pending.timer.unref === 'function') pending.timer.unref();
       try {
-        postMessage({ type, requestId, rowId, viewer: viewerNonce, ...options });
+        postMessage(/** @type {NetworkPlus.MirrorRowRequest} */ (
+          { type, requestId, rowId, viewer: viewerNonce, ...options }
+        ));
       } catch (error) {
         clearTimeout(pending.timer);
         pendingExportCallbacks.delete(requestId);
@@ -13149,8 +17115,24 @@ const _NetworkPlus = (function () {
       }
       return requestId;
     };
+    /**
+     * @param {number} rowId
+     * @param {NetworkPlus.MirrorCallback<NetworkPlus.RawResponsePayload>} callback
+     */
     const requestBody = (rowId, callback) => requestExport('body-request', rowId, callback);
-    const requestFullSearch = (rowId, session, queries, options, after, frameIds, signal, coverage = false) => {
+    const requestFullSearch = /** @type {NetworkPlus.MirrorFullSearch} */ (
+    /**
+     * @param {number} rowId
+     * @param {unknown} session
+     * @param {string[]} queries
+     * @param {Partial<NetworkPlus.SearchOptions>} options
+     * @param {number | null} after
+     * @param {number[] | null} frameIds
+     * @param {AbortSignal} [signal]
+     * @param {boolean} [coverage]
+     * @returns {Promise<NetworkPlus.MirrorSearchAnswer>}
+     */
+    (rowId, session, queries, options, after, frameIds, signal, coverage = false) => {
       if (!fullPayloadSearchSupported || pendingSnapshot || !session || session !== hostSessionToken || signal?.aborted) {
         return Promise.resolve(coverage ? { results: null, reason: 'missing' } : null);
       }
@@ -13169,7 +17151,13 @@ const _NetworkPlus = (function () {
         }, { session, queries, options, after, frameIds, ...(coverage ? { coverage: true } : {}) });
         signal?.addEventListener('abort', abort, { once: true });
       });
-    };
+    });
+    /**
+     * @param {number} rowId
+     * @param {unknown} session
+     * @param {boolean} includeFrames
+     * @param {NetworkPlus.MirrorCallback<NetworkPlus.WebSocketExport>} callback
+     */
     const requestWebSocketExport = (rowId, session, includeFrames, callback) => {
       if (!webSocketExportSupported || pendingSnapshot || !session || session !== hostSessionToken) {
         callback(new Error('WebSocket frames are unavailable from this DevTools session.'), null);
@@ -13177,6 +17165,12 @@ const _NetworkPlus = (function () {
       }
       requestExport('ws-export-request', rowId, callback, { session, includeFrames });
     };
+    /**
+     * @param {number} rowId
+     * @param {unknown} session
+     * @param {number} minimumRevision
+     * @param {NetworkPlus.MirrorCallback<NetworkPlus.StreamMessagesSnapshot>} callback
+     */
     const requestWsMessages = (rowId, session, minimumRevision, callback) => {
       if (!webSocketMessagesSupported || pendingSnapshot || !session || session !== hostSessionToken ||
           !Number.isSafeInteger(rowId) || rowId <= 0 ||
@@ -13186,6 +17180,7 @@ const _NetworkPlus = (function () {
       }
       requestExport('ws-messages-request', rowId, callback, { session, minimumRevision });
     };
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorMessagesResult>} message */
     const receiveWsMessages = (message) => {
       const { requestId, rowId, session, viewer, revision, frames, omitted } = message;
       const pending = pendingExportCallbacks.get(requestId);
@@ -13198,6 +17193,13 @@ const _NetworkPlus = (function () {
       }
       settleExport(requestId, null, snapshot);
     };
+    /**
+     * @param {number} rowId
+     * @param {unknown} session
+     * @param {number} minimumRevision
+     * @param {boolean} includeBodies
+     * @param {NetworkPlus.MirrorCallback<NetworkPlus.HarEntrySource>} callback
+     */
     const requestStreamHar = (rowId, session, minimumRevision, includeBodies, callback) => {
       if (!streamHarExportSupported || pendingSnapshot || !session || session !== hostSessionToken) {
         callback(new Error(STREAM_HAR_UNAVAILABLE_REASON), null);
@@ -13205,6 +17207,7 @@ const _NetworkPlus = (function () {
       }
       requestExport('stream-har-request', rowId, callback, { session, minimumRevision, includeBodies });
     };
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorStreamHarResult>} message */
     const receiveStreamHar = (message) => {
       const { requestId, rowId, session, revision, offset, total, data } = message;
       const pending = pendingExportCallbacks.get(requestId);
@@ -13223,12 +17226,14 @@ const _NetworkPlus = (function () {
         fail();
         return;
       }
-      pending.chunks.push(data);
+      /** @type {string[]} */ (pending.chunks).push(data);
       pending.received = offset + data.length;
       if (pending.received < total) return;
       let entry;
       try {
-        entry = JSON.parse(pending.chunks.join(''));
+        entry = /** @type {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} */ (
+          JSON.parse(/** @type {string[]} */ (pending.chunks).join(''))
+        );
       } catch (_error) {
         fail();
         return;
@@ -13236,6 +17241,7 @@ const _NetworkPlus = (function () {
       if (!isStreamHarEntry(entry, pending.includeBodies)) fail();
       else settleExport(requestId, null, entry);
     };
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorWebSocketExportResult>} message */
     const receiveWebSocketExport = (message) => {
       const { requestId, rowId, session, count, droppedFrames, binaryFramesWithoutPayload, offset, frames, complete } = message;
       const pending = pendingExportCallbacks.get(requestId);
@@ -13273,6 +17279,10 @@ const _NetworkPlus = (function () {
         else settleExport(requestId, null, payload);
       }
     };
+    /**
+     * @param {unknown} commandId
+     * @param {Error | null} error
+     */
     const settleCommand = (commandId, error) => {
       const pending = pendingCommandCallbacks.get(commandId);
       if (!pending) return;
@@ -13280,19 +17290,27 @@ const _NetworkPlus = (function () {
       if (pending.timer) clearTimeout(pending.timer);
       pending.callback(error);
     };
+    /** @param {number} commandId */
     const discardCommand = (commandId) => {
       const pending = pendingCommandCallbacks.get(commandId);
       if (!pending) return;
       pendingCommandCallbacks.delete(commandId);
       if (pending.timer) clearTimeout(pending.timer);
     };
+    /**
+     * @param {(error: Error | null) => void} callback
+     * @param {number} timeoutMs
+     */
     const trackCommand = (callback, timeoutMs) => {
       const commandId = nextCommandId;
       nextCommandId += 1;
-      const pending = { callback: typeof callback === 'function' ? callback : () => {}, timer: null };
+      const pending = /** @type {NetworkPlus.MirrorPendingCommand} */ (
+        { callback: typeof callback === 'function' ? callback : () => {}, timer: null }
+      );
       pendingCommandCallbacks.set(commandId, pending);
       pending.restartTimer = () => {
-        clearTimeout(pending.timer);
+        // null at first, which clearTimeout ignores.
+        clearTimeout(/** @type {NetworkPlus.MirrorTimer} */ (pending.timer));
         pending.timer = setTimeout(() => {
           settleCommand(
             commandId,
@@ -13304,6 +17322,11 @@ const _NetworkPlus = (function () {
       pending.restartTimer();
       return commandId;
     };
+    /**
+     * @param {NetworkPlus.MirrorCommandName} name
+     * @param {NetworkPlus.MirrorCommandArgs} args
+     * @param {(error: Error | null) => void} callback
+     */
     const sendCommand = (name, args, callback) => {
       const commandId = trackCommand(callback, MIRROR_COMMAND_TIMEOUT_MS);
       try {
@@ -13313,6 +17336,12 @@ const _NetworkPlus = (function () {
         throw error;
       }
     };
+    /**
+     * @param {string} fileName
+     * @param {Uint8Array} bytes
+     * @param {(error: Error | null) => void} callback
+     * @param {string} [harSourceToken]
+     */
     const sendImportFile = (fileName, bytes, callback, harSourceToken) => {
       const commandId = trackCommand(callback, MIRROR_IMPORT_RESULT_TIMEOUT_MS);
       try {
@@ -13334,7 +17363,13 @@ const _NetworkPlus = (function () {
         throw error;
       }
     };
+    /**
+     * @param {Pick<File, 'name' | 'size' | 'stream'>} file
+     * @param {(error: Error | null) => void} callback
+     * @param {string} [harSourceToken]
+     */
     const sendHarStream = async (file, callback, harSourceToken) => {
+      /** @type {(() => void) | null | undefined} */
       let finishAck;
       let completed = false;
       const commandId = trackCommand((error) => {
@@ -13349,7 +17384,7 @@ const _NetworkPlus = (function () {
         }
         callback(error);
       }, MIRROR_IMPORT_RESULT_TIMEOUT_MS);
-      const pending = pendingCommandCallbacks.get(commandId);
+      const pending = /** @type {NetworkPlus.MirrorPendingCommand} */ (pendingCommandCallbacks.get(commandId));
       try {
         postMessage({
           type: 'import-begin', commandId, viewer: viewerNonce, fileName: file.name, size: file.size, stream: true,
@@ -13357,10 +17392,11 @@ const _NetworkPlus = (function () {
         });
         for await (const bytes of file.stream()) {
           for (let offset = 0; offset < bytes.length && !completed; offset += MIRROR_IMPORT_CHUNK_BYTES) {
+            /** @type {Promise<void>} */
             const acknowledged = new Promise((resolve) => { finishAck = resolve; });
             pending.acknowledge = () => {
               pending.restartTimer();
-              finishAck();
+              /** @type {() => void} */ (finishAck)();
             };
             postMessage({
               type: 'import-chunk',
@@ -13376,9 +17412,10 @@ const _NetworkPlus = (function () {
         }
         if (!completed) postMessage({ type: 'import-end', commandId, viewer: viewerNonce });
       } catch (error) {
-        settleCommand(commandId, error);
+        settleCommand(commandId, /** @type {Error} */ (error));
       }
     };
+    /** @param {NetworkPlus.MirrorReceived<NetworkPlus.MirrorHostMessage> | null | undefined} message */
     const handleMessage = (message) => {
       if (!message || typeof message !== 'object') return;
       switch (message.type) {
@@ -13471,7 +17508,10 @@ const _NetworkPlus = (function () {
           const pending = pendingExportCallbacks.get(message.requestId);
           if (pending?.type !== 'body-request') return;
           if (message.ok) settleExport(message.requestId, null, { content: message.content, encoding: message.encoding });
-          else settleExport(message.requestId, new Error(message.error || 'Response content is unavailable.'));
+          else settleExport(message.requestId, new Error(
+            // Error makes a string of whatever it is given.
+            /** @type {string} */ (message.error || 'Response content is unavailable.')
+          ));
           break;
         }
         case 'full-search-result': {
@@ -13480,8 +17520,12 @@ const _NetworkPlus = (function () {
               message.session === hostSessionToken && message.session === pending.session && message.rowId === pending.rowId) {
             const hits = message.ok === true ? validateMirrorSearchResult(message.hits, pending) : null;
             const reason = typeof message.reason === 'string' && Object.hasOwn(RESPONSE_SEARCH_COVERAGE_KEYS, message.reason)
-              ? message.reason : 'missing';
-            settleExport(message.requestId, null, pending.coverage ? { results: hits, reason: hits ? null : reason } : hits);
+              ? /** @type {NetworkPlus.UnsearchedReason} */ (message.reason) : 'missing';
+            settleExport(message.requestId, null, pending.coverage ? {
+              // Coverage is only asked of a response body.
+              results: /** @type {NetworkPlus.PayloadSearchResults | null} */ (hits),
+              reason: hits ? null : reason
+            } : hits);
           }
           break;
         }
@@ -13507,12 +17551,16 @@ const _NetworkPlus = (function () {
           if (resultIsForAnotherViewer(message)) return;
           settleCommand(
             message.commandId,
-            message.ok ? null : new Error(message.error || 'The DevTools session rejected the command.'),
+            message.ok ? null : new Error(
+              // Error makes a string of whatever it is given.
+              /** @type {string} */ (message.error || 'The DevTools session rejected the command.')
+            ),
           );
           break;
         }
       }
     };
+    /** @param {string} reason */
     const failPendingBodyRequests = (reason) => {
       pendingSnapshot = null;
       webSocketExportSupported = false;
@@ -13539,6 +17587,12 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {number} [timeoutMs]
+   * @param {number} [maxBytes]
+   * @returns {Promise<NetworkPlus.ResponsePayload>}
+   */
   function fetchResponsePayload(row, timeoutMs = RESPONSE_CONTENT_TIMEOUT_MS, maxBytes = Infinity) {
     // An explicit Full HAR may start while bounded prefetch is pending.
     // Measurement stays separate so its cache verdict cannot omit that export.
@@ -13546,7 +17600,9 @@ const _NetworkPlus = (function () {
     if (row[promiseKey]) return row[promiseKey];
     const requestLabel = row.id == null ? 'unknown request' : 'request ' + row.id;
     const readImported = row._originalHarHasBody && typeof row._readImportedHarEntry === 'function'
-      ? () => row._readImportedHarEntry(() => !row._retentionDisposed).then((entry) => {
+      ? () => /** @type {NonNullable<typeof row._readImportedHarEntry>} */ (row._readImportedHarEntry)(
+        () => !row._retentionDisposed
+      ).then((entry) => {
         const content = entry.response.content;
         if (typeof content?.text !== 'string') throw new Error('The archived response body is unavailable within the read budget.');
         return { content: content.text, encoding: content.encoding };
@@ -13561,6 +17617,7 @@ const _NetworkPlus = (function () {
     if (!readImported && typeof row._mirrorFetchBody === 'function') {
       // Mirror rows hold no getContent; the DevTools session serves the body
       // over the port. The timeout guards a host that stops responding.
+      /** @type {Promise<NetworkPlus.ResponsePayload>} */
       const pending = new Promise((resolve, reject) => {
         let settled = false;
         const timeoutId = setTimeout(() => {
@@ -13569,7 +17626,7 @@ const _NetworkPlus = (function () {
           reject(new Error('Timed out retrieving response content for ' + requestLabel));
         }, timeoutMs);
         Promise.resolve()
-          .then(() => row._mirrorFetchBody())
+          .then(() => /** @type {NonNullable<typeof row._mirrorFetchBody>} */ (row._mirrorFetchBody)())
           .then(
             (payload) => {
               if (settled) return;
@@ -13586,10 +17643,12 @@ const _NetworkPlus = (function () {
                   ),
                 );
               } catch (error) {
-                reject(new Error('Failed to process response content for ' + requestLabel + ': ' + error.message));
+                reject(new Error(
+                  'Failed to process response content for ' + requestLabel + ': ' + /** @type {Error} */ (error).message
+                ));
               }
             },
-            (error) => {
+            (/** @type {Error | null | undefined} */ error) => {
               if (settled) return;
               settled = true;
               clearTimeout(timeoutId);
@@ -13619,7 +17678,10 @@ const _NetworkPlus = (function () {
       try {
         return measureResponsePayload(content, encoding, resolveRowResponseCharset(row), isHtmlLikeMime(row.type), maxBytes);
       } catch (error) {
-        throw new Error('Failed to process response content for ' + requestLabel + ': ' + error.message, { cause: error });
+        throw new Error(
+          'Failed to process response content for ' + requestLabel + ': ' + /** @type {Error} */ (error).message,
+          { cause: error }
+        );
       }
     });
     row[promiseKey] = pending;
@@ -13630,12 +17692,18 @@ const _NetworkPlus = (function () {
     return pending;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {number} [timeoutMs]
+   * @returns {Promise<NetworkPlus.RawResponsePayload>}
+   */
   function fetchRawLiveResponsePayload(row, timeoutMs = RESPONSE_CONTENT_TIMEOUT_MS) {
     if (row._liveRawResponsePromise) return row._liveRawResponsePromise;
     const requestLabel = row.id == null ? 'unknown request' : 'request ' + row.id;
     if (!row._reqObj || typeof row._reqObj.getContent !== 'function') {
       return Promise.reject(new Error('Response content is unavailable for ' + requestLabel));
     }
+    /** @type {Promise<NetworkPlus.RawResponsePayload>} */
     const pending = new Promise((resolve, reject) => {
       let settled = false;
       const timeoutId = setTimeout(() => {
@@ -13644,6 +17712,7 @@ const _NetworkPlus = (function () {
         reject(new Error('Timed out retrieving response content for ' + requestLabel));
       }, timeoutMs);
 
+      /** @param {string} message */
       const fail = (message) => {
         if (settled) return;
         settled = true;
@@ -13652,7 +17721,8 @@ const _NetworkPlus = (function () {
       };
 
       try {
-        row._reqObj.getContent((content, encoding) => {
+        /** @type {Required<Pick<NetworkPlus.BodySource, 'getContent'>>} */
+        (row._reqObj).getContent((content, encoding) => {
           // Chromium expects lastError to be read even after our timeout has fired.
           const runtimeError =
             typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError
@@ -13672,7 +17742,7 @@ const _NetworkPlus = (function () {
           resolve({ content, encoding });
         });
       } catch (error) {
-        fail('Failed to retrieve response content for ' + requestLabel + ': ' + error.message);
+        fail('Failed to retrieve response content for ' + requestLabel + ': ' + /** @type {Error} */ (error).message);
       }
     });
     row._liveRawResponsePromise = pending;
@@ -13684,6 +17754,11 @@ const _NetworkPlus = (function () {
   }
 
   // [U1] Pre-fetch response content into the bounded shared cache.
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {number} [timeoutMs]
+   * @returns {Promise<NetworkPlus.RequestRow>}
+   */
   function cacheResponseContent(row, timeoutMs = RESPONSE_CONTENT_TIMEOUT_MS) {
     if (row._responseContentPromise) return row._responseContentPromise;
     if (row._responseBodyIssue === 'navigation') return Promise.reject(new Error(NAVIGATION_BODY_UNAVAILABLE_REASON));
@@ -13705,9 +17780,12 @@ const _NetworkPlus = (function () {
     }
     if (row._managedRetention && row.responseContentSize > MAX_RESPONSE_BODY_BYTES) {
       try {
-        return Promise.resolve(admitResponsePayload(row, { bytes: row.responseContentSize }));
+        // It throws for the size before it reads anything else.
+        return Promise.resolve(admitResponsePayload(
+          row, /** @type {NetworkPlus.ResponsePayload} */ ({ bytes: row.responseContentSize })
+        ));
       } catch (error) {
-        row.responseContentError = error;
+        row.responseContentError = /** @type {Error} */ (error);
         return Promise.reject(error);
       }
     }
@@ -13738,7 +17816,7 @@ const _NetworkPlus = (function () {
         }
         return row;
       })
-      .catch((error) => {
+      .catch((/** @type {Error} */ error) => {
         if (streamRevision !== row._mirrorStreamRevision) return row;
         if (markUnavailableBodyAfterNavigation(row, error)) throw new Error(NAVIGATION_BODY_UNAVAILABLE_REASON);
         row.responseContentError = error;
@@ -13768,6 +17846,10 @@ const _NetworkPlus = (function () {
     return pending;
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {Promise<NetworkPlus.HarContent>}
+   */
   async function resolveHarResponseContent(row) {
     if (typeof row.responseContent === 'string') return buildHarResponseContent(row);
     try {
@@ -13778,7 +17860,7 @@ const _NetworkPlus = (function () {
       const payload = await pending;
       return buildHarResponseContent(row, payload);
     } catch (error) {
-      row.responseContentReason = row.responseContentReason || error.message;
+      row.responseContentReason = row.responseContentReason || /** @type {Error} */ (error).message;
       return buildHarResponseContent(row);
     }
   }
@@ -13786,6 +17868,7 @@ const _NetworkPlus = (function () {
   // ---- Edit-and-resend (DevTools sessions only) ----
   // Keep request values in an isolated execution world, with the inspected
   // document's origin and cookies. The page world can replace its own fetch.
+  /** @type {readonly string[]} */
   const RESEND_BROWSER_MANAGED_HEADERS = Object.freeze([
     'accept-charset',
     'accept-encoding',
@@ -13810,6 +17893,10 @@ const _NetworkPlus = (function () {
   ]);
   const RESEND_METHOD_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
+  /**
+   * @param {string} name
+   * @returns {boolean}
+   */
   function isBrowserManagedHeaderName(name) {
     const normalized = String(name || '').toLowerCase();
     return (
@@ -13819,6 +17906,10 @@ const _NetworkPlus = (function () {
     );
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {URL | null}
+   */
   function parseResendUrl(value) {
     if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return null;
     try {
@@ -13829,11 +17920,20 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {Pick<NetworkPlus.RequestRow, 'method' | 'url'> | null} row
+   * @returns {boolean}
+   */
   function canResendRow(row) {
     return Boolean(row && row.method !== 'WS' && parseResendUrl(row.url));
   }
 
+  /**
+   * @param {Partial<Pick<NetworkPlus.RequestRow, 'method' | 'url' | 'requestHeaders' | 'requestPostData'>>} row
+   * @returns {NetworkPlus.ResendSpec}
+   */
   function buildResendSpecFromRow(row) {
+    /** @type {NetworkPlus.NamedValue[]} */
     const headers = [];
     for (const header of (row && row.requestHeaders) || []) {
       const name = String((header && header.name) || '');
@@ -13851,12 +17951,22 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.NamedValue[]} headers
+   * @returns {string}
+   */
   function formatHeaderLines(headers) {
     return (headers || []).map((header) => header.name + ': ' + header.value).join('\n');
   }
 
+  /**
+   * @param {string} text
+   * @returns {{ headers: NetworkPlus.NamedValue[], invalidLines: string[] }}
+   */
   function parseHeaderLines(text) {
+    /** @type {NetworkPlus.NamedValue[]} */
     const headers = [];
+    /** @type {string[]} */
     const invalidLines = [];
     for (const rawLine of String(text || '').split('\n')) {
       const line = rawLine.trim();
@@ -13878,13 +17988,18 @@ const _NetworkPlus = (function () {
   // "Copy as cURL (bash)" output from Chrome, Edge, and Firefox uses
   // exactly this subset. Pure string work — nothing here touches the
   // network or the DOM.
+  /**
+   * @param {string} text
+   * @returns {string[]}
+   */
   function tokenizeShellCommand(text) {
     const source = String(text || '');
+    /** @type {string[]} */
     const tokens = [];
     let current = '';
     let hasCurrent = false;
     let index = 0;
-    const push = (piece) => {
+    const push = (/** @type {string} */ piece) => {
       current += piece;
       hasCurrent = true;
     };
@@ -13924,6 +18039,7 @@ const _NetworkPlus = (function () {
           }
           if (c === '\\') {
             const esc = source[i + 1];
+            /** @type {Record<string, string>} */
             const simple = { n: '\n', t: '\t', r: '\r', '\\': '\\', "'": "'", '"': '"', 0: '\0' };
             if (esc === 'x' && /^[0-9a-fA-F]{2}/.test(source.slice(i + 2))) {
               out += String.fromCharCode(parseInt(source.slice(i + 2, i + 4), 16));
@@ -14017,20 +18133,28 @@ const _NetworkPlus = (function () {
 
   // Parses the supported cURL subset into a resend spec, or fails closed
   // naming the first unsupported flag instead of guessing at semantics.
+  /**
+   * @param {string} text
+   * @returns {{ ok: true, spec: NetworkPlus.ResendSpec, notes: string[] } | { ok: false, error: string }}
+   */
   function parseCurlCommand(text) {
     let tokens;
     try {
       tokens = tokenizeShellCommand(text);
     } catch (error) {
-      return { ok: false, error: error.message };
+      return { ok: false, error: /** @type {Error} */ (error).message };
     }
     if (tokens[0] === '$') tokens.shift();
     if (tokens.length === 0 || !/^curl(\.exe)?$/i.test(tokens[0])) {
       return { ok: false, error: 'the command must start with curl' };
     }
+    /** @type {NetworkPlus.ResendSpec} */
     const spec = { method: '', url: '', headers: [], body: '', credentials: true };
+    /** @type {string[]} */
     const notes = [];
+    /** @type {string[]} */
     const ignored = [];
+    /** @type {string[]} */
     const dataParts = [];
     let sendDataAsQuery = false;
     try {
@@ -14124,7 +18248,7 @@ const _NetworkPlus = (function () {
         spec.url = token;
       }
     } catch (error) {
-      return { ok: false, error: error.message };
+      return { ok: false, error: /** @type {Error} */ (error).message };
     }
     if (dataParts.length > 0) {
       if (sendDataAsQuery) {
@@ -14147,6 +18271,11 @@ const _NetworkPlus = (function () {
     return { ok: true, spec, notes };
   }
 
+  /**
+   * @param {NetworkPlus.ExtensionApi['permissions']} permissions
+   * @param {URL} target
+   * @returns {Promise<boolean>}
+   */
   function requestResendPermission(permissions, target) {
     const port = target.port || (target.protocol === 'https:' ? '443' : '80');
     return permissions.request({
@@ -14191,6 +18320,13 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {NetworkPlus.ScriptingApi | undefined} scripting
+   * @param {number} tabId
+   * @param {unknown} spec
+   * @param {() => boolean} isCurrent
+   * @returns {Promise<number>}
+   */
   async function runInspectedResend(scripting, tabId, spec, isCurrent) {
     const url = isRecord(spec) && parseResendUrl(spec.url);
     if (!url || typeof spec.method !== 'string' || !RESEND_METHOD_PATTERN.test(spec.method) ||
@@ -14202,13 +18338,15 @@ const _NetworkPlus = (function () {
       method: spec.method,
       url: url.href,
       headers: spec.headers
-        .filter((header) => isRecord(header) && typeof header.name === 'string' && typeof header.value === 'string' &&
+        .filter(/** @returns {header is NetworkPlus.NamedValue} */ (header) =>
+          isRecord(header) && typeof header.name === 'string' && typeof header.value === 'string' &&
           !isBrowserManagedHeaderName(header.name))
         .map((header) => [header.name, header.value]),
       body: typeof spec.body === 'string' ? spec.body : '',
       credentials: spec.credentials !== false,
     };
     const marker = crypto.randomUUID();
+    /** @type {NetworkPlus.InjectionResult<boolean> | undefined} */
     let probe;
     try {
       [probe] = await scripting.executeScript({
@@ -14224,6 +18362,7 @@ const _NetworkPlus = (function () {
     if (probe?.result !== true) throw new Error('resendErrSiteMismatch');
     if (typeof probe.documentId !== 'string' || !probe.documentId) throw new Error('resendErrUnavailable');
     if (!isCurrent()) throw new Error('resendErrDocumentChanged');
+    /** @type {NetworkPlus.InjectionResult<{ status: number, error: string }> | undefined} */
     let send;
     try {
       [send] = await scripting.executeScript({
@@ -14236,7 +18375,7 @@ const _NetworkPlus = (function () {
     } catch (error) {
       throw new Error('resendErrUnconfirmed', { cause: error });
     }
-    if (send?.result?.error) throw new Error(send.result.error);
+    if (send?.result?.error) throw new Error(/** @type {string} */ (send.result.error));
     const status = send?.result?.status;
     if (send?.documentId !== probe.documentId || !Number.isInteger(status) || status < 200 || status > 599) {
       throw new Error('resendErrUnconfirmed');
@@ -14254,6 +18393,10 @@ const _NetworkPlus = (function () {
   const JWT_MAX_HEADER_CHARS = 64 * 1024;
   const JWT_MAX_FINDINGS = 4;
 
+  /**
+   * @param {string} value
+   * @returns {Generator<{ at: number, token: string }, void, void>}
+   */
   function* findJwtCandidates(value) {
     if (value.length > JWT_MAX_HEADER_CHARS) return;
     const starts = /\beyJ/g;
@@ -14262,7 +18405,7 @@ const _NetworkPlus = (function () {
     let tokenEnd = -1;
     let match;
     let candidateCount = 0;
-    const scanSegment = (offset) => {
+    const scanSegment = (/** @type {number} */ offset) => {
       segment.lastIndex = offset;
       segment.exec(value);
       return segment.lastIndex;
@@ -14285,9 +18428,17 @@ const _NetworkPlus = (function () {
     }
   }
 
+  /**
+   * @param {unknown} seconds
+   * @returns {number | null}
+   */
   function getJwtEpochMs(seconds) {
     return Number.isFinite(seconds) && Math.abs(seconds) <= 8.64e12 ? seconds * 1000 : null;
   }
+  /**
+   * @param {string} segment
+   * @returns {Record<string, unknown> | null}
+   */
   function decodeBase64UrlJson(segment) {
     if (typeof segment !== 'string' || segment.length === 0) return null;
     try {
@@ -14297,12 +18448,18 @@ const _NetworkPlus = (function () {
       const bytes = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
       const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? /** @type {Record<string, unknown>} */ (parsed)
+        : null;
     } catch (_error) {
       return null;
     }
   }
 
+  /**
+   * @param {string} token
+   * @returns {NetworkPlus.DecodedJwt | null}
+   */
   function decodeJwt(token) {
     if (typeof token !== 'string' || token.length === 0 || token.length > JWT_MAX_TOKEN_CHARS) return null;
     const segments = token.split('.');
@@ -14318,6 +18475,10 @@ const _NetworkPlus = (function () {
   // dictionary entry whose en renders exactly the literal this function
   // shipped with ('2 h', '45 s'), so English is unchanged and the Japanese
   // disclosure stops mixing a translated heading with an English span.
+  /**
+   * @param {number} deltaMs
+   * @returns {string}
+   */
   function humanizeJwtDelta(deltaMs) {
     const abs = Math.abs(deltaMs);
     if (abs < 60000) return uiTextFormat('jwtDeltaSeconds', { count: String(Math.round(abs / 1000)) });
@@ -14326,6 +18487,12 @@ const _NetworkPlus = (function () {
     return uiTextFormat('jwtDeltaDays', { count: String(Math.round(abs / 86400000)) });
   }
 
+  /**
+   * @param {string} key
+   * @param {unknown} seconds
+   * @param {number} nowEpochMs
+   * @returns {string | null}
+   */
   function describeJwtEpochClaim(key, seconds, nowEpochMs) {
     const atMs = getJwtEpochMs(seconds);
     if (atMs === null) return null;
@@ -14338,6 +18505,11 @@ const _NetworkPlus = (function () {
     return iso + ' (' + uiTextFormat(delta < 0 ? 'jwtClaimAgo' : 'jwtClaimIn', { time }) + ')';
   }
 
+  /**
+   * @param {Record<string, unknown>} payload
+   * @param {number} nowEpochMs
+   * @returns {{ expired: boolean, label: string }}
+   */
   function getJwtExpiryState(payload, nowEpochMs) {
     const atMs = getJwtEpochMs(payload?.exp);
     if (atMs === null) return { expired: false, label: '' };
@@ -14353,6 +18525,7 @@ const _NetworkPlus = (function () {
   // "2h 14m", "3d" — with each unit written the way the active language writes
   // it. Deliberately NOT humanizeJwtDelta: that one is the decoded section's
   // single-unit English wording ("2 h", "5 min") and other text is built on it.
+  /** @type {{ key: UiTextKey, ms: number }[]} */
   const JWT_CHIP_UNITS = [
     { key: 'jwtChipUnitDay', ms: 86400000 },
     { key: 'jwtChipUnitHour', ms: 3600000 },
@@ -14360,8 +18533,13 @@ const _NetworkPlus = (function () {
     { key: 'jwtChipUnitSecond', ms: 1000 },
   ];
 
+  /**
+   * @param {number} deltaMs
+   * @returns {string}
+   */
   function formatJwtChipDelta(deltaMs) {
     let remaining = Math.abs(Math.trunc(Number(deltaMs) || 0));
+    /** @type {string[]} */
     const parts = [];
     for (const unit of JWT_CHIP_UNITS) {
       const amount = Math.floor(remaining / unit.ms);
@@ -14383,6 +18561,11 @@ const _NetworkPlus = (function () {
   // exp claim. Null otherwise: a chip on a value that is not a token, or on a
   // token with no expiry, would read as "never expires" when it means
   // "nothing was decoded".
+  /**
+   * @param {string} headerValue
+   * @param {number} [nowEpochMs]
+   * @returns {{ expired: boolean, text: string } | null}
+   */
   function planJwtExpiryChip(headerValue, nowEpochMs) {
     const value = String(headerValue == null ? '' : headerValue);
     if (value.indexOf('eyJ') === -1) return null;
@@ -14404,6 +18587,11 @@ const _NetworkPlus = (function () {
     return null;
   }
 
+  /**
+   * @param {string} headerValue
+   * @param {number} [nowEpochMs]
+   * @returns {HTMLSpanElement | null}
+   */
   function createJwtExpiryChip(headerValue, nowEpochMs) {
     const plan = planJwtExpiryChip(headerValue, nowEpochMs);
     if (!plan) return null;
@@ -14417,9 +18605,14 @@ const _NetworkPlus = (function () {
   // three segments of a JWT can be tinted apart. The runs rejoin to the input
   // character for character — the tinting must not change what the row holds —
   // and a value carrying no decodable token yields one plain run.
+  /**
+   * @param {string | null | undefined} text
+   * @returns {NetworkPlus.JwtRun[]}
+   */
   function splitJwtRuns(text) {
     const value = String(text == null ? '' : text);
     if (!value || value.indexOf('eyJ') === -1) return [{ jwt: false, text: value }];
+    /** @type {NetworkPlus.JwtRun[]} */
     const runs = [];
     let cursor = 0;
     for (const { token, at } of findJwtCandidates(value)) {
@@ -14437,8 +18630,14 @@ const _NetworkPlus = (function () {
   // decoded section under its own row does not have to run the finder again
   // per header — which is what threw the cross-header dedup away and decoded
   // a token echoed in two headers twice.
+  /**
+   * @param {NetworkPlus.NamedValue[] | null | undefined} headers
+   * @returns {NetworkPlus.JwtFinding[]}
+   */
   function findJwtsInHeaders(headers) {
+    /** @type {NetworkPlus.JwtFinding[]} */
     const findings = [];
+    /** @type {Set<string>} */
     const seenTokens = new Set();
     for (const header of headers || []) {
       const value = String((header && header.value) || '');
@@ -14459,11 +18658,17 @@ const _NetworkPlus = (function () {
   // entry is byte-identical to the literal the section shipped with, so the
   // English disclosure is unchanged and the Japanese one stops being half
   // translated — a translated chip sat directly above an English summary.
+  /** @type {[labelKey: UiTextKey, part: 'header' | 'payload'][]} */
   const JWT_PART_HEADINGS = [
     ['jwtPartHeader', 'header'],
     ['jwtPartPayload', 'payload'],
   ];
 
+  /**
+   * @param {NetworkPlus.JwtFinding[]} findings
+   * @param {number} [nowEpochMs]
+   * @returns {HTMLDivElement | null}
+   */
   function createJwtDetailsSectionFromFindings(findings, nowEpochMs) {
     if (findings.length === 0) return null;
     const now = Number.isFinite(nowEpochMs) ? nowEpochMs : Date.now();
@@ -14479,6 +18684,7 @@ const _NetworkPlus = (function () {
         (expiry.label ? ' · ' + expiry.label : '');
       if (expiry.expired) summary.classList.add('jwt-expired');
       details.appendChild(summary);
+      /** @type {{ key: string, value: string }[]} */
       const timeItems = [];
       for (const key of ['exp', 'nbf', 'iat']) {
         const described = describeJwtEpochClaim(key, finding.decoded.payload[key], now);
@@ -14512,6 +18718,11 @@ const _NetworkPlus = (function () {
     return container;
   }
 
+  /**
+   * @param {NetworkPlus.NamedValue[]} headers
+   * @param {number} [nowEpochMs]
+   * @returns {HTMLDivElement | null}
+   */
   function createJwtDetailsSection(headers, nowEpochMs) {
     return createJwtDetailsSectionFromFindings(findJwtsInHeaders(headers), nowEpochMs);
   }
@@ -14521,18 +18732,25 @@ const _NetworkPlus = (function () {
   // filing every one of them below the whole grid, where the summary had to
   // name a header the reader would have to scroll back to find. The budget
   // stays what it was: at most JWT_MAX_FINDINGS decoded tokens per header list.
+  /**
+   * @param {NetworkPlus.NamedValue[]} headers
+   * @param {number} [nowEpochMs]
+   * @returns {Map<NetworkPlus.NamedValue, HTMLDivElement>}
+   */
   function createHeaderJwtSubRows(headers, nowEpochMs) {
     // ONE pass over the whole list. Calling the finder once per header threw
     // its cross-header dedup away, so a token echoed in Authorization and in
     // X-Amz-Security-Token was decoded twice and spent two of the findings
     // budget. The findings arrive in header order and carry the header they
     // came from, so grouping them keeps each section under its own row.
+    /** @type {Map<NetworkPlus.NamedValue, NetworkPlus.JwtFinding[]>} */
     const grouped = new Map();
     for (const finding of findJwtsInHeaders(headers)) {
       const bucket = grouped.get(finding.header);
       if (bucket) bucket.push(finding);
       else grouped.set(finding.header, [finding]);
     }
+    /** @type {Map<NetworkPlus.NamedValue, HTMLDivElement>} */
     const subRows = new Map();
     for (const [header, findings] of grouped) {
       const section = createJwtDetailsSectionFromFindings(findings, nowEpochMs);
@@ -14544,6 +18762,7 @@ const _NetworkPlus = (function () {
   // ============================================================
   // Section 9: Safe DOM Rendering [S1][S2][S3] — NO innerHTML with user data
   // ============================================================
+  /** @type {WeakMap<Element, NetworkPlus.StatsSummaryStructure>} */
   const statsSummaryStructures = new WeakMap();
 
   // Appends text with a <wbr> after every & ; / when the value has no
@@ -14625,6 +18844,7 @@ const _NetworkPlus = (function () {
     valEl.appendChild(toggle);
   }
 
+  // #region typed: cell copies
   // The one gate a row-end copy passes, and it is the pane's OWN sanitizer
   // rather than a name heuristic: sanitizeHeaders for a header row (an
   // allowlist — a name it cannot prove safe is redacted), sanitizeCookies for
@@ -14642,11 +18862,19 @@ const _NetworkPlus = (function () {
   // decoded JWT claim) and carries no captured header, cookie or parameter.
   // Any other kind, an unstated one included, falls through to the cookie
   // sanitizer, so a grid added later fails closed.
+  /** @type {Set<NetworkPlus.KvCopyKind>} */
   const KV_COPY_KINDS = new Set(['header', 'cookie', 'query', 'plain']);
 
+  /**
+   * @param {NetworkPlus.KvCopyKind | undefined} kind
+   * @param {unknown} name
+   * @param {unknown} value
+   * @returns {{ masked: false, text: NetworkPlus.PanelText } | { masked: boolean, text: NetworkPlus.SanitizedText }}
+   */
   function planKvCopyValue(kind, name, value) {
-    const text = value == null ? '' : String(value);
-    const item = { name: String(name == null ? '' : name), value: text };
+    // The cast holds for a row of kind 'plain' only, which returns the text as it is. The others redact it.
+    const text = /** @type {NetworkPlus.PanelText} */ (value == null ? '' : String(value));
+    const item = { name: String(name == null ? '' : name), value: /** @type {string} */ (text) };
     const gate = KV_COPY_KINDS.has(kind) ? kind : 'cookie';
     if (gate === 'plain') return { masked: false, text };
     let sanitized;
@@ -14664,6 +18892,13 @@ const _NetworkPlus = (function () {
   // "Copy full..." stays in Body and Raw, where the confirmation flow lives.
   // `label` names the row for assistive tech; `copyName` is the name the
   // sanitizer judges, and only that one.
+  /**
+   * @param {NetworkPlus.KvCopyKind | undefined} kind
+   * @param {string | null | undefined} label
+   * @param {string | null | undefined} copyName
+   * @param {string | null | undefined} value
+   * @returns {HTMLButtonElement}
+   */
   function createKvCopyButton(kind, label, copyName, value) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -14676,6 +18911,7 @@ const _NetworkPlus = (function () {
     });
     return button;
   }
+  // #endregion typed: cell copies
 
   // Items carry {key|name, value} plus optional `node` (a prebuilt value
   // node that replaces the text), `mono` (monospace value), `className`,
@@ -15427,7 +19663,8 @@ const _NetworkPlus = (function () {
     timingTitle.className = 'kv-group-heading';
     resTimingPane.appendChild(timingTitle);
 
-    const plan = planTimingTable(row.timings, row.duration);
+    // Phases without a known duration total their own sum, never 0 ms.
+    const plan = planTimingTable(row.timings, row._overviewUnknownDuration ? undefined : row.duration);
     // Nothing reported: one line says so, instead of seven rows that each say
     // "not reported" under a bar that is 100% unaccounted. The guide stays,
     // since it is what explains the phases the capture would have listed.
@@ -15496,6 +19733,301 @@ const _NetworkPlus = (function () {
   // Tracking the current stop makes focus O(1); the render paths seed it.
   let currentRowTabStop = null;
 
+  // The windowed list on screen, or null while every row is painted:
+  // rows in display order, the elements painted for some of them, the row
+  // holding the tab stop, and lazily built sets of the listed rows.
+  let gridWindow = null;
+  let gridRowHeight = GRID_DEFAULT_ROW_HEIGHT;
+
+  function getGridMetrics(tableWrap) {
+    const header = $('#thead');
+    return {
+      total: gridWindow.rows.length,
+      rowHeight: gridRowHeight,
+      viewportHeight: Math.max(0, tableWrap.clientHeight - (header ? header.offsetHeight : 0)),
+      maxHeight: GRID_MAX_DEVICE_HEIGHT / Math.max(1, window.devicePixelRatio || 1),
+    };
+  }
+
+  function createGridSpacer(height) {
+    const spacer = document.createElement('tr');
+    spacer.className = 'grid-spacer';
+    spacer.setAttribute('aria-hidden', 'true');
+    const cell = document.createElement('td');
+    cell.style.height = height + 'px';
+    spacer.appendChild(cell);
+    return spacer;
+  }
+
+  // Paints the rows the scroll position needs. Rows that stay painted keep
+  // their element, and with it focus and any text selection.
+  function syncGridWindow(force = false) {
+    const view = gridWindow;
+    const tbody = $('#tbody');
+    const tableWrap = $('#tableWrap');
+    if (!view || !tbody || !tableWrap) return;
+    const scrollTop = tableWrap.scrollTop;
+    const metrics = getGridMetrics(tableWrap);
+    const painted = view.painted;
+    const wasAtEnd = !!painted && scrollTop > 0 &&
+      scrollTop + tableWrap.clientHeight >= tableWrap.scrollHeight - 1;
+    if (!force && painted && !painted.scaled && painted.viewportHeight === metrics.viewportHeight) {
+      const position = getGridScroll(metrics).toPosition(scrollTop);
+      const margin = GRID_WINDOW_OVERSCAN / 2;
+      const first = Math.max(0, Math.floor(position / gridRowHeight) - margin);
+      const last = Math.min(metrics.total, Math.ceil((position + metrics.viewportHeight) / gridRowHeight) + margin);
+      if (painted.start <= first && painted.end >= last) return;
+    }
+    const active = document.activeElement;
+    const activeElement = active && tbody.contains(active) ? active.closest('tr[data-row-id]') : null;
+    const pinned = view.tabStopRow ? [view.rows.indexOf(view.tabStopRow)] : [];
+    if (activeElement) {
+      for (const [row, element] of view.elements) {
+        if (element === activeElement && row !== view.tabStopRow) pinned.push(view.rows.indexOf(row));
+      }
+    }
+    const plan = planGridWindow(metrics, scrollTop, pinned);
+    const nodes = [];
+    const elements = new Map();
+    let nextIndex = 0;
+    let nextTop = 0;
+    const addGap = (rowCount, height) => {
+      if (rowCount <= 0) return;
+      nodes.push(createGridSpacer(Math.max(0, height)));
+      // The stripes count children, so a gap keeps the parity of its rows.
+      if (rowCount % 2 === 0) nodes.push(createGridSpacer(0));
+    };
+    for (const run of plan.runs) {
+      addGap(run.start - nextIndex, run.top - nextTop);
+      for (let index = run.start; index < run.end; index += 1) {
+        const row = view.rows[index];
+        const element = view.elements.get(row) ||
+          createTableRow(row, (event) => selectRow(row, event), row === view.tabStopRow);
+        const rowIndex = String(index + 2);
+        if (element.getAttribute('aria-rowindex') !== rowIndex) element.setAttribute('aria-rowindex', rowIndex);
+        elements.set(row, element);
+        nodes.push(element);
+      }
+      nextIndex = run.end;
+      nextTop = run.top + (run.end - run.start) * metrics.rowHeight;
+    }
+    addGap(metrics.total - nextIndex, plan.height - nextTop);
+    const kept = new Set(nodes);
+    for (const child of Array.from(tbody.children)) {
+      if (!kept.has(child)) child.remove();
+    }
+    let place = tbody.firstElementChild;
+    for (const node of nodes) {
+      if (node === place) place = place.nextElementSibling;
+      else tbody.insertBefore(node, place);
+    }
+    view.elements = elements;
+    view.painted = { start: plan.start, end: plan.end, scaled: plan.scaled, viewportHeight: metrics.viewportHeight };
+    const grid = $('#grid');
+    if (grid) grid.setAttribute('aria-rowcount', String(metrics.total + 1));
+    tableWrap.classList.add('is-windowed');
+    const count = plan.end - plan.start;
+    const firstElement = count > 0 ? elements.get(view.rows[plan.start]) : null;
+    const lastElement = count > 0 ? elements.get(view.rows[plan.end - 1]) : null;
+    const measured = firstElement
+      ? (lastElement.getBoundingClientRect().bottom - firstElement.getBoundingClientRect().top) / count
+      : 0;
+    // Density, zoom and font changes keep the same rows in view.
+    if (measured > 0 && Math.abs(measured - gridRowHeight) > 0.01 && !view.measuring) {
+      const position = getGridScroll(metrics).toPosition(scrollTop) / gridRowHeight * measured;
+      gridRowHeight = measured;
+      view.measuring = true;
+      syncGridWindow(true);
+      tableWrap.scrollTop = wasAtEnd
+        ? tableWrap.scrollHeight
+        : getGridScroll(getGridMetrics(tableWrap)).toScrollTop(position);
+      syncGridWindow(true);
+      view.measuring = false;
+    }
+  }
+
+  function setGridWindowTabStop(row) {
+    gridWindow.tabStopRow = row;
+    for (const [paintedRow, element] of gridWindow.elements) {
+      element.tabIndex = paintedRow === row ? 0 : -1;
+      if (paintedRow === row) currentRowTabStop = element;
+    }
+  }
+
+  function pickGridTabStop(rows) {
+    return rows.includes(state.focusedRow)
+      ? state.focusedRow
+      : rows.includes(state.selectedRow)
+        ? state.selectedRow
+        : rows[0];
+  }
+
+  function findGridRowById(rows, rowId) {
+    const id = Number(rowId);
+    return rowId ? rows.find((row) => row.id === id) : undefined;
+  }
+
+  function renderGridWindow(rows, focusRowId) {
+    const focusRow = focusRowId ? findGridRowById(rows, focusRowId) || pickGridTabStop(rows) : null;
+    // A list painted in full until now gives the real row height, which the
+    // current scroll position has to be read with.
+    const tbody = $('#tbody');
+    if (tbody.childElementCount > 0 && !tbody.querySelector('.grid-spacer')) {
+      const height = tbody.getBoundingClientRect().height / tbody.childElementCount;
+      if (height > 0) gridRowHeight = height;
+    }
+    gridWindow = {
+      rows,
+      elements: new Map(),
+      tabStopRow: focusRow || pickGridTabStop(rows),
+      painted: null,
+      measuring: false,
+      listed: null,
+      scoped: null,
+    };
+    syncGridWindow(true);
+    if (focusRow) gridWindow.elements.get(focusRow).focus({ preventScroll: true });
+  }
+
+  function leaveGridWindow() {
+    gridWindow = null;
+    const grid = $('#grid');
+    if (grid) grid.removeAttribute('aria-rowcount');
+    $('#tableWrap')?.classList?.remove('is-windowed');
+  }
+
+  // The element of a row, painting it first when it is outside the window.
+  function paintGridRow(row) {
+    if (!gridWindow || !row) return null;
+    if (!gridWindow.elements.has(row) && gridWindow.rows.includes(row)) {
+      setGridWindowTabStop(row);
+      syncGridWindow(true);
+    }
+    return gridWindow.elements.get(row) || null;
+  }
+
+  // scrollIntoView({ block: 'nearest' }) for a row that may not be painted.
+  function revealGridRow(row) {
+    const tableWrap = $('#tableWrap');
+    if (!gridWindow || !tableWrap) return;
+    const index = gridWindow.rows.indexOf(row);
+    if (index < 0) return;
+    const metrics = getGridMetrics(tableWrap);
+    const scroll = getGridScroll(metrics);
+    const position = scroll.toPosition(tableWrap.scrollTop);
+    const top = index * metrics.rowHeight;
+    const bottom = top + metrics.rowHeight - metrics.viewportHeight;
+    if (top < position) tableWrap.scrollTop = scroll.toScrollTop(top);
+    else if (bottom > position) tableWrap.scrollTop = Math.ceil(scroll.toScrollTop(bottom));
+    syncGridWindow();
+  }
+
+  // replaceRenderedRowStates for a windowed list. The row states change
+  // nothing that is counted over the list, so only the selection is recounted.
+  function replaceGridWindowRowStates(rows) {
+    const view = gridWindow;
+    const activeRow =
+      document.activeElement && document.activeElement.closest
+        ? document.activeElement.closest('tr[data-row-id]')
+        : null;
+    const focusRowId = state.pendingRowFocusId || (activeRow ? activeRow.dataset.rowId : null);
+    state.pendingRowFocusId = null;
+    const affectedRows = new Set(rows);
+    const tabStopRow = pickGridTabStop(view.rows);
+    const focusRow = focusRowId
+      ? tabStopRow && String(tabStopRow.id) === focusRowId ? tabStopRow : findGridRowById(view.rows, focusRowId)
+      : null;
+    view.tabStopRow = focusRow || tabStopRow;
+    for (const [row, element] of view.elements) {
+      if (!affectedRows.has(row)) continue;
+      const replacement = createTableRow(row, (event) => selectRow(row, event), row === view.tabStopRow);
+      element.replaceWith(replacement);
+      view.elements.set(row, replacement);
+    }
+    syncGridWindow(true);
+    setGridWindowTabStop(view.tabStopRow);
+    if (focusRow) view.elements.get(focusRow).focus({ preventScroll: true });
+    updateSelectedSize();
+    renderAnalysisSelection();
+  }
+
+  // Showing or hiding a column changes the painted cells, not which rows are
+  // listed, so opening the details pane does not filter a long list again.
+  function repaintGridWindowColumns() {
+    const waterfallCol = state.columns.find((c) => c.id === 'waterfall');
+    state.waterfallRange = isColumnEffectivelyVisible(waterfallCol) ? computeWaterfallRange(gridWindow.rows) : null;
+    renderHeader();
+    replaceRenderedRowStates(Array.from(gridWindow.elements.keys()));
+  }
+
+  // appendIncrementalRows for a windowed list. The sets of listed rows are the
+  // duplicate guard that a list painted in full reads from its elements.
+  function appendGridWindowRows(liveRows) {
+    const view = gridWindow;
+    if (refreshSearchAndRepaintStaleRows([]) < 0) return false;
+    if (!view.listed) view.listed = new Set(state.filteredRows);
+    if (state.requestScopeRows && !view.scoped) view.scoped = new Set(state.requestScopeRows);
+    const known = state.requestScopeRows ? view.scoped : view.listed;
+    const rowsToAppend = [];
+    for (const row of liveRows) {
+      if (!row || row.id == null || known.has(row) || !matchesRequestTypeFilter(row)) continue;
+      known.add(row);
+      if (state.requestScopeRows) {
+        state.requestScopeRows.push(row);
+        if (!matchesRequestFacets(row)) continue;
+        view.listed.add(row);
+      }
+      state.filteredRows.push(row);
+      rowsToAppend.push(row);
+    }
+    const rowsToShow = planVisibleSearchRows(
+      rowsToAppend,
+      state.search.rowColors,
+      state.search.matchesOnly,
+      hasActiveSearchKeywords(state.search.keywords, state.search.options),
+    );
+    for (const row of rowsToShow) {
+      view.rows.push(row);
+      state.visibleBytes += getTransferredBytes(row);
+    }
+    if (rowsToShow.length > 0) syncGridWindow(true);
+    updateEmptyState(view.rows.length);
+    updateTableSummary(view.rows.length);
+    return true;
+  }
+
+  // Drops evicted rows from a windowed list and keeps the rows in view where
+  // they are, as scroll anchoring does for a list painted in full.
+  function evictGridWindowRows(evictedSet) {
+    const view = gridWindow;
+    const tableWrap = $('#tableWrap');
+    if (!view || !tableWrap) return;
+    const rows = view.rows.filter((row) => !evictedSet.has(row));
+    if (rows.length === view.rows.length) return;
+    if (rows.length === 0) {
+      leaveGridWindow();
+      const tbody = $('#tbody');
+      if (tbody) tbody.textContent = '';
+      return;
+    }
+    const metrics = getGridMetrics(tableWrap);
+    const position = getGridScroll(metrics).toPosition(tableWrap.scrollTop);
+    const firstVisible = Math.min(view.rows.length, Math.floor(position / metrics.rowHeight));
+    let removedAbove = 0;
+    for (let index = 0; index < firstVisible; index += 1) removedAbove += Number(evictedSet.has(view.rows[index]));
+    view.rows = rows;
+    view.listed = null;
+    view.scoped = null;
+    for (const row of evictedSet) view.elements.delete(row);
+    if (evictedSet.has(view.tabStopRow)) setGridWindowTabStop(pickGridTabStop(rows));
+    syncGridWindow(true);
+    if (removedAbove > 0 && !state.autoScroll) {
+      const scroll = getGridScroll(getGridMetrics(tableWrap));
+      tableWrap.scrollTop = scroll.toScrollTop(position - removedAbove * metrics.rowHeight);
+      syncGridWindow(true);
+    }
+  }
+
   // rowState is the seam a test seeds to prove the row-state classes are
   // wired in: the selection, highlight and search state createTableRow reads
   // for this row, defaulting to the live module state.
@@ -15543,6 +20075,7 @@ const _NetworkPlus = (function () {
       if (previous && previous !== tr && previous.isConnected) previous.tabIndex = -1;
       tr.tabIndex = 0;
       currentRowTabStop = tr;
+      if (gridWindow) gridWindow.tabStopRow = row;
     });
     tr.dataset.rowId = row.id;
     tr.id = 'request-row-' + row.id;
@@ -17611,7 +22144,7 @@ const _NetworkPlus = (function () {
   }
 
   function updateSampleCaptureExitAvailability() {
-    const available = getSampleCaptureExitPlan().available;
+    const available = state.sampleCaptureActive && getSampleCaptureExitPlan().available;
     for (const id of ['sampleExitBtn', 'sampleGuideExitBtn']) {
       const button = $('#' + id);
       if (!button) continue;
@@ -18106,7 +22639,7 @@ const _NetworkPlus = (function () {
           if (!current()) return;
           try {
             if (group[0]._responseSearchSource.id) {
-              const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()));
+              const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
               for (const row of group) {
                 if (!current()) return;
                 const { id } = row._responseSearchSource;
@@ -18114,9 +22647,21 @@ const _NetworkPlus = (function () {
                 await scan(row, { content: entry.response.content?.text, encoding: entry.response.content?.encoding });
               }
             } else if (group.every((row) => isHarByteRange(row._responseSearchSource.byteRange?.(), file.size))) {
-              for (const row of group) {
+              for (const batch of planArchiveSearchBatches(group)) {
                 if (!current()) return;
-                await scan(row);
+                const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
+                const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
+                  ? await search.scanArchive(file, batch.map((item) => item.range), rules)
+                  : null;
+                for (let i = 0; i < batch.length; i++) {
+                  if (!current()) return;
+                  const { row } = batch[i];
+                  const answer = answers?.[i];
+                  if (Array.isArray(answer)) applyResult(row, answer);
+                  // An encoded body needs the row's charset, so it comes back
+                  // to be decoded here. Without an answer the row is read alone.
+                  else await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined);
+                }
               }
             } else {
               const wanted = new Map(group.map(row => [row._responseSearchSource.index, row]));
@@ -18161,13 +22706,66 @@ const _NetworkPlus = (function () {
     setTimeout(run, 0);
   }
 
+  const SEARCH_SLICE_MIN_ROWS = 20000;
+  const SEARCH_SLICE_MS = 24;
+
+  function needsSlicedSearch() {
+    return state.rows.length > SEARCH_SLICE_MIN_ROWS &&
+      hasActiveSearchKeywords(state.search.keywords, state.search.options);
+  }
+
+  // Works out the answers of an edited search in slices, so typing, scrolling
+  // and cancelling keep working over a large capture. The answers only fill
+  // the memo: refreshSearchMatches still decides, and recomputes any row that
+  // changed since. Returns false when a later search replaced this one.
+  async function prepareSearchAnswers(isCurrent) {
+    const srch = state.search;
+    const queries = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options)).map((kw) => kw.query);
+    const matcher = createSearchMatcher(srch.matchMemo, { ...srch.scope }, { ...srch.options }, queries);
+    const rows = state.rows;
+    let deadline = 0;
+    for (let index = 0; index < rows.length; index += 1) {
+      if (index % 128 === 0 && performance.now() >= deadline) {
+        await yieldToEventLoop();
+        if (!isCurrent()) return false;
+        deadline = performance.now() + SEARCH_SLICE_MS;
+      }
+      for (const query of queries) matcher.matches(rows[index], query);
+    }
+    for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
+    srch.matchMemo = matcher.memo;
+    return true;
+  }
+
+  // A pattern can exhaust the regex engine's stack on a large body.
+  function markSearchFailed(error) {
+    if (!(error instanceof RangeError)) throw error;
+    console.warn('Network+ search failed', error);
+    state.search.failedKey = getSearchRenderKey(state.search);
+    setStatus(uiText('statusSearchFailed'));
+  }
+
+  function hasSearchFailed() {
+    const { failedKey } = state.search;
+    return failedKey !== null && failedKey === getSearchRenderKey(state.search);
+  }
+
   function refreshSearchMatches() {
+    try {
+      computeSearchMatches();
+    } catch (error) {
+      markSearchFailed(error);
+      computeSearchMatches();
+    }
+  }
+
+  function computeSearchMatches() {
     const srch = state.search;
     syncFullResponseSearch(srch);
     const activeKws = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options));
     const previousMatches = srch.matches;
     const previousIndex = srch.currentIndex;
-    if (activeKws.length === 0) {
+    if (activeKws.length === 0 || hasSearchFailed()) {
       srch.rowColors.clear();
       srch.rowKeywords.clear();
       srch.matches = [];
@@ -18506,6 +23104,7 @@ const _NetworkPlus = (function () {
   // Rendering, keyboard navigation, and range selection share the same rows
   // and order, including the optional Matches only search restriction.
   function getVisibleSortedRows() {
+    if (gridWindow) return gridWindow.rows;
     return planVisibleSearchRows(
       getSortedRows(state.filteredRows),
       state.search.rowColors,
@@ -19060,6 +23659,17 @@ const _NetworkPlus = (function () {
     };
   }
 
+  function renderAnalysisSelection() {
+    const hasSearchRestriction = state.search.matchesOnly && hasActiveSearchKeywords(state.search.keywords, state.search.options);
+    const compare = $('#analysisCompareBtn');
+    const isVisible = (row) => state.filteredRows.includes(row) && (!hasSearchRestriction || state.search.rowColors.has(row));
+    compare.hidden = state.selectedRows.size !== 2 || ![...state.selectedRows].every((row) =>
+      isVisible(row),
+    );
+    const outsideView = $('#analysisOutsideView');
+    outsideView.hidden = !state.selectedRow || !!state.comparedRows || isVisible(state.selectedRow);
+  }
+
   function renderAnalysisBar() {
     const bar = $('#analysisBar');
     if (!bar) return;
@@ -19093,13 +23703,7 @@ const _NetworkPlus = (function () {
       if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
     }
 
-    const compare = $('#analysisCompareBtn');
-    const isVisible = (row) => state.filteredRows.includes(row) && (!hasSearchRestriction || state.search.rowColors.has(row));
-    compare.hidden = state.selectedRows.size !== 2 || ![...state.selectedRows].every((row) =>
-      isVisible(row),
-    );
-    const outsideView = $('#analysisOutsideView');
-    outsideView.hidden = !state.selectedRow || !!state.comparedRows || isVisible(state.selectedRow);
+    renderAnalysisSelection();
 
     const filters = [];
     if (!hasSample && state.requestTimeFacet) {
@@ -19190,6 +23794,18 @@ const _NetworkPlus = (function () {
     return state.filteredRows.reduce((count, row) => count + Number(matches.has(row)), 0);
   }
 
+  function updateSelectedSize() {
+    const selectedSizeEl = $('#selectedSize');
+    if (!selectedSizeEl) return;
+    if (state.selectedRows.size > 0) {
+      let selectedBytes = 0;
+      for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);
+      selectedSizeEl.textContent = state.selectedRows.size + ' selected / ' + fmtBytes(selectedBytes);
+    } else {
+      selectedSizeEl.textContent = '';
+    }
+  }
+
   function updateTableSummary(visibleRowCount, visibleBytes) {
     if (Number.isFinite(visibleBytes)) state.visibleBytes = visibleBytes;
     const activeFilterCount = countActiveColumnFilters(state.columnFilterRules);
@@ -19229,16 +23845,7 @@ const _NetworkPlus = (function () {
       totalSizeEl.title =
         state.visibleBytes > 0 ? fmtBytes(state.visibleBytes) + ' transferred across visible requests' : '';
     }
-    const selectedSizeEl = $('#selectedSize');
-    if (selectedSizeEl) {
-      if (state.selectedRows.size > 0) {
-        let selectedBytes = 0;
-        for (const row of state.selectedRows) selectedBytes += getTransferredBytes(row);
-        selectedSizeEl.textContent = state.selectedRows.size + ' selected / ' + fmtBytes(selectedBytes);
-      } else {
-        selectedSizeEl.textContent = '';
-      }
-    }
+    updateSelectedSize();
     updateListSearchStatus();
     const statsEl = $('#statsSummary');
     if (statsEl) {
@@ -19260,9 +23867,10 @@ const _NetworkPlus = (function () {
   function updateListSearchStatus() {
     const srch = state.search;
     const active = srch.keywords.some((keyword) => isApplicableSearchKeyword(keyword, srch.options));
-    const running = active && srch.fullResponses?.running;
-    const noMatches = active && !srch.matches.length;
-    const countText = !active ? '' : noMatches ? (running ? '…' : 'No matches') :
+    const failed = active && !srch.preparing && hasSearchFailed();
+    const running = active && !failed && (srch.preparing || srch.fullResponses?.running);
+    const noMatches = active && (srch.preparing || !srch.matches.length);
+    const countText = !active || failed ? '' : noMatches ? (running ? '…' : 'No matches') :
       srch.matches.length + (srch.matches.length === 1 ? ' match' : ' matches');
     const count = $('#searchCount');
     if (count) {
@@ -19271,6 +23879,7 @@ const _NetworkPlus = (function () {
     }
     // Keep progress and incomplete-search notes out of the fixed-width count.
     const noticeParts = [];
+    if (failed) noticeParts.push(uiText('statusSearchFailed'));
     if (srch.matchesOnly && active) noticeParts.push(uiText('searchShowingMatchesOnly'));
     if (active) {
       const outsideCount = srch.matches.length - countSearchMatchesInList();
@@ -19279,7 +23888,7 @@ const _NetworkPlus = (function () {
       }
     }
     if (running) noticeParts.push(uiText('payloadSearchRunning'));
-    if (active && srch.scope.resBody) {
+    if (active && !failed && srch.scope.resBody) {
       const reasons = getUnsearchedResponseBodyReasons(state.rows, srch.fullResponses);
       const unsearchedBodies = Object.values(reasons).reduce((total, count) => total + count, 0);
       if (unsearchedBodies > 0) noticeParts.push(uiTextCount('payloadSearchCoverageTotal', unsearchedBodies));
@@ -19320,6 +23929,7 @@ const _NetworkPlus = (function () {
     ) {
       return false;
     }
+    if (gridWindow) return appendGridWindowRows(liveRows);
     // This runs once per animation frame while traffic streams; a direct
     // sibling walk skips the selector engine and the intermediate array
     // that a 20k-row query would otherwise pay every frame. The full walk
@@ -19365,6 +23975,8 @@ const _NetworkPlus = (function () {
       state.search.matchesOnly,
       hasActiveSearchKeywords(state.search.keywords, state.search.options),
     );
+    // The list outgrew painting every row; a full render windows it.
+    if (renderedRowIds.length + rowsToShow.length > GRID_WINDOW_MIN_ROWS) return false;
     const fragment = document.createDocumentFragment();
     const currentTabStop = tbody.querySelector(`tr[tabindex="0"]`);
     const tabStopRow = currentTabStop
@@ -19389,6 +24001,10 @@ const _NetworkPlus = (function () {
   function replaceRenderedRowStates(rows) {
     const tbody = $('#tbody');
     if (!tbody) return false;
+    if (gridWindow) {
+      replaceGridWindowRowStates(rows);
+      return true;
+    }
     const previousTabStop = tbody.querySelector('tr[tabindex="0"]');
     const activeRow =
       document.activeElement && document.activeElement.closest
@@ -19444,9 +24060,19 @@ const _NetworkPlus = (function () {
     filterRows();
     state.renderedActiveFilterCount = countActiveColumnFilters(state.columnFilterRules);
     state.renderedSearchKey = getSearchRenderKey(state.search);
+    // This render answers the whole search itself, so a sliced one under way
+    // (which may hold the rows of a replaced capture) has nothing left to do.
+    if (state.search.preparing) {
+      state.search.preparing = false;
+      state.search.run += 1;
+      if (recomputeAutoHiddenColumns()) renderHeader();
+      state.resumeLiveRender?.();
+    }
     refreshSearchMatches();
     // Every row shown below is painted from the matches just computed.
     state.search.repaintCandidates.clear();
+    // Also makes getVisibleSortedRows plan the rows again.
+    leaveGridWindow();
     const rows = getVisibleSortedRows();
     const visibleBytes = rows.reduce((total, row) => total + getTransferredBytes(row), 0);
     updateEmptyState(rows.length);
@@ -19462,6 +24088,12 @@ const _NetworkPlus = (function () {
     const focusRowId = state.pendingRowFocusId || (activeRow ? activeRow.dataset.rowId : null);
     state.pendingRowFocusId = null;
     if (!tbody) {
+      updateTableSummary(rows.length, visibleBytes);
+      restoreFocusAfterEmptyStateChange(restoreEmptyStateFocus);
+      return;
+    }
+    if (rows.length > GRID_WINDOW_MIN_ROWS) {
+      renderGridWindow(rows, focusRowId);
       updateTableSummary(rows.length, visibleBytes);
       restoreFocusAfterEmptyStateChange(restoreEmptyStateFocus);
       return;
@@ -19491,6 +24123,10 @@ const _NetworkPlus = (function () {
     if (!state.selectedRow) return;
     const tableWrap = $('#tableWrap');
     if (!tableWrap) return;
+    if (gridWindow) {
+      revealGridRow(state.selectedRow);
+      return;
+    }
     const selectedTr = tableWrap.querySelector(
       'tr[data-row-id="' + state.selectedRow.id + '"]',
     );
@@ -19522,18 +24158,29 @@ const _NetworkPlus = (function () {
   function refreshSearchAndRepaintStaleRows(changedRows) {
     const search = state.search;
     const previousCurrentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
+    const hadFailed = hasSearchFailed();
     refreshSearchMatches();
+    // Every painted match is out of date once the search gives up.
+    if (!hadFailed && hasSearchFailed()) return -1;
     const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
     const candidates = new Set([...changedRows, ...search.repaintCandidates]);
     search.repaintCandidates.clear();
     const restricted = search.matchesOnly && hasActiveSearchKeywords(search.keywords, search.options);
     const listed = restricted ? new Set(state.filteredRows) : null;
     const isShown = (row) => !!document.getElementById('request-row-' + row.id);
+    const windowedRows = listed && gridWindow && candidates.size > 0 ? new Set(gridWindow.rows) : null;
+    // Only a painted row can be out of date, and a windowed list paints few.
+    if (gridWindow && !listed) {
+      for (const row of Array.from(candidates)) {
+        if (!gridWindow.elements.has(row)) candidates.delete(row);
+      }
+    }
     const repaint = new Set();
     for (const row of candidates) {
-      const shown = isShown(row);
+      const painted = isShown(row);
+      const shown = windowedRows ? windowedRows.has(row) : painted;
       if (listed && listed.has(row) && shown !== search.rowColors.has(row)) return -1;
-      if (shown && paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)) repaint.add(row);
+      if (painted && paintedSearchKeywords.get(row) !== describeRowSearchKeywords(search, row)) repaint.add(row);
     }
     if (currentMatch !== previousCurrentMatch) {
       for (const row of [previousCurrentMatch, currentMatch]) {
@@ -19550,6 +24197,8 @@ const _NetworkPlus = (function () {
   // column depends on the keywords alone, so the header stays. Every exit
   // refreshes the list and per-keyword counts through updateListSearchStatus.
   function refreshSearchForChangedRows(changedRows) {
+    // The render that ends the sliced search covers these rows.
+    if (state.search.preparing) return;
     if (getSearchRenderKey(state.search) !== state.renderedSearchKey) {
       renderGridAfterSearchChange();
       return;
@@ -19557,6 +24206,7 @@ const _NetworkPlus = (function () {
     const repainted = refreshSearchAndRepaintStaleRows(changedRows);
     if (repainted < 0) renderBody();
     else if (repainted === 0) updateListSearchStatus();
+    else if (gridWindow) updateListSearchStatus();
   }
 
   // ============================================================
@@ -19573,15 +24223,18 @@ const _NetworkPlus = (function () {
   let resyncInspectorSplit = null;
   // The collapse toggles' tooltips are composed in JavaScript, so the
   // language switch re-runs their sync instead of a data-i18n-title.
+  /** @type {(() => void) | null} */
   let refreshInspectorToggleTitles = null;
   // The search panel's colour swatches are painted once, at init, and its
   // keyword rows only when the panel is re-rendered. Without this hook a
   // language switch left both naming their colours in the previous language
   // while the row menu's swatches — rebuilt on every open — had moved on.
+  /** @type {(() => void) | null} */
   let refreshSearchColorLabels = null;
   // The stream toggle paints its own label, so a language switch has to ask it
   // to repaint — the dictionary sweep only reaches markup, not text a function
   // writes.
+  /** @type {(() => void) | null} */
   let refreshStreamCaptureLabel = null;
   // The status text the "closed" notice displaced, restored on reopen.
   let statusBeforeDetailsClose = null;
@@ -19631,6 +24284,7 @@ const _NetworkPlus = (function () {
     setDetailsPanelCollapsed(true);
     if (wsMessagesView) resetWsMessagesView();
     syncDetailsKeywordHits();
+    paintGridRow(state.selectedRow);
     const tbody = $('#tbody');
     const selectedRow = state.selectedRow
       ? tbody && tbody.querySelector('tr[data-row-id="' + state.selectedRow.id + '"]')
@@ -19638,7 +24292,8 @@ const _NetworkPlus = (function () {
     const rowFocusTarget = selectedRow || (tbody && tbody.querySelector('tr[tabindex="0"]'));
     const focusTarget = rowFocusTarget || $('#filterBtn');
     if (focusTarget) focusTarget.focus({ preventScroll: true });
-    if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
+    if (gridWindow) revealGridRow(selectedRow ? state.selectedRow : gridWindow.tabStopRow);
+    else if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
     const statusText = $('#statusText');
     statusBeforeDetailsClose = statusText ? statusText.textContent : '';
     setStatus(uiText('statusDetailsClosed'));
@@ -19659,6 +24314,10 @@ const _NetworkPlus = (function () {
     if (!empty) {
       // Side by side the list keeps its height, so the row stays where it was.
       if (window.innerWidth > NARROW_PANEL_MAX_WIDTH) return;
+      if (gridWindow) {
+        revealGridRow(state.selectedRow);
+        return;
+      }
       const selectedRow = state.selectedRow
         ? $('#tbody tr[data-row-id="' + state.selectedRow.id + '"]')
         : null;
@@ -19679,7 +24338,8 @@ const _NetworkPlus = (function () {
         : null;
       const focusTarget = rowFocusTarget || $('#filterBtn');
       if (focusTarget) focusTarget.focus({ preventScroll: true });
-      if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
+      if (gridWindow) revealGridRow(gridWindow.tabStopRow);
+      else if (rowFocusTarget) rowFocusTarget.scrollIntoView({ block: 'nearest' });
     }, 0);
   }
 
@@ -19755,6 +24415,11 @@ const _NetworkPlus = (function () {
     if (summary) {
       summary.hidden = true;
       summary.textContent = '';
+    }
+    const diagnosis = $('#detailsDiagnosis');
+    if (diagnosis) {
+      diagnosis.hidden = true;
+      diagnosis.textContent = '';
     }
     const timingOverview = $('#detailsTimingOverview');
     if (timingOverview) {
@@ -19980,6 +24645,46 @@ const _NetworkPlus = (function () {
     return plan;
   }
 
+  // The words for one finding. The label always hedges: a rule reads one
+  // capture and cannot see the network, the proxy or the server.
+  function describeDiagnosisFinding(finding, language = activeLanguage) {
+    const textOf = (key) => (UI_TEXT[key] ? UI_TEXT[key][language] || UI_TEXT[key].en : '');
+    const key = 'diagnosis' + finding.id.replace(/(?:^|-)([a-z])/g, (_match, letter) => letter.toUpperCase());
+    const { code, status, header, host, count, durationMs } = finding.evidence;
+    return {
+      label: textOf(finding.confidence === 'likely' ? 'diagnosisLikely' : 'diagnosisPossible'),
+      cause: textOf(key),
+      hint: textOf(key + 'Hint'),
+      evidence: [code, status && 'HTTP ' + status, header, host, count && '×' + count, durationMs && fmtTime(durationMs)]
+        .filter(Boolean)
+        .join(' · '),
+    };
+  }
+
+  function renderDetailsDiagnosis(row) {
+    const container = $('#detailsDiagnosis');
+    if (!container) return;
+    container.textContent = '';
+    const findings = diagnoseRequest(row, createDiagnosticContext(state.rows));
+    for (const finding of findings) {
+      const text = describeDiagnosisFinding(finding);
+      const item = document.createElement('p');
+      item.className = 'details-diagnosis-item';
+      const addPart = (tag, className, value) => {
+        const part = document.createElement(tag);
+        part.className = className;
+        part.textContent = value;
+        item.appendChild(part);
+        item.appendChild(document.createTextNode(' '));
+      };
+      addPart('strong', 'details-diagnosis-cause', text.label + ': ' + text.cause);
+      if (text.evidence) addPart('span', 'details-diagnosis-evidence', '(' + text.evidence + ')');
+      addPart('span', 'details-diagnosis-hint', text.hint);
+      container.appendChild(item);
+    }
+    container.hidden = findings.length === 0;
+  }
+
   function renderInspectorTimingOverview(row) {
     const container = $('#detailsTimingOverview');
     if (!container) return;
@@ -20120,6 +24825,11 @@ const _NetworkPlus = (function () {
     return { source: 'none', maxAge: '', expires: '', computed: '' };
   }
 
+  /**
+   * @param {NetworkPlus.NamedValue[] | null | undefined} headers
+   * @param {string} name
+   * @returns {string}
+   */
   function getHeaderValue(headers, name) {
     if (!headers) return '';
     const lower = name.toLowerCase();
@@ -20129,6 +24839,14 @@ const _NetworkPlus = (function () {
     return '';
   }
 
+  // #region typed: copy actions
+  /**
+   * @param {NetworkPlus.ClipboardAction} action
+   * @param {NetworkPlus.RequestRow} row
+   * @param {string | null} responseBody
+   * @param {string} [message]
+   * @returns {Promise<boolean | void>}
+   */
   function copySanitizedAction(action, row, responseBody, message) {
     try {
       const payload = buildClipboardPayload(action, row, { mode: 'sanitized', responseBody });
@@ -20143,6 +24861,13 @@ const _NetworkPlus = (function () {
   // labelKey names the pane the button sits in; the confirmation sentences
   // and the toast slot the localized pane name in, so a Japanese frame no
   // longer carries an English noun.
+  /**
+   * @param {NetworkPlus.ClipboardAction} action
+   * @param {NetworkPlus.RequestRow} row
+   * @param {string | null} responseBody
+   * @param {HTMLElement} trigger
+   * @param {UiTextKey} labelKey
+   */
   function requestFullClipboardAction(action, row, responseBody, trigger, labelKey) {
     const label = uiText(labelKey);
     requestFullOutboundAction({
@@ -20165,6 +24890,7 @@ const _NetworkPlus = (function () {
   // picker, now reachable straight from the row menu.
   // The third entry is the menu label's dictionary key; the second stays the
   // canonical English name the status line reports after the copy.
+  /** @type {[action: NetworkPlus.ClipboardAction, name: string, labelKey: UiTextKey][]} */
   const FULL_COPY_FORMATS = [
     ['summary', 'request summary', 'menuCopyFullSummary'],
     ['url', 'URL', 'menuCopyFullUrl'],
@@ -20176,6 +24902,12 @@ const _NetworkPlus = (function () {
     ['requestBody', 'request body', 'menuCopyFullRequestBody'],
   ];
 
+  /**
+   * @param {NetworkPlus.ClipboardAction} action
+   * @param {NetworkPlus.RequestRow} row
+   * @param {string} label
+   * @returns {Promise<boolean | void>}
+   */
   function copyFullAction(action, row, label) {
     try {
       const payload = buildClipboardPayload(action, row, { mode: 'full', confirmed: true });
@@ -20186,6 +24918,7 @@ const _NetworkPlus = (function () {
       return Promise.resolve();
     }
   }
+  // #endregion typed: copy actions
 
   // ---- In-pane keyword search (Request/Response Body & Raw views) ----
   // Search mode and query text are per pane. Re-rendering the same request
@@ -20815,7 +25548,10 @@ const _NetworkPlus = (function () {
     };
     const openSearchMode = (focusTarget) => {
       searchState.open = true;
-      returnFocus = focusTarget && focusTarget !== input ? focusTarget : returnFocus;
+      // Reopening from the input keeps the first target. Opening with no
+      // target forgets an earlier one: closing must not hand focus to a
+      // control the reader left before this search began.
+      if (focusTarget !== input) returnFocus = focusTarget || null;
       searchControls.hidden = false;
       syncPaneSearchCopyLabels(bar);
       syncScrollportBarInset(pane.parentElement);
@@ -21455,6 +26191,13 @@ const _NetworkPlus = (function () {
     container.insertBefore(wrapper, container.firstChild);
   }
 
+  // #region typed: raw text
+  /**
+   * @template {string} Text
+   * @param {NetworkPlus.OutboundRow<Text>} row
+   * @param {Text} [body]
+   * @returns {Text}
+   */
   function buildRawRequestText(row, body = row.requestPostData?.text) {
     const method = row.method || 'GET';
     const url = row.url || '/';
@@ -21476,9 +26219,15 @@ const _NetworkPlus = (function () {
     }
     raw += '\r\n';
     if (body) raw += body;
-    return raw;
+    return /** @type {Text} */ (raw);
   }
 
+  /**
+   * @template {string} Text
+   * @param {NetworkPlus.OutboundRow<Text>} row
+   * @param {Text | ''} [responseBody]
+   * @returns {Text}
+   */
   function buildRawResponseText(row, responseBody) {
     const proto = row.protocol || 'HTTP/1.1';
     const status = row.status || 0;
@@ -21491,8 +26240,9 @@ const _NetworkPlus = (function () {
     }
     raw += '\r\n';
     if (responseBody) raw += responseBody;
-    return raw;
+    return /** @type {Text} */ (raw);
   }
+  // #endregion typed: raw text
 
   function formatJsonSafe(text) {
     try {
@@ -22146,6 +26896,10 @@ const _NetworkPlus = (function () {
     return new Blob(parts, { type: binary ? 'application/octet-stream' : 'text/plain;charset=utf-8' });
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarContent>} content
+   * @returns {NetworkPlus.SearchableResponsePayload}
+   */
   function describeArchivedResponsePayload(content) {
     return {
       content: content?.text,
@@ -22154,6 +26908,11 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {() => boolean} isCurrent
+   * @returns {Promise<NetworkPlus.SearchableResponsePayload>}
+   */
   async function readFullResponseDownload(row, isCurrent) {
     if (typeof row.responseContent === 'string') {
       return { content: row.responseContent, encoding: row.responseContentEncoding };
@@ -22164,14 +26923,21 @@ const _NetworkPlus = (function () {
     }
     if (row._responseSearchSource?.id) {
       const { file, id } = row._responseSearchSource;
-      const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()));
+      const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
       if (!isCurrent()) return {};
-      const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime);
+      const entry = /** @type {{ response: NetworkPlus.CapturedResponse }} */ (
+        createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime)
+      );
       return { content: entry.response.content?.text, encoding: entry.response.content?.encoding };
     }
     return fetchRawLiveResponsePayload(row);
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {NetworkPlus.SearchableResponsePayload} payload
+   * @returns {{ text: string, reason: null } | { text: null, reason: NetworkPlus.UnsearchedReason }}
+   */
   function classifySearchableResponseText(row, { content, encoding, reason }) {
     if (typeof content !== 'string') return { text: null, reason: reason || 'missing' };
     if (content.length > PAYLOAD_SEARCH_MAX_CHARS) return { text: null, reason: 'overBudget' };
@@ -22583,7 +27349,8 @@ const _NetworkPlus = (function () {
       if (lastIdx !== -1 && currentIdx !== -1) {
         const [start, end] = lastIdx < currentIdx ? [lastIdx, currentIdx] : [currentIdx, lastIdx];
         for (let i = start; i <= end; i++) state.selectedRows.add(filtered[i]);
-        renderBody();
+        if (gridWindow) replaceRenderedRowStates(Array.from(gridWindow.elements.keys()));
+        else renderBody();
         return; // Do not update the detail panel for a range selection.
       }
     }
@@ -22642,6 +27409,7 @@ const _NetworkPlus = (function () {
     titleParts.push(row.url || '');
     renderDetailsTitle(row, titleParts);
     const summaryPlan = renderDetailsSummary(row);
+    renderDetailsDiagnosis(row);
     renderResponseBodyIssue(row);
     if (updateWsDetailTabs(row)) {
       syncDetailsKeywordHits();
@@ -23255,6 +28023,8 @@ const _NetworkPlus = (function () {
   // ============================================================
   // Section 14: Export [U1][U2]
   // ============================================================
+  // #region typed: export
+  /** @returns {NetworkPlus.RequestRow[]} */
   function getExportRows() {
     // [U2] Export only filtered (displayed) rows — including the search
     // matches-only toggle, so the exported set is exactly what the list shows.
@@ -23270,6 +28040,12 @@ const _NetworkPlus = (function () {
 
   // The selected-rows export scope keeps capture order and means exactly the
   // rows the user picked — a later filter change never silently narrows it.
+  /**
+   * @param {NetworkPlus.RequestRow[] | null | undefined} allRows
+   * @param {Set<NetworkPlus.RequestRow> | null | undefined} selectedRowsSet
+   * @param {NetworkPlus.RequestRow | null | undefined} selectedRow
+   * @returns {NetworkPlus.RequestRow[]}
+   */
   function planSelectedExportRows(allRows, selectedRowsSet, selectedRow) {
     const rows = Array.isArray(allRows) ? allRows : [];
     if (selectedRowsSet && selectedRowsSet.size > 0) {
@@ -23278,16 +28054,27 @@ const _NetworkPlus = (function () {
     return selectedRow && rows.includes(selectedRow) ? [selectedRow] : [];
   }
 
+  /** @returns {NetworkPlus.RequestRow[]} */
   function getSelectedExportRows() {
     return planSelectedExportRows(state.rows, state.selectedRows, state.selectedRow);
   }
 
+  /**
+   * @param {Iterable<NetworkPlus.RequestRow>} rows
+   * @param {Map<NetworkPlus.RequestRow, NetworkPlus.HarContent> | null} [responseContents]
+   * @param {Map<NetworkPlus.RequestRow, NetworkPlus.WebSocketExportAnswer | undefined> | null} [webSocketExports]
+   * @param {Map<NetworkPlus.RequestRow, NetworkPlus.HarEntry> | null} [streamEntries]
+   * @returns {NetworkPlus.Har}
+   */
   function buildHarLogFromRows(rows, responseContents, webSocketExports, streamEntries) {
     const pageref = 'page_1';
+    /** @type {NetworkPlus.HarEntry[]} */
     const entries = [];
-    for (const r of rows) {
+    // Not every row has _wsFrames. The one place below that reads them makes sure of it, but a contract
+    // test pins that line, so the cast is here.
+    for (const r of /** @type {Iterable<NetworkPlus.RequestRow & { _wsFrames: NetworkPlus.StreamFrame[] }>} */ (rows)) {
       if (streamEntries?.has(r)) {
-        const stream = streamEntries.get(r);
+        const stream = /** @type {NetworkPlus.HarEntry} */ (streamEntries.get(r));
         entries.push({ ...stream, _networkPlus: { ...stream._networkPlus, overviewUnknownDuration: true } });
         continue;
       }
@@ -23300,18 +28087,23 @@ const _NetworkPlus = (function () {
       if (postData && !postData.encoding) delete postData.encoding;
       // [U1] Preserve response body text and its transfer encoding in HAR.
       const content = responseContents && responseContents.has(r)
-        ? responseContents.get(r)
+        ? /** @type {NetworkPlus.HarContent} */ (responseContents.get(r))
         : buildHarResponseContent(r);
+      /** @type {Record<string, number>} */
       const timings = { blocked: -1, dns: -1, connect: -1, ssl: -1, send: -1, wait: -1, receive: -1 };
+      /** @type {Record<string, number | undefined>} */
       const t = r.timings || {};
       for (const k in timings) {
         if (typeof t[k] === 'number') timings[k] = t[k];
       }
+      /** @type {NetworkPlus.HarEntry} */
       const entry = {
         pageref,
         startedDateTime: started,
         time: typeof r.duration === 'number' ? r.duration : 0,
         ...toHarFromCache(r.servedFrom),
+        ...toHarInitiator(r.initiator),
+        ...toHarResourceType(r.resourceType),
         request: {
           method: r.method || '',
           url,
@@ -23333,7 +28125,7 @@ const _NetworkPlus = (function () {
           cookies: [],
           headers: resHeaders,
           content,
-          redirectURL: '',
+          redirectURL: r.redirectURL || '',
           headersSize: -1,
           bodySize: Number.isFinite(r.responseBodySize) ? r.responseBodySize : Number.isFinite(r.size) ? r.size : -1,
         },
@@ -23341,17 +28133,20 @@ const _NetworkPlus = (function () {
         timings,
       };
       if (postData) entry.request.postData = postData;
-      const webSocket = webSocketExports?.get(r) || (r._wsFrames?.length > 0 && {
-        ...describeWebSocketExport(r),
-        frames: r._wsFrames.map(toHarWebSocketMessage),
-      });
-      if (webSocket?.count > 0) {
+      const webSocket = /** @type {NetworkPlus.WebSocketExportAnswer} */ (
+        webSocketExports?.get(r) || (r._wsFrames?.length > 0 && {
+          ...describeWebSocketExport(r),
+          frames: r._wsFrames.map(toHarWebSocketMessage),
+        })
+      );
+      if (/** @type {number} */ (webSocket?.count) > 0) {
         if (webSocket.frames) entry._webSocketMessages = webSocket.frames;
         else entry._networkPlus = { webSocketFramesOmitted: webSocket.count };
       } else if (r._wsArchiveOmitted) {
         entry._networkPlus = { webSocketFramesOmitted: r._wsArchiveOmitted };
       }
-      if (webSocket?.droppedFrames > 0 || webSocket?.binaryFramesWithoutPayload > 0 || webSocket?.unavailable) {
+      if (/** @type {number} */ (webSocket?.droppedFrames) > 0 ||
+          /** @type {number} */ (webSocket?.binaryFramesWithoutPayload) > 0 || webSocket?.unavailable) {
         entry._networkPlus = {
           ...entry._networkPlus,
           webSocketExport: webSocket.unavailable ? { mirrorFramesUnavailable: true } : {
@@ -23382,11 +28177,17 @@ const _NetworkPlus = (function () {
     };
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @param {boolean} includeBodies
+   * @returns {NetworkPlus.HarEntry}
+   */
   function buildStreamHarEntry(row, includeBodies) {
     if (includeBodies) return buildHarLogFromRows([row]).log.entries[0];
     // Only placeholders and counts enter a sanitized snapshot. Keep the
     // recorded sizes, even though the transcripts themselves are omitted.
     const postData = row.requestPostData;
+    /** @type {NetworkPlus.RequestRow} */
     const snapshot = {
       ...row,
       requestPostData: postData ? {
@@ -23401,19 +28202,30 @@ const _NetworkPlus = (function () {
     return buildHarLogFromRows([snapshot], null, new Map([[snapshot, counts]])).log.entries[0];
   }
 
+  /**
+   * @param {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} entry
+   * @param {boolean} includeBodies
+   * @returns {entry is NetworkPlus.HarEntrySource}
+   */
   function isStreamHarEntry(entry, includeBodies) {
     if (!isRecord(entry) || !isRecord(entry.request) || !isRecord(entry.response?.content) ||
         !['WS', 'SSE'].includes(entry.request.method) || typeof entry.request.url !== 'string' ||
         !Number.isFinite(entry.request.bodySize) || !Number.isFinite(entry.response.bodySize) ||
         !Number.isFinite(entry.response.content.size)) return false;
     const { request, response } = entry;
-    const { content } = response;
+    const { content } = /** @type {{ content: NonNullable<NetworkPlus.Untrusted<NetworkPlus.HarContent>> }} */ (response);
     const postData = request.postData;
+    /** @param {NetworkPlus.Untrusted<NetworkPlus.NamedValue[]>} values */
     const isNamedValues = (values) => values === undefined || (Array.isArray(values) &&
       values.every((item) => isRecord(item) && typeof item.name === 'string' && typeof item.value === 'string'));
+    /** @param {{ text?: unknown, encoding?: unknown, mimeType?: unknown }} body */
     const isBody = (body) => (body.text === undefined || typeof body.text === 'string') &&
       (body.encoding === undefined || (body.encoding === 'base64' && typeof body.text === 'string')) &&
       (body.mimeType === undefined || typeof body.mimeType === 'string');
+    /**
+     * @param {NetworkPlus.Untrusted<NetworkPlus.HarPostData>} body
+     * @returns {body is NonNullable<NetworkPlus.Untrusted<NetworkPlus.HarPostData>>}
+     */
     const isPostData = (body) => isRecord(body) && isBody(body) && (body.params === undefined ||
       (Array.isArray(body.params) && body.params.every((param) =>
         isRecord(param) && typeof param.name === 'string' && Object.values(param).every((value) => typeof value === 'string'),
@@ -23433,7 +28245,12 @@ const _NetworkPlus = (function () {
         (postData.text === OMISSION_MARKER || postData.text === '')));
   }
 
+  /**
+   * @param {NetworkPlus.RequestRow} row
+   * @returns {NetworkPlus.HarEntry}
+   */
   function buildUnavailableStreamHarEntry(row) {
+    /** @type {NetworkPlus.RequestRow} */
     const snapshot = {
       ...row,
       requestPostData: null,
@@ -23450,6 +28267,7 @@ const _NetworkPlus = (function () {
   // CSV is a sanitized-only, metadata-only view for spreadsheet triage
   // (pivot by domain, histogram durations). Headers and bodies never join
   // it; the full HAR stays the only complete-output path.
+  /** @param {NetworkPlus.ExportPolicy['scope']} [scope] */
   function exportCsv(scope) {
     const exportScope = scope === 'selected' ? 'selected' : 'displayed';
     const rows = (exportScope === 'selected' ? getSelectedExportRows() : getExportRows()).slice();
@@ -23474,6 +28292,10 @@ const _NetworkPlus = (function () {
     );
   }
 
+  /**
+   * @param {NetworkPlus.ExportPolicy} [policy]
+   * @returns {Promise<void>}
+   */
   async function exportHAR(policy) {
     const outboundPolicy = policy || { mode: 'sanitized' };
     if (outboundPolicy.mode === 'full' && !isFullOutputAuthorized(outboundPolicy)) {
@@ -23494,6 +28316,7 @@ const _NetworkPlus = (function () {
     );
     try {
       const includeWebSocketFrames = outboundPolicy.mode === 'full';
+      /** @type {Map<NetworkPlus.RequestRow, NetworkPlus.HarEntry>} */
       const streamEntries = new Map();
       let unavailableStreamCount = 0;
       let unavailableCount = 0;
@@ -23503,10 +28326,12 @@ const _NetworkPlus = (function () {
         if (isLiveStreamRow(row)) streamEntries.set(row, buildStreamHarEntry(row, includeWebSocketFrames));
       }
       let counts = createSanitizationSummary();
+      /** @type {(Blob | ',')[]} */
       const outputParts = [];
       for (let offset = 0; offset < rows.length; offset += HAR_EXPORT_BODY_CONCURRENCY) {
         const batch = rows.slice(offset, offset + HAR_EXPORT_BODY_CONCURRENCY);
         const output = await Promise.all(batch.map(async (row) => {
+          /** @type {NetworkPlus.HarEntrySource | undefined} */
           let entry = streamEntries.get(row);
           if (!entry && row._mirrorFetchStreamHar) {
             const fallback = buildUnavailableStreamHarEntry(row);
@@ -23533,7 +28358,7 @@ const _NetworkPlus = (function () {
             entry = buildHarLogFromRows([row], new Map([[row, content]]), new Map([[row, webSocket]])).log.entries[0];
           }
           streamEntries.delete(row);
-          if (includeWebSocketFrames) return new Blob([JSON.stringify(entry)]);
+          if (includeWebSocketFrames) return new Blob([/** @type {NetworkPlus.FullOutputText} */ (JSON.stringify(entry))]);
           const sanitized = sanitizeHar({ log: { entries: [entry] } }).log;
           if (sanitized._networkPlus.failedClosed) throw new Error('sanitization-failed-closed');
           counts = mergeSanitizationSummaries(counts, sanitized._networkPlus.counts);
@@ -23550,10 +28375,13 @@ const _NetworkPlus = (function () {
         () => sanitizeHar(emptyHar),
         () => emptyHar,
       );
-      if (!includeWebSocketFrames) har.log._networkPlus.counts = counts;
-      delete har.log.entries;
+      if (!includeWebSocketFrames)
+        /** @type {{ _networkPlus: { counts: NetworkPlus.SanitizationSummary } }} */ (har.log)._networkPlus.counts = counts;
+      delete /** @type {{ entries?: unknown }} */ (har.log).entries;
       const logHeader = JSON.stringify(har.log).slice(0, -1);
-      const blob = new Blob(['{"log":' + logHeader + ',"entries":[', ...outputParts, ']}}'], {
+      const blob = new Blob([
+        /** @type {NetworkPlus.OutboundText} */ ('{"log":' + logHeader + ',"entries":['), ...outputParts, ']}}'
+      ], {
         type: 'application/json',
       });
       objectUrl = URL.createObjectURL(blob);
@@ -23590,7 +28418,7 @@ const _NetworkPlus = (function () {
       // while a build failure is worth retrying or narrowing the scope.
       // Static text only — never the raw error message.
       setStatus(
-        uiText(error && error.message === 'sanitization-failed-closed'
+        uiText(error && /** @type {Error} */ (error).message === 'sanitization-failed-closed'
           ? 'statusHarSanitizationFailed' : 'statusHarBuildFailed'),
       );
     } finally {
@@ -23598,6 +28426,7 @@ const _NetworkPlus = (function () {
       exportButton.disabled = false;
     }
   }
+  // #endregion typed: export
 
   // ============================================================
   // Section 15: Initialization [U4][U5][U6][U7]
@@ -24842,7 +29671,10 @@ const _NetworkPlus = (function () {
     scrollGridToNewest = () => {
       tableWrap.scrollTop = tableWrap.scrollHeight;
       previousTableScrollTop = tableWrap.scrollTop;
+      syncGridWindow();
     };
+    // Scroll events run before the frame paints, so the rows are there in time.
+    tableWrap.addEventListener('scroll', () => syncGridWindow());
     tableWrap.addEventListener('scroll', () => {
       const currentScrollTop = tableWrap.scrollTop;
       // Shrinking the grid can clamp its scroll position upward without user input.
@@ -25394,6 +30226,12 @@ const _NetworkPlus = (function () {
           // The re-plan reads the same wrap width the write below would, and
           // is idempotent for it, so the observer cannot ping-pong between a
           // hidden and a restored column across frames.
+          if (gridWindow) {
+            if (recomputeAutoHiddenColumns()) repaintGridWindowColumns();
+            else applyElasticColumnWidth();
+            syncGridWindow();
+            return;
+          }
           if (recomputeAutoHiddenColumns()) render();
           else applyElasticColumnWidth();
         });
@@ -26143,6 +30981,37 @@ const _NetworkPlus = (function () {
 
     function executeSearch() {
       const srch = state.search;
+      srch.run += 1;
+      srch.failedKey = null;
+      const run = srch.run;
+      const key = getSearchRenderKey(srch);
+      if (!srch.preparing && !needsSlicedSearch()) {
+        applySearch();
+        return;
+      }
+      srch.preparing = true;
+      updateListSearchStatus();
+      prepareSearchAnswers(() => run === srch.run).catch((error) => {
+        if (run !== srch.run) return false;
+        srch.preparing = false;
+        // Typing or adding a keyword changes the search before a new one
+        // starts; the failure belongs to the search that ran.
+        if (key !== getSearchRenderKey(srch)) {
+          executeSearch();
+          return false;
+        }
+        markSearchFailed(error);
+        return true;
+      }).then((ready) => {
+        if (!ready) return;
+        srch.preparing = false;
+        applySearch();
+        state.resumeLiveRender?.();
+      });
+    }
+
+    function applySearch() {
+      const srch = state.search;
       // refreshSearchMatches() is called inside renderBody()
       srch.currentIndex = -1; // reset navigation to recalculate after render
       renderGridAfterSearchChange();
@@ -26175,6 +31044,10 @@ const _NetworkPlus = (function () {
 
     function scrollToSearchMatch(matchRow) {
       if (!matchRow) return;
+      if (gridWindow) {
+        revealGridRow(matchRow);
+        return;
+      }
       const matchTr = $('#tableWrap').querySelector('tr[data-row-id="' + matchRow.id + '"]');
       if (matchTr) matchTr.scrollIntoView({ block: 'nearest' });
     }
@@ -26182,7 +31055,7 @@ const _NetworkPlus = (function () {
     function navigateKeywordSearch(kwIndex, direction) {
       const srch = state.search;
       const kwData = srch.perKeyword.get(kwIndex);
-      if (!kwData) return;
+      if (!kwData || srch.preparing) return;
       const previousCurrentRow =
         srch.currentIndex >= 0 && srch.currentIndex < srch.matches.length
           ? srch.matches[srch.currentIndex]
@@ -26203,8 +31076,22 @@ const _NetworkPlus = (function () {
 
     searchToggleBtn.addEventListener('click', () => toggleSearchPanel());
 
+    // The pane the pointer last went down in. A click on body text focuses
+    // nothing — no pane is focusable — so focus alone cannot say which pane
+    // the reader is working in; a press anywhere else forgets it. A press on
+    // the scrollbar lands on the scrollport around the pane, and scrolling a
+    // body is still working in it.
+    let lastPointerPane = null;
+    document.addEventListener('pointerdown', (e) => {
+      const target = e.target && e.target.closest ? e.target : null;
+      const pressedPane = target ? target.closest('.tab-pane, .ws-messages-panel') : null;
+      const scrollport = target && !pressedPane ? target.closest('.tab-content-area') : null;
+      lastPointerPane = pressedPane || (scrollport ? scrollport.querySelector(':scope > .tab-pane.active') : null);
+    }, true);
+
     // Ctrl+F opens request search unless focus is in an inspector search
-    // pane or on its selected tab.
+    // pane or on its selected tab, or the last press was in one that is still
+    // showing and focus has not since moved elsewhere.
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
         if (document.querySelector('dialog[open]')) {
@@ -26218,8 +31105,19 @@ const _NetworkPlus = (function () {
           focused && focused.matches && focused.matches('.tab-btn[aria-selected="true"]')
             ? focused
             : null;
-        const activePane =
+        const focusedTarget =
           focusedPane || (selectedTab ? document.getElementById(selectedTab.getAttribute('aria-controls')) : null);
+        // Focus that names a pane or a tab wins. The remembered pane only
+        // answers when focus names nothing: it rests on the body, or on a
+        // scroller around that pane.
+        const pointerPane =
+          !focusedTarget &&
+          lastPointerPane &&
+          lastPointerPane.getClientRects().length > 0 &&
+          (!focused || focused === document.body || focused.contains(lastPointerPane))
+            ? lastPointerPane
+            : null;
+        const activePane = focusedTarget || pointerPane;
         const openPaneSearch =
           activePane && typeof activePane._paneSearchOpen === 'function'
             ? activePane._paneSearchOpen
@@ -26227,7 +31125,9 @@ const _NetworkPlus = (function () {
         e.preventDefault();
         e.stopPropagation();
         if (openPaneSearch) {
-          openPaneSearch(focused);
+          // With nothing focused there is nowhere to return to, and closing
+          // falls back to the pane's selected tab.
+          openPaneSearch(pointerPane ? null : focused);
           return;
         }
         toggleSearchPanel(true);
@@ -26252,7 +31152,11 @@ const _NetworkPlus = (function () {
         const rows = [];
         const byteIndex = retainSource || sourceToken ? { usable: true } : null;
         const bodies = new Map();
-        const metadataCosts = new Map();
+        // Oldest first; it follows the bodies added after it was created.
+        const oldestBodies = bodies.keys();
+        const pool = createImportPool();
+        const memoryBudget = getImportMemoryBudget(window.performance?.memory, state.rows);
+        const metadataCosts = [];
         let stagedMetadataBytes = 0;
         let stagedBytes = 0;
         let omittedBodies = 0;
@@ -26266,8 +31170,8 @@ const _NetworkPlus = (function () {
           row.responseContentReason = reason;
         };
         let index = 0;
-        const totalCount = await readHarEntries(file.stream(), (rawEntry, metadataChars, metadataNodes, byteRange) => {
-          const entry = normalizeHarEntry(rawEntry);
+        const totalCount = await readHarEntries(readFileInSlices(file), (rawEntry, metadataChars, metadataNodes, byteRange) => {
+          const entry = normalizeHarEntry(rawEntry, pool);
           const row = buildRowFromRequest(entry, 0);
           row._reqObj = null;
           // The file picker owns the original File. A viewer import only
@@ -26294,25 +31198,31 @@ const _NetworkPlus = (function () {
             row.responseContentReason = availability.reason;
             if (parserOmitted) omittedBodies += 1;
           }
+          for (const field of ['method', 'statusText', 'type', 'protocol', 'domain', 'clientStartFilter',
+            'serverDoneFilter', 'failureReason', 'responseContentReason']) {
+            row[field] = pool.string(row[field]);
+          }
           applyHarWebSocketMessages(row, rawEntry._webSocketMessages);
           const omitted = rawEntry._networkPlus?.webSocketFramesOmitted;
           if (Number.isSafeInteger(omitted) && omitted > 0) row._wsArchiveOmitted = omitted;
           if (isWebSocketRow(row)) row._wsArchive = true;
           if (index >= rowLimit) {
             const displaced = rows[index % rowLimit];
-            stagedMetadataBytes -= metadataCosts.get(displaced);
-            metadataCosts.delete(displaced);
+            stagedMetadataBytes -= metadataCosts[index % rowLimit];
             stagedBytes -= bodies.get(displaced) || 0;
             bodies.delete(displaced);
             if (displaced.responseContentState === 'omitted') omittedBodies -= 1;
             if (displaced.responseContentState === 'evicted') evictedBodies -= 1;
           }
-          const metadataBytes = 1024 + 2 * metadataChars + 80 * metadataNodes;
+          // Frame history keeps most of its entry, so it is counted by its source.
+          const metadataBytes = Array.isArray(rawEntry._webSocketMessages)
+            ? HAR_ROW_BASE_BYTES + 2 * metadataChars + 80 * metadataNodes
+            : estimateImportedRowBytes(row, pool.takeOwnBytes());
           stagedMetadataBytes += metadataBytes;
-          if (stagedMetadataBytes > HAR_MAX_RETAINED_METADATA_BYTES) {
+          if (stagedMetadataBytes + pool.sharedBytes() > memoryBudget) {
             throw createImportError('Retained HAR request data exceeds the import memory budget. Set a request retention limit and retry.');
           }
-          metadataCosts.set(row, metadataBytes);
+          metadataCosts[index % rowLimit] = metadataBytes;
           rows[index % rowLimit] = row;
           index += 1;
           if (typeof row.responseContent !== 'string') return;
@@ -26327,7 +31237,7 @@ const _NetworkPlus = (function () {
             return;
           }
           while (stagedBytes + payload.bytes > MAX_RESPONSE_CACHE_BYTES) {
-            dropBody(bodies.keys().next().value, 'evicted', BODY_EVICTED_REASON);
+            dropBody(oldestBodies.next().value, 'evicted', BODY_EVICTED_REASON);
             evictedBodies += 1;
           }
           if (payload.bytes > 0) {
@@ -26352,40 +31262,26 @@ const _NetworkPlus = (function () {
         }
         const sourceBytes = new Uint8Array(await file.arrayBuffer());
         const extractedEntries = await extractBoundedSazEntries(window.fflate, sourceBytes);
-        const requestIds = new Set();
-        for (const key of extractedEntries.keys()) {
-          const parsedPath = parseSazEntryPath(key);
-          if (parsedPath) requestIds.add(parsedPath.requestId);
-        }
-        const completeIds = Array.from(requestIds)
-          .filter((id) =>
-            extractedEntries.has(`raw/${id}_c.txt`) &&
-            extractedEntries.has(`raw/${id}_s.txt`))
-          .sort(compareSazRequestIds);
-        if (completeIds.length === 0) throw createImportError('SAZ contains no complete HTTP sessions.');
+        const sessionIds = listSazSessionIds(extractedEntries);
+        if (sessionIds.length === 0) throw createImportError('SAZ contains no HTTP sessions.');
 
         const importPlan = planImportRetention(
-          completeIds.length,
+          sessionIds.length,
           state.retention.requestLimit,
           state.retention.unlimited,
         );
         const rows = [];
         const startedDateTime = new Date().toISOString();
-        for (let index = importPlan.startIndex; index < completeIds.length; index++) {
-          const id = completeIds[index];
-          const entry = createSazHarEntry(
-            extractedEntries.get(`raw/${id}_c.txt`),
-            extractedEntries.get(`raw/${id}_s.txt`),
-            startedDateTime,
-          );
-          const row = buildRowFromRequest({ ...entry, overviewUnknownStart: true, overviewUnknownDuration: true }, 0);
-          row._responseSearchSource = { file, id };
+        for (let index = importPlan.startIndex; index < sessionIds.length; index++) {
+          const id = sessionIds[index];
+          const row = createSazRow(extractedEntries, id, startedDateTime);
+          if (row.responseContentReason !== SAZ_RESPONSE_MISSING_REASON) row._responseSearchSource = { file, id };
           if (isWebSocketRow(row)) row._wsArchive = true;
           rows.push(row);
         }
         return {
           format: 'SAZ',
-          totalCount: completeIds.length,
+          totalCount: sessionIds.length,
           skippedCount: importPlan.skippedCount,
           rows,
         };
@@ -26636,6 +31532,9 @@ const _NetworkPlus = (function () {
       scheduleCaptureRender(() => {
         pendingLiveFrame = false;
         commitPendingLiveRows();
+        // The render that ends a sliced search shows the new rows too, and
+        // resumeLiveRender then follows them.
+        if (state.search.preparing) return;
         const liveRows = state.liveRowsAwaitingRender
           .splice(0, state.liveRowsAwaitingRender.length)
           .filter((row) => isActiveRetainedRow(row, state.retainedRows, state.activeRows));
@@ -26654,8 +31553,13 @@ const _NetworkPlus = (function () {
         if (state.autoScroll) {
           tableWrap.scrollTop = tableWrap.scrollHeight;
           previousTableScrollTop = tableWrap.scrollTop;
+          syncGridWindow();
         }
       });
+    };
+
+    state.resumeLiveRender = () => {
+      if (state.liveRowsAwaitingRender.length > 0) scheduleLiveRows();
     };
 
     if (chrome && chrome.devtools && chrome.devtools.network && chrome.devtools.network.onRequestFinished && !offlineView) {
@@ -26829,6 +31733,7 @@ const _NetworkPlus = (function () {
         // search then checks whether a new status or header changed its matches.
         else if (refreshed.length > 0) {
           replaceRenderedRowStates(refreshed);
+          if (gridWindow) updateTableSummary(gridWindow.rows.length);
           for (const row of refreshed) scheduleResponseSearchRefresh(row);
         }
       };
@@ -29100,6 +34005,7 @@ const _NetworkPlus = (function () {
     isMonoValue,
     planDetailsSummary,
     formatInitiator,
+    describeDiagnosisFinding,
     parseQueryString,
     guessMimeType,
     toHarHeaders,
@@ -29150,6 +34056,12 @@ const _NetworkPlus = (function () {
     extractHtmlMetaCharset,
     isHtmlLikeMime,
     planVisibleSearchRows,
+    getGridScroll,
+    planGridWindow,
+    planArchiveSearchBatches,
+    createImportPool,
+    estimateImportedRowBytes,
+    getImportMemoryBudget,
     getWrappedMatchIndex,
     findHttpHeaderBodySplit,
     preserveMatchingRowIndex,
@@ -29198,7 +34110,10 @@ const _NetworkPlus = (function () {
     getRowHeaderColumnValue,
     saveCustomHeaderColumnName,
     loadCustomHeaderColumnName,
+    parseSazSessionTimers,
     createSazHarEntry,
+    listSazSessionIds,
+    createSazRow,
     classifyImportedResponseContent,
     describeResponseContentState,
     getUtf8ByteLength,
@@ -29248,6 +34163,11 @@ const _NetworkPlus = (function () {
     sanitizeNetworkPlusMetadata,
     createOutboundRowView,
     sanitizeClipboardRow,
+    isCredentialKey,
+    isCardNumber,
+    looksRandomToken,
+    redactSecretText,
+    sanitizeUrlPath,
     generateCurl,
     generateFetch,
     generatePowerShell,
@@ -29380,6 +34300,7 @@ const _NetworkPlus = (function () {
     escapeCsvField,
     formatRowsCsv,
     buildCsvPayload,
+    buildMarkdownTablePayload,
     HAR_WS_MESSAGE_IMPORT_LIMIT,
     applyHarWebSocketMessages,
     MIRROR_PROTOCOL_VERSION,

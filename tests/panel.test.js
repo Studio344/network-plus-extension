@@ -2975,6 +2975,7 @@ describe('capture retention helpers', () => {
     const archive = fflate.zipSync(archiveEntries);
     const extracted = await np.extractBoundedSazEntries(fflate, archive);
     expect(Array.from(extracted.keys()).sort()).toEqual([
+      'raw/1_m.xml',
       'raw/9007199254740992_c.txt',
       'raw/9007199254740992_s.txt',
       'raw/9007199254740993_c.txt',
@@ -4174,7 +4175,28 @@ describe('scale trust helpers', () => {
       const second = np.createSearchMatcher(first.memo, scope, options, ['alpha']);
       second.matches(kept, 'alpha');
       expect([...second.memo.rows.keys()]).toEqual([kept]);
-      expect([...second.memo.rows.get(kept).results.keys()]).toEqual(['alpha']);
+      expect(second.memo.queries).toEqual(['alpha']);
+    });
+
+    test('carries an answer to its new place when the queries change, without touching the previous memo', () => {
+      const row = makeRow();
+      const first = np.createSearchMatcher(null, scope, options, ['beta', 'alpha']);
+      first.matches(row, 'beta');
+      first.matches(row, 'alpha');
+      const before = { ...first.memo.rows.get(row) };
+      const second = np.createSearchMatcher(first.memo, scope, options, ['alpha', 'gamma']);
+      expect(second.matches(row, 'alpha')).toBe(true);
+      expect(second.memo.rows.get(row)).toMatchObject({ known: 1, hits: 1 });
+      expect(second.matches(row, 'gamma')).toBe(false);
+      expect(second.memo.rows.get(row)).toMatchObject({ known: 3, hits: 1 });
+      expect(first.memo.rows.get(row)).toEqual(before);
+    });
+
+    test('answers more queries than the memo has bits for', () => {
+      const row = makeRow({ responseContentText: 'q40 q3', responseContent: 'q40 q3' });
+      const queries = Array.from({ length: 42 }, (_, index) => 'q' + index);
+      const matcher = np.createSearchMatcher(null, scope, options, queries);
+      expect(queries.filter((query) => matcher.matches(row, query))).toEqual(['q3', 'q4', 'q40']);
     });
   });
 
@@ -5181,7 +5203,7 @@ describe('outbound sensitive-data policy', () => {
     expect(sanitized.log.entries[0].response.cookies[0].value).toBe(np.REDACTION_MARKER);
     expect(metadata).toEqual(expect.objectContaining({
       sanitized: true,
-      policyVersion: 1,
+      policyVersion: 2,
       failedClosed: false,
       redactionMarker: np.REDACTION_MARKER,
       omissionMarker: np.OMISSION_MARKER,
@@ -5290,8 +5312,6 @@ describe('outbound sensitive-data policy', () => {
       { name: 'X-Forwarded-Authorization', value: 'forwarded-secret' },
       { name: 'private-token', value: 'private-secret' },
       { name: 'x-secret', value: 'custom-secret' },
-      { name: 'traceparent', value: 'trace-secret' },
-      { name: 'x-request-id', value: 'request-secret' },
       { name: 'x-client-cert', value: 'certificate-secret' },
       { name: 'Link', value: '<https://example.com/?token=secret>; rel=next' },
       { name: 'Refresh', value: '0; url=https://example.com/?code=secret' },
@@ -5315,8 +5335,6 @@ describe('outbound sensitive-data policy', () => {
       'X-Forwarded-Authorization',
       'private-token',
       'x-secret',
-      'traceparent',
-      'x-request-id',
       'x-client-cert',
       'Link',
       'Refresh',
@@ -5331,8 +5349,6 @@ describe('outbound sensitive-data policy', () => {
       'forwarded-secret',
       'private-secret',
       'custom-secret',
-      'trace-secret',
-      'request-secret',
       'certificate-secret',
     ]) {
       expect(serialized).not.toContain(secret);
@@ -5628,15 +5644,15 @@ describe('outbound sensitive-data policy', () => {
 
   test('reads HAR creator versions from the extension runtime with a Node-test fallback', () => {
     expect(np.getExtensionVersion({ getManifest: () => ({ version: '9.8.7' }) })).toBe('9.8.7');
-    expect(np.getExtensionVersion({ getManifest: () => { throw new Error('runtime-failed'); } })).toBe('1.21.0');
-    expect(np.getExtensionVersion(null)).toBe('1.21.0');
+    expect(np.getExtensionVersion({ getManifest: () => { throw new Error('runtime-failed'); } })).toBe('1.22.0');
+    expect(np.getExtensionVersion(null)).toBe('1.22.0');
   });
 
   test('uses the current extension version for full and sanitized HAR creators', () => {
     const row = makeSensitiveRow();
     const fullHar = np.buildHarLogFromRows([row], new Map([[row, np.buildHarResponseContent(row)]]));
-    expect(fullHar.log.creator.version).toBe('1.21.0');
-    expect(np.sanitizeHar(fullHar).log.creator.version).toBe('1.21.0');
+    expect(fullHar.log.creator.version).toBe('1.22.0');
+    expect(np.sanitizeHar(fullHar).log.creator.version).toBe('1.22.0');
   });
 });
 
@@ -8560,6 +8576,11 @@ describe('search options (case / regex / whole word)', () => {
 
     // Invalid regex keyword contributes nothing instead of throwing.
     expect(np.planKeywordHighlights('abc', [{ query: '(', colorIdx: 0 }], OPTS({ regex: true }))).toEqual([]);
+    // A pattern that exhausts the regex engine drops its own highlights only.
+    const long = 'b' + 'a'.repeat(4000000);
+    expect(() => /(?:(a)|(b))*~/g.exec(long)).toThrow(RangeError);
+    expect(np.planKeywordHighlights(long, [{ query: '(?:(a)|(b))*~', colorIdx: 0 }, { query: '^b', colorIdx: 1 }], OPTS({ regex: true }))
+      .map((h) => [h.start, h.end, h.colorIdx])).toEqual([[0, 1, 1]]);
   });
 
   test('deepSearchMatch honors the options across scopes', () => {
@@ -11158,6 +11179,8 @@ describe('atomic stream HAR protocol', () => {
     row.url += '?token=private-query-secret';
     row.requestHeaders = [{ name: 'Authorization', value: 'Bearer private-authorization-secret' }];
     row.requestPostData.params = [{ name: 'private-param', value: 'private-value' }];
+    row.initiator = { text: 'JS: app.js:3', url: 'https://cdn.example.test/app.js?sig=private-signature', lineNumber: 3, typeLabel: 'JS' };
+    row.redirectURL = '/next?code=private-code';
     const sent = [];
     const fetchBodyForRow = jest.fn();
     const host = np.createMirrorHostSession({ postMessage: (message) => sent.push(message), getRows: () => [row], isPaused: () => false, fetchBodyForRow });
@@ -12668,5 +12691,201 @@ describe('search notice wording', () => {
     } finally {
       np.applyLanguage('en');
     }
+  });
+});
+
+describe('windowed request list', () => {
+  const metrics = (total, extra = {}) =>
+    ({ total, rowHeight: 24, viewportHeight: 600, maxHeight: 32000000, ...extra });
+  // Lays the runs out as the list does and checks they fit without overlapping.
+  const checkRuns = (plan, rowHeight) => {
+    let end = 0;
+    let bottom = 0;
+    for (const run of plan.runs) {
+      expect(run.start).toBeGreaterThanOrEqual(end);
+      expect(run.top).toBeGreaterThanOrEqual(bottom - 0.001);
+      end = run.end;
+      bottom = run.top + (run.end - run.start) * rowHeight;
+    }
+    expect(bottom).toBeLessThanOrEqual(plan.height + 0.001);
+  };
+
+  test('paints the rows near the viewport at their own offset', () => {
+    const plan = np.planGridWindow(metrics(5000), 24000);
+    expect(plan).toMatchObject({ start: 980, end: 1045, firstVisible: 1000, lastVisible: 1025, height: 120000, scaled: false });
+    expect(plan.runs).toEqual([{ start: 980, end: 1045, top: 23520 }]);
+    expect(np.planGridWindow(metrics(5000), 0)).toMatchObject({ start: 0, end: 45 });
+    expect(np.planGridWindow(metrics(5000), 1e9)).toMatchObject({ end: 5000, lastVisible: 5000 });
+    expect(np.planGridWindow(metrics(0), 0)).toMatchObject({ start: 0, end: 0, height: 0 });
+  });
+
+  test('keeps pinned rows in order at their own offset and ignores ones that are painted or gone', () => {
+    const plan = np.planGridWindow(metrics(5000), 24000, [4000, 3, 1001, -1, 5000, 3]);
+    expect(plan.runs).toEqual([
+      { start: 3, end: 4, top: 72 },
+      { start: 980, end: 1045, top: 23520 },
+      { start: 4000, end: 4001, top: 96000 },
+    ]);
+  });
+
+  test('a list taller than the limit reaches its first and last row and never overlaps', () => {
+    const tall = metrics(3000000, { maxHeight: 32000000 });
+    const scroll = np.getGridScroll(tall);
+    expect(scroll).toMatchObject({ height: 32000000, scaled: true });
+    const range = 32000000 - 600;
+    let last = -1;
+    for (let step = 0; step <= 200; step += 1) {
+      const top = (range * step) / 200;
+      const plan = np.planGridWindow(tall, top, [0, 1500000, 2999999]);
+      checkRuns(plan, 24);
+      expect(plan.firstVisible).toBeGreaterThan(last);
+      last = plan.firstVisible;
+      // The visible rows cover the viewport: no blank band above or below.
+      const run = plan.runs.find((item) => item.start === plan.start);
+      expect(run.top).toBeLessThanOrEqual(top + 0.001);
+      expect(run.top + (run.end - run.start) * 24).toBeGreaterThanOrEqual(top + 600 - 0.001);
+      expect(scroll.toScrollTop(scroll.toPosition(top))).toBeCloseTo(top, 3);
+    }
+    expect(np.planGridWindow(tall, 0).start).toBe(0);
+    expect(np.planGridWindow(tall, range).end).toBe(3000000);
+  });
+});
+
+describe('large import memory', () => {
+  const entry = () => ({
+    startedDateTime: '2026-01-15T12:00:00.000Z',
+    time: 12,
+    request: {
+      method: 'GET',
+      url: 'https://example.test/a?token=abc',
+      httpVersion: 'h2',
+      headers: [{ name: 'Accept', value: '*/*' }, { name: 'Accept', value: '*/*' }, null, { name: 7 }],
+    },
+    response: { status: 200, headers: [{ name: 'Content-Type', value: 'text/plain' }], content: { mimeType: 'text/plain', text: 'x' } },
+  });
+
+  test('pooled entries hold the same values as separate ones and share frozen headers', () => {
+    const pool = np.createImportPool();
+    const first = np.normalizeHarEntry(entry(), pool);
+    const second = np.normalizeHarEntry(entry(), pool);
+    expect(first).toEqual(np.normalizeHarEntry(entry()));
+    expect(second.request.headers[0]).toBe(first.request.headers[0]);
+    expect(second.request.headers).not.toBe(first.request.headers);
+    expect(Object.isFrozen(first.request.headers[0])).toBe(true);
+    // The separator keeps "a" + "bc" apart from "ab" + "c".
+    expect(pool.header('a', 'bc')).not.toBe(pool.header('ab', 'c'));
+    expect(pool.takeOwnBytes()).toBe(0);
+    expect(pool.sharedBytes()).toBeGreaterThan(0);
+  });
+
+  test('values the pool does not take are charged to their rows', () => {
+    const pool = np.createImportPool();
+    const value = 'v'.repeat(1024 * 1024);
+    const shared = pool.sharedBytes();
+    expect(pool.header('x-large', value)).toEqual({ name: 'x-large', value });
+    expect(pool.sharedBytes()).toBe(shared);
+    expect(pool.takeOwnBytes()).toBeGreaterThan(2 * value.length);
+    expect(pool.takeOwnBytes()).toBe(0);
+    expect(pool.string(value)).toBe(value);
+    expect(pool.takeOwnBytes()).toBe(2 * value.length);
+    expect(pool.string('HTTP/2')).toBe('HTTP/2');
+    expect(pool.takeOwnBytes()).toBe(0);
+  });
+
+  test('sanitized HAR and copies are the same for pooled and separate rows', () => {
+    const secret = 'Bearer abcdefghijklmnopqrstuvwxyz0123456789';
+    const source = () => {
+      const value = entry();
+      value.request.headers.push({ name: 'Authorization', value: secret });
+      return value;
+    };
+    const pool = np.createImportPool();
+    np.normalizeHarEntry(source(), pool);
+    const pooled = np.normalizeHarEntry(source(), pool);
+    const separate = np.normalizeHarEntry(source());
+    const sanitize = (item) => JSON.stringify(np.sanitizeHar({ log: { version: '1.2', entries: [item] } }));
+    expect(sanitize(pooled)).toBe(sanitize(separate));
+    expect(sanitize(pooled)).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789');
+    // Sanitizing works on copies, so the shared header keeps its value.
+    expect(pooled.request.headers.at(-1).value).toBe(secret);
+  });
+
+  test('the budget follows the heap that is left, within fixed bounds', () => {
+    const MIB = 1024 * 1024;
+    const budget = (limit, used) => np.getImportMemoryBudget({ jsHeapSizeLimit: limit * MIB, usedJSHeapSize: used * MIB }) / MIB;
+    expect(budget(4096, 1096)).toBeCloseTo(1950, 5);
+    expect(budget(16384, 0)).toBe(2560);
+    expect(budget(512, 500)).toBe(256);
+    expect(np.getImportMemoryBudget(undefined) / MIB).toBe(1280);
+    expect(np.getImportMemoryBudget({}) / MIB).toBe(1280);
+    // Browsers report a stale heap size, so the rows already open count too,
+    // including live ones with fewer fields.
+    const open = Array.from({ length: 4 }, () => ({ url: 'u'.repeat(200 * MIB / 2) }));
+    const left = np.getImportMemoryBudget({ jsHeapSizeLimit: 4000 * MIB, usedJSHeapSize: 9 * MIB }, open) / MIB;
+    expect(left).toBeGreaterThan(0.65 * 3199);
+    expect(left).toBeLessThan(0.65 * 3201);
+  });
+
+  test('the row estimate grows with what the row keeps', () => {
+    const row = (extra) => ({
+      url: 'https://example.test/', path: '/', operation: '', startedDateTime: '', requestHeaders: [], responseHeaders: [], ...extra,
+    });
+    const base = np.estimateImportedRowBytes(row(), 0);
+    const post = { mimeType: 'text/plain', text: 'p'.repeat(1000), params: [{ name: 'n', value: 'v'.repeat(500) }] };
+    expect(np.estimateImportedRowBytes(row(), 300)).toBe(base + 300);
+    expect(np.estimateImportedRowBytes(row({ requestPostData: post }), 0)).toBeGreaterThanOrEqual(base + 3000);
+  });
+});
+
+describe('fast paths of the list search', () => {
+  const matches = (value, query) => np.deepSearchMatch({ url: value }, query, { url: true });
+
+  test('the ASCII prefilter never changes the answer for any BMP character', () => {
+    const queries = ['i', 'k', 's', 'i\u0307', '.', 'a.c', '\u00e9'];
+    const wrong = [];
+    for (let code = 1; code < 0x10000; code += 1) {
+      const value = String.fromCharCode(code);
+      for (const query of queries) {
+        if (matches(value, query) !== value.toLowerCase().includes(query.toLowerCase())) wrong.push([code, query]);
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(matches('https://example.test/A.C', 'a.c')).toBe(true);
+    expect(matches('https://example.test/abc', 'a.c')).toBe(false);
+  });
+
+  test('archive reads are grouped by position, size and gap', () => {
+    const MIB = 1024 * 1024;
+    const row = (from, to) => ({ _responseSearchSource: { byteRange: () => [from, to] } });
+    const rows = [row(5 * MIB, 6 * MIB), row(0, 100), row(101, 200), row(200 + 65537, 300 + 65537), row(6 * MIB, 20 * MIB)];
+    const batches = np.planArchiveSearchBatches(rows);
+    expect(batches.map((batch) => batch.map((item) => rows.indexOf(item.row)))).toEqual([[1, 2], [3], [0], [4]]);
+    expect(np.planArchiveSearchBatches([])).toEqual([]);
+  });
+
+  test('the worker answers per entry and hands encoded, absent and broken bodies back', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'payload-search.js'), 'utf8');
+    const { Blob: NodeBlob } = require('node:buffer'); // tests/setup.js mocks the global one
+    const scan = async (entries, breakIt = false) => {
+      const texts = entries.map((content) => JSON.stringify({ request: {}, response: { content } }));
+      const ranges = [];
+      let archive = '[';
+      for (const text of texts) {
+        const from = Buffer.byteLength(archive);
+        archive += text + ',';
+        ranges.push([from, from + Buffer.byteLength(text) - (breakIt ? 1 : 0)]);
+      }
+      const self = {};
+      const answer = new Promise((resolve) => { self.postMessage = resolve; });
+      vm.runInNewContext(source, { self, TextDecoder, Uint8Array });
+      const rules = [{ source: 'needle', flags: 'gi' }, { source: 'caf\u00e9', flags: 'g' }];
+      self.onmessage({ data: { file: new NodeBlob([archive]), ranges, rules } });
+      return JSON.parse(JSON.stringify(await answer));
+    };
+    const encoded = { text: 'bmVlZGxl', encoding: 'base64', mimeType: 'text/plain' };
+    expect(await scan([{ text: 'a NEEDLE' }, { text: 'caf\u00e9 "needle"' }, { text: '' }, encoded, { size: 3 }, null])).toEqual([
+      [true, false], [true, true], [false, false], encoded, { size: 3 }, {},
+    ]);
+    expect(await scan([{ text: 'needle' }], true)).toBeNull();
   });
 });

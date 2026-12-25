@@ -1,6 +1,6 @@
 # Privacy notice for Network+ for DevTools
 
-Last updated: 2026-11-17
+Last updated: 2026-12-25
 
 ## Scope
 
@@ -52,7 +52,7 @@ Live Network+ in Chrome and Edge also reads event streams (`EventSource` and `fe
 
 ## Clipboard and HAR output
 
-Network+ writes to the clipboard or creates a local download only after the user selects a copy, save, or export action. Sanitized output is the default. It redacts URL query and form-like fragment values, URL credentials, cookie values, and header values outside a small structural allowlist. It defensively redacts selected JSON fields and omits body formats it cannot safely sanitize. Users should review output before sharing it because some sensitive values may remain.
+Network+ writes to the clipboard or creates a local download only after the user selects a copy, save, or export action. Sanitized output is the default. It redacts values shaped like secrets wherever they appear, including URL paths, headers, and JSON bodies: access tokens, provider API keys, private keys, payment card numbers, e-mail addresses, and long random strings. It also redacts URL credentials, cookie values, form-like fragment values, URL query values other than request settings such as an API version or a page size, JSON fields named like credentials or personal data, and header values outside a small structural and diagnostic allowlist. That allowlist keeps request and trace IDs, retry and rate-limit headers, and CORS headers so that a failure can still be investigated. Error codes and state labels in JSON bodies are kept. So are identifiers that a route, a field name, or a label marks as such: a commit hash, a build ID, a Kubernetes pod name, and a readable or numbered URL path segment. Plain-text, HTML, and XML bodies are omitted whatever the response status, as are other body formats that cannot be safely sanitized. Detection by shape is not exhaustive: a short code, a name, or a secret written as ordinary words can remain. Users should review output before sharing it.
 
 Full output can include URLs, headers, cookies, request bodies, response bodies, captured WebSocket frames, and authentication or personal information. Whenever you choose a full HAR export, a full body copy, or a complete HTTP body or WebSocket message download, Network+ shows a warning and asks for one-time confirmation for that action. Saving an available complete HTTP response can retrieve a body larger than the shared cache allows. The row menu labels its collapsed group of full copy formats `Copy full (unsanitized)`. Network+ does not save a preference to use full output automatically.
 
@@ -60,7 +60,19 @@ Edit and resend sends a request only after the user chooses to send it. The dest
 
 The Keyboard Shortcuts dialog also provides `Copy safe support summary`. Network+ builds this summary only after that button is selected and copies only the packaged Network+ version, Microsoft Edge major version when identifiable (`unknown` in other browsers), coarse OS family, normalized theme and retention settings, recording and local-sample state, and color-scheme and reduced-motion preferences. It does not inspect or include captured traffic, captured or visible request counts, URLs, headers, cookies, bodies, search or filter values, storage contents, logs, the full user agent, identifiers, credentials, or file paths. The summary states that it excludes captured traffic and must be reviewed before posting.
 
-Imported HAR or SAZ files are processed locally and become part of the same bounded in-memory working set. Network+ does not upload imported files.
+The request details can name the likely cause of a failed or slow request. Fixed rules inside the extension work this out from the captured request on your device; nothing is sent to a service, and the finding is not stored.
+
+Imported HAR or SAZ files are processed locally and become part of the same bounded in-memory working set. Network+ does not upload imported files. From a HAR, Network+ also keeps the type of the initiator with one script or page URL, the resource type, and the redirect target. From the metadata files of a SAZ it reads only the session timers, not the process names or client addresses. Sanitized HAR redacts both URLs like any other URL, and leaves out everything after the path of the initiator URL.
+
+## Network+ Web
+
+Network+ Web is the same panel served as a static web page for opening saved HAR, SAZ, and Playwright trace files. It does not record live traffic. The rest of this notice applies to it with these differences.
+
+A file you open is read inside the browser tab and held in memory until the tab is closed. Network+ Web does not upload it, and the site contains no code that sends data. The page carries a content security policy with `connect-src 'none'`, so the browser itself refuses fetch, XHR, WebSocket, and beacon requests from the page. That policy is delivered in a `<meta>` tag because the host cannot set response headers; a policy delivered that way does not extend to the search worker, which contains no network code. Links to other sites open only when the visitor selects them. The site contains no telemetry, analytics, advertising, cookies, account, or third-party resource.
+
+The static files are served by a web host (GitHub Pages). As with any website, the host receives the request for the page itself, including the visitor's IP address and browser user agent, under the host's own privacy practices. The host does not receive the files a visitor opens.
+
+There is no `chrome.storage` on a web page. Theme and language are kept in the browser's local storage for the site, alongside the preferences that already use local storage (retention, columns, the header-column name, the domain-summary flag, and the saved view preset). Search preferences are not saved on the web page and reset on each visit. The WebSocket recording choice does not apply. Edit and resend, live capture, and the mirror tab are extension features and are not available on the web page.
 
 ## Optional support links
 

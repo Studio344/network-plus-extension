@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 // When the Network+ panel
 // opens its pop-out mirror tab, minimize the undocked DevTools window so
