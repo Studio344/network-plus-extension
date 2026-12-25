@@ -1,3 +1,4 @@
+// @ts-check
 // Network+ Web bootstrap. Runs before panel.js.
 //
 // The panel reaches for the extension API by name. Outside an extension the

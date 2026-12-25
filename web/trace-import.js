@@ -1,3 +1,4 @@
+// @ts-check
 // Playwright trace (trace.zip) to HAR conversion for Network+ Web.
 //
 // A trace archive stores its network log as newline-delimited JSON in entries
@@ -10,7 +11,7 @@
   'use strict';
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.NetworkPlusTrace = api;
+  else /** @type {{ NetworkPlusTrace: NetworkPlus.TraceImportApi }} */ (root).NetworkPlusTrace = api;
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
@@ -24,33 +25,59 @@
   const ARCHIVE_KEYS = ['_sha1', '_file'];
 
   class TraceImportError extends Error {
+    /**
+     * @param {NetworkPlus.TraceImportErrorCode} code
+     * @param {string} message
+     */
     constructor(code, message) {
       super(message);
+      /** @type {string} */
       this.name = 'TraceImportError';
+      /** @type {NetworkPlus.TraceImportErrorCode} */
       this.code = code;
     }
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {value is NetworkPlus.TraceRecord}
+   */
   function isRecord(value) {
     return !!value && typeof value === 'object' && !Array.isArray(value);
   }
 
   // Resource names come from the archive being read, so they are only ever
   // used as a lookup key. A name with a path separator cannot be a resource.
+  /**
+   * @param {unknown} holder
+   * @returns {string}
+   */
   function resourceName(holder) {
     if (!isRecord(holder)) return '';
     const name = typeof holder._sha1 === 'string' ? holder._sha1 : typeof holder._file === 'string' ? holder._file : '';
     return /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/.test(name) ? name : '';
   }
 
+  /**
+   * @param {Uint8Array} bytes
+   * @returns {string}
+   */
   function toBase64(bytes) {
     let binary = '';
     for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 0x8000));
+      // apply() takes any array-like object.
+      binary += String.fromCharCode.apply(
+        null,
+        /** @type {number[]} */ (/** @type {unknown} */ (bytes.subarray(offset, offset + 0x8000))),
+      );
     }
     return btoa(binary);
   }
 
+  /**
+   * @param {Uint8Array} bytes
+   * @returns {string | null} null when the bytes are not UTF-8
+   */
   function decodeUtf8(bytes) {
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -62,7 +89,13 @@
   // Copies a parsed JSON object without the keys that must not carry over.
   // "__proto__" is skipped because assigning it would swap the copy's
   // prototype instead of setting a field.
+  /**
+   * @param {NetworkPlus.TraceRecord} holder
+   * @param {string[]} dropped
+   * @returns {NetworkPlus.TraceRecord}
+   */
   function copyWithout(holder, dropped) {
+    /** @type {NetworkPlus.TraceRecord} */
     const copy = {};
     for (const key of Object.keys(holder)) {
       if (key !== '__proto__' && !dropped.includes(key)) copy[key] = holder[key];
@@ -72,10 +105,20 @@
 
   // A stored (uncompressed) entry is copied at its stored size whatever the
   // directory declares, so budgets count the larger of the two.
+  /**
+   * @param {NetworkPlus.FflateFileInfo} file
+   * @returns {number}
+   */
   function entryBytes(file) {
     return Math.max(file.size || 0, file.originalSize || 0);
   }
 
+  /**
+   * @param {Uint8Array} archive
+   * @param {NetworkPlus.Fflate} fflate
+   * @param {NetworkPlus.TraceImportStats} stats
+   * @returns {NetworkPlus.TraceSnapshot[]}
+   */
   function readNetworkLogs(archive, fflate, stats) {
     let networkLogBytes = 0;
     let logs;
@@ -98,12 +141,18 @@
     if (logNames.length === 0) {
       throw new TraceImportError('not-a-trace', 'The ZIP has no Playwright network log (*.network).');
     }
+    /** @type {NetworkPlus.TraceSnapshot[]} */
     const snapshots = [];
     const decoder = new TextDecoder('utf-8');
     for (const name of logNames) parseNetworkLog(decoder.decode(logs[name]), snapshots, stats);
     return snapshots;
   }
 
+  /**
+   * @param {string} text
+   * @param {NetworkPlus.TraceSnapshot[]} snapshots
+   * @param {NetworkPlus.TraceImportStats} stats
+   */
   function parseNetworkLog(text, snapshots, stats) {
     for (const line of text.split('\n')) {
       if (!line.trim()) continue;
@@ -124,19 +173,24 @@
         stats.droppedEntries += 1;
         continue;
       }
-      snapshots.push(snapshot);
+      snapshots.push(/** @type {NetworkPlus.TraceSnapshot} */ (snapshot));
     }
   }
 
+  /**
+   * @param {NetworkPlus.TraceRecord} entry
+   * @returns {number}
+   */
   function startedAt(entry) {
-    const time = Date.parse(entry.startedDateTime);
+    // NaN when there is none, or when it is not a date.
+    const time = Date.parse(/** @type {string} */ (entry.startedDateTime));
     return Number.isFinite(time) ? time : Infinity;
   }
 
   /**
    * @param {Uint8Array} archive bytes of a Playwright trace.zip
-   * @param {{ unzipSync: Function }} fflate the vendored decompressor
-   * @returns {{ har: object, stats: object }}
+   * @param {NetworkPlus.Fflate} fflate the vendored decompressor
+   * @returns {{ har: NetworkPlus.TraceHar, stats: NetworkPlus.TraceImportStats }}
    */
   function convertPlaywrightTrace(archive, fflate) {
     if (!(archive instanceof Uint8Array)) throw new TraceImportError('unreadable', 'The trace could not be read.');
@@ -161,6 +215,7 @@
 
     // Second pass: decompress only the bodies the log refers to, within a
     // total budget, so a trace full of screenshots stays cheap to open.
+    /** @type {Set<string>} */
     const wanted = new Set();
     for (const snapshot of snapshots) {
       const response = resourceName(snapshot.response.content);
@@ -169,7 +224,9 @@
       if (request) wanted.add('resources/' + request);
     }
     let bodyBytes = 0;
+    /** @type {Set<string>} */
     const oversized = new Set();
+    /** @type {Record<string, Uint8Array | undefined>} */
     const bodies =
       wanted.size === 0
         ? {}

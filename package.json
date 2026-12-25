@@ -12,6 +12,7 @@
     "version:check": "node scripts/check-version-sync.js",
     "integrity:check": "node scripts/check-repository-integrity.js",
     "text:check": "node scripts/check-text-integrity.js",
+    "typecheck": "node scripts/check-types.js",
     "changelog:check": "node scripts/check-changelog.js",
     "extension:check": "node scripts/check-extension-package.js --check",
     "extension:package": "node scripts/check-extension-package.js --package",
@@ -56,6 +57,7 @@
     "@vitest/spy": "5.1.2",
     "eslint": "10.17.0",
     "globals": "^17.15.0",
-    "prettier": "^3.10.3"
+    "prettier": "^3.10.3",
+    "typescript": "6.0.3"
   }
 }
