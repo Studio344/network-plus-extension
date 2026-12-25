@@ -83,6 +83,11 @@ declare namespace NetworkPlus {
   /** What the word before a path segment says about the segment; '' when it says nothing. */
   type CredentialPathWordKind = '' | 'one-time' | 'secret' | 'named';
 
+  /** A query or form field; `bare` when it was written without "=", so that its name is a value. */
+  interface NamedField extends NamedValue {
+    bare?: boolean;
+  }
+
   interface SanitizedNamedValue {
     name: KeptText;
     value: SanitizedText;
