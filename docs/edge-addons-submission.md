@@ -1,6 +1,6 @@
 # Microsoft Edge Add-ons submission dossier (en-US)
 
-Last reviewed: 2026-12-08
+Last reviewed: 2026-12-25
 
 ## Submission status and evidence boundary
 
@@ -8,10 +8,10 @@ This dossier is a repository-local recommendation for a future Partner Center su
 
 ### Observed repository facts
 
-- The `manifest.json` identifies a Manifest V3 DevTools extension named `Network+ for DevTools`, version `1.21.0`, with one required permission (`storage`), optional scripting and per-origin access for user-initiated resend, packaged 16, 48, and 128 pixel icons, and the extension-page CSP `script-src 'self'; object-src 'self'`.
-- The checked-in package guard allows only the sixteen audited runtime files and rejects remote resources, inline scripts, unexpected privileged manifest surfaces, and permission drift. The browser action opens a packaged launcher for the local offline workspace or live recording setup. The background service worker minimizes undocked DevTools when the pop-out opens. These operations require no additional permission, read no current-tab URLs or page data, and do not override New Tab.
-- Two `TZ=UTC npm run extension:package` builds produced identical bytes. The archive was built from reviewed commit `e601fe61c5402aa2528232444f61aca0d7cbbae9` with the version update applied. Public observation of the release is a post-merge step and is not claimed here. Verify the downloaded GitHub asset against this archive after publication. `network-plus-extension-1.21.0.zip` contains 464714 bytes and has SHA-256 `7cf7364537d517076a775fbf8f15d6d3e90572acfe296010ee59b041b62a6331`.
-- The download URL after GitHub publication is https://github.com/Studio344/network-plus-extension/releases/download/v1.21.0/network-plus-extension-1.21.0.zip.
+- The `manifest.json` identifies a Manifest V3 DevTools extension named `Network+ for DevTools`, version `1.22.0`, with one required permission (`storage`), optional scripting and per-origin access for user-initiated resend, packaged 16, 48, and 128 pixel icons, and the extension-page CSP `script-src 'self'; object-src 'self'`.
+- The checked-in package guard allows only the seventeen audited runtime files and rejects remote resources, inline scripts, unexpected privileged manifest surfaces, and permission drift. The browser action opens a packaged launcher for the local offline workspace or live recording setup. The background service worker minimizes undocked DevTools when the pop-out opens. These operations require no additional permission, read no current-tab URLs or page data, and do not override New Tab.
+- Two `TZ=UTC npm run extension:package` builds produced identical bytes. The archive was built from reviewed commit `4d50f7c7429649cf8387c8191895eff172ba787a` with the version update applied. Public observation of the release is a post-merge step and is not claimed here. Verify the downloaded GitHub asset against this archive after publication. `network-plus-extension-1.22.0.zip` contains 524351 bytes and has SHA-256 `7ccaddcccc886c2aab175dcc6ac4ce13b430db5aa23fde1b53930548318422f8`.
+- The download URL after GitHub publication is https://github.com/Studio344/network-plus-extension/releases/download/v1.22.0/network-plus-extension-1.22.0.zip.
 - The SHA-256 is safe to publish and useful for integrity checking, but it is not a publisher signature. The operator must obtain the ZIP from the trusted release route and compare the complete digest before upload.
 
 ### Checked-in discovery intent
@@ -130,10 +130,10 @@ The policy URL must be checked from a signed-out browser after this document is 
 
 The sections above describe a first submission. When a Partner Center product already exists for this extension, the work is a package update against that product: the account prerequisites are already satisfied and no new product is created.
 
-- The `manifest.json` version must be strictly higher than the version the store currently carries. v1.21.0 is higher than v1.20.0; the operator must still confirm the current store version before upload, and the release workflow refuses to publish a version that already has a GitHub release, so a version cannot be silently reused.
-- After publication, upload `network-plus-extension-1.21.0.zip` obtained from the trusted release route into the existing product's package section, and compare the complete 64-character SHA-256 recorded above against the downloaded file before submitting.
+- The `manifest.json` version must be strictly higher than the version the store currently carries. v1.22.0 is higher than v1.21.0; the operator must still confirm the current store version before upload, and the release workflow refuses to publish a version that already has a GitHub release, so a version cannot be silently reused.
+- After publication, upload `network-plus-extension-1.22.0.zip` obtained from the trusted release route into the existing product's package section, and compare the complete 64-character SHA-256 recorded above against the downloaded file before submitting.
 - Re-check the listing text, screenshots, and privacy answers against this dossier. The listing is not versioned in the portal, so a stale screenshot or description stays live until it is replaced; the four 1280 x 800 screenshots in `docs/store-assets/` show the current inspector, timeline, WebSocket messages, and sanitized export using synthetic traffic. Compare the live detailed description with this dossier every release, since portal text remains unchanged until separately edited. The image swap itself is scripted: `npm run store:pages -- edge` clears the slots it is replacing and uploads the current contents of `docs/store-assets/` as a draft, submitting nothing. It runs on the operator's machine, not in CI. The slot-by-slot procedure below remains the fallback when a console changes shape under it.
-- Certification notes for an update should say what changed. The `## v1.21.0` section of `docs/CHANGELOG.md` is the reviewed source for that text.
+- Certification notes for an update should say what changed. The `## v1.22.0` section of `docs/CHANGELOG.md` is the reviewed source for that text.
 - An update is a fresh certification pass. Availability, markets, and visibility carry over from the existing product unless the operator changes them, and the previously certified package stays live until the new one passes.
 - Field labels and the navigation path for package updates must be confirmed in the live portal, which can change independently of this repository.
 
@@ -167,7 +167,7 @@ For this release, use the reviewed ZIP to open large HARs in DevTools and the po
 
 No account, credentials, subscription, remote service, or live customer traffic is required.
 
-1. Use the exact ZIP uploaded for certification. For repository-side reproduction, run `npm run extension:package`, extract `dist/network-plus-extension-1.21.0.zip` into a new folder, open `edge://extensions/`, enable Developer mode, choose `Load unpacked`, and select the extracted folder. A ZIP file itself is not selected by `Load unpacked`.
+1. Use the exact ZIP uploaded for certification. For repository-side reproduction, run `npm run extension:package`, extract `dist/network-plus-extension-1.22.0.zip` into a new folder, open `edge://extensions/`, enable Developer mode, choose `Load unpacked`, and select the extracted folder. A ZIP file itself is not selected by `Load unpacked`.
 2. Open a local blank page such as `data:text/html,<title>Network%2B%20certification</title>`, open Microsoft Edge DevTools, and select the `Network+` panel.
 3. With no captured requests, select `Explore sample capture`. Verify that exactly three synthetic requests appear: a 200 GET to `api.network-plus.test`, a 503 POST to `checkout.network-plus.test`, and a 304 GET to `static.network-plus.test`. The status must state `No network traffic was sent.` and that live recording is paused.
 4. Select the 503 `POST /v1/orders/preview` request. Open the Response `Timing` tab and verify a total duration of 2,450 ms, with `Wait (TTFB)` at 2,200 ms as the dominant phase. Open `What do the timing phases mean?` and verify that the guidance says browser timing does not prove packet loss, cabling or RF faults, or a definitive server root cause.
@@ -217,3 +217,4 @@ Machine-readable provenance and expected dimensions are recorded in `docs/store-
 | [Public v1.19.0 release](https://github.com/Studio344/network-plus-extension/releases/tag/v1.19.0) | Published 2026-11-18 with one 422053-byte ZIP asset. The downloaded ZIP matched the reviewed artifact byte for byte. | 2026-11-18 | Superseded as the upload source by v1.19.1 |
 | [Public v1.19.1 release](https://github.com/Studio344/network-plus-extension/releases/tag/v1.19.1) | Published 2026-11-18 with one 424236-byte ZIP asset. The downloaded ZIP matched the reviewed artifact byte for byte. | 2026-11-18 | Superseded as the upload source by v1.20.0 |
 | [Public v1.20.0 release](https://github.com/Studio344/network-plus-extension/releases/tag/v1.20.0) | Published 2026-11-18 with one 429567-byte ZIP asset. GitHub reports the asset SHA-256 as the digest pinned for v1.20.0. | 2026-12-08 | Superseded as the upload source by v1.21.0 |
+| [v1.21.0 release](https://github.com/Studio344/network-plus-extension/releases/tag/v1.21.0) | Tagged 2026-12-08 in the repository. This dossier pinned one 464714-byte ZIP with SHA-256 `7cf7364537d517076a775fbf8f15d6d3e90572acfe296010ee59b041b62a6331`. The public asset was not re-read at the v1.22.0 cut. | 2026-12-25 | Superseded as the upload source by v1.22.0 |

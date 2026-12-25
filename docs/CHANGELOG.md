@@ -2,7 +2,7 @@
 
 All notable changes to Network+ for DevTools. Versions follow [Semantic Versioning](https://semver.org/); `version` is bumped once per release rather than per commit. Published builds are listed under [GitHub Releases](https://github.com/Studio344/network-plus-extension/releases).
 
-## Unreleased
+## v1.22.0 - 2026-12-25
 
 - ✨ **Fiddler SAZ times** — Show the start time, duration and timing phases Fiddler recorded for each imported session, instead of unknown times.
 - 🐛 **One-sided SAZ sessions** — Keep sessions that have only a request or only a response, such as aborted requests, instead of dropping them or failing the import.
