@@ -3065,7 +3065,8 @@ const _NetworkPlus = (function () {
    */
   function usesLettersEvenly(text, letters) {
     /** @type {number[]} */
-    const counts = new Array(26).fill(0);
+    const counts = new Array(26);
+    counts.fill(0);
     for (let index = 0; index < text.length; index += 1) {
       const code = text.charCodeAt(index) | 32;
       if (code >= 97 && code <= 122) counts[code - 97] += 1;
