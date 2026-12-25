@@ -3099,19 +3099,93 @@ const _NetworkPlus = (function () {
   // Every value is redacted. `keepDiagnostic` is for URL query strings only:
   // it leaves the few parameters that describe the request (api-version,
   // page, limit) readable when their value is plain.
+  //
+  // A name is kept only when it reads as a name. A field written without "="
+  // (?<token>, or a JSON document sent as a form body) is a value with no
+  // name, and URLSearchParams files it under the name with an empty value.
+  // Such items carry `bare: true`, set by parseNamedFields, or for a
+  // pre-parsed list (HAR queryString, postData.params) by markBareFields from
+  // the URL or body text the list was read from.
   function sanitizeNamedValues(items, keepDiagnostic) {
     let summary = createSanitizationSummary();
     const value = Array.isArray(items)
       ? items.map((item) => {
         const source = item && typeof item === 'object' ? item : {};
-        if (keepDiagnostic === true && isDiagnosticQueryValue(source.name, source.value)) {
-          return { name: String(source.name || ''), value: String(source.value == null ? '' : source.value) };
+        const name = String(source.name || '');
+        const fieldValue = String(source.value == null ? '' : source.value);
+        const nameless = source.bare === true;
+        if (nameless || !isPlainFieldName(name)) {
+          summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedQueryValues: 1 });
+          return { name: REDACTION_MARKER, value: nameless ? '' : REDACTION_MARKER };
+        }
+        if (keepDiagnostic === true && isDiagnosticQueryValue(name, fieldValue)) {
+          return { name, value: fieldValue };
         }
         summary = mergeSanitizationSummaries(summary, { redactedValues: 1, redactedQueryValues: 1 });
-        return { name: String(source.name || ''), value: REDACTION_MARKER };
+        return { name, value: REDACTION_MARKER };
       })
       : [];
     return { value, summary };
+  }
+
+  // Parameter names are short words: page, api-version, filter[status], $top.
+  // Quotes, braces, angle brackets, whitespace or a secret-shaped run mean the
+  // "name" is data.
+  const MAX_PLAIN_FIELD_NAME_LENGTH = 128;
+  function isPlainFieldName(name) {
+    if (name.length > MAX_PLAIN_FIELD_NAME_LENGTH) return false;
+    if (/[{}"'<>\\\s\p{Cc}]/u.test(name)) return false;
+    return redactSecretText(name, 'standard').count === 0;
+  }
+
+  // Splits a query or form body into fields, recording which were written
+  // without "=". Decoding is URLSearchParams' own, so "+" and %XX read the same.
+  function parseNamedFields(source) {
+    return String(source || '').split('&').filter(Boolean).map((field) => {
+      const [name, value] = createUrlSearchParams(field).entries().next().value || ['', ''];
+      return { name, value, bare: !field.includes('=') };
+    });
+  }
+
+  // A pre-parsed list does not say which fields were written without "=":
+  // HAR records ?<token> as { name: <token>, value: '' }. The text the list
+  // came from does, so an empty-valued item is marked bare when the text has a
+  // bare field of that name, decoded or as written (HAR writers differ). With
+  // no readable text (null), every empty-valued item is taken as bare.
+  function markBareFields(items, sourceText) {
+    if (!Array.isArray(items)) return items;
+    const bareNames = new Set();
+    if (sourceText !== null) {
+      for (const field of String(sourceText || '').split('&')) {
+        if (!field || field.includes('=')) continue;
+        bareNames.add(field);
+        bareNames.add(parseNamedFields(field)[0].name);
+      }
+    }
+    return items.map((item) => {
+      if (!item || typeof item !== 'object' || String(item.value == null ? '' : item.value) !== '') return item;
+      if (sourceText !== null && !bareNames.has(String(item.name || ''))) return item;
+      return { ...item, bare: true };
+    });
+  }
+
+  function getUrlQueryText(rawUrl) {
+    try {
+      return new URL(String(rawUrl || '')).search.substring(1);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  // `fields` is the parseNamedFields list `items` was sanitized from: a field
+  // written without "=" is written back without one.
+  function serializeNamedFields(items, fields) {
+    return items.map((item, index) => {
+      const params = createUrlSearchParams('');
+      params.append(item.name, item.value);
+      const text = params.toString();
+      return fields[index].bare && item.value === '' ? text.slice(0, -1) : text;
+    }).join('&');
   }
 
   function createUrlSearchParams(value) {
@@ -3190,12 +3264,9 @@ const _NetworkPlus = (function () {
         summary = mergeSanitizationSummaries(summary, { redactedValues: path.redacted });
         changed = true;
       }
-      const query = sanitizeNamedValues(
-        Array.from(parsed.searchParams.entries(), ([name, value]) => ({ name, value })),
-        true,
-      );
-      parsed.search = '';
-      for (const item of query.value) parsed.searchParams.append(item.name, item.value);
+      const queryFields = parseNamedFields(parsed.search.substring(1));
+      const query = sanitizeNamedValues(queryFields, true);
+      parsed.search = serializeNamedFields(query.value, queryFields);
       if (query.summary.redactedQueryValues > 0) changed = true;
       summary = mergeSanitizationSummaries(summary, query.summary);
 
@@ -3457,6 +3528,17 @@ const _NetworkPlus = (function () {
     return { value: visit(parsed, 0, '', ''), redactedCount };
   }
 
+  function isJsonDocumentText(text) {
+    const trimmed = text.trim();
+    if (!/^[[{]/.test(trimmed)) return false;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed !== null && typeof parsed === 'object';
+    } catch (_error) {
+      return false;
+    }
+  }
+
   function sanitizeBody(text, mimeType, encoding, options) {
     const source = typeof text === 'string' ? text : '';
     if (source === '') {
@@ -3475,7 +3557,11 @@ const _NetworkPlus = (function () {
       // Text, HTML and XML bodies are omitted whatever the status: a name,
       // an address or a short code in running text has no shape to
       // recognise it by.
-      if (normalizedMime === 'application/json' || normalizedMime.endsWith('+json')) {
+      // A JSON document labelled as a form body is still JSON: as form fields
+      // it would be one long name with no value.
+      const isJsonBody = normalizedMime === 'application/json' || normalizedMime.endsWith('+json') ||
+        (normalizedMime === 'application/x-www-form-urlencoded' && isJsonDocumentText(source));
+      if (isJsonBody) {
         const sanitized = sanitizeJsonValue(JSON.parse(source), limits);
         return {
           text: JSON.stringify(sanitized.value),
@@ -3490,18 +3576,14 @@ const _NetworkPlus = (function () {
       }
       if (normalizedMime === 'application/x-www-form-urlencoded') {
         if (/%(?![0-9a-f]{2})/i.test(source)) return omittedBody('Form body contained invalid percent encoding.', true);
-        const params = createUrlSearchParams(source);
-        const sanitized = sanitizeNamedValues(
-          Array.from(params.entries(), ([name, value]) => ({ name, value })),
-        );
-        const next = createUrlSearchParams('');
-        for (const item of sanitized.value) next.append(item.name, item.value);
+        const fields = parseNamedFields(source);
+        const sanitized = sanitizeNamedValues(fields);
         const bodySummary = {
           redactedValues: sanitized.summary.redactedValues,
           redactedBodyValues: sanitized.summary.redactedQueryValues,
         };
         return {
-          text: next.toString(),
+          text: serializeNamedFields(sanitized.value, fields),
           encoding: '',
           omitted: false,
           reason: '',
@@ -3540,7 +3622,12 @@ const _NetworkPlus = (function () {
       value.text = body.text;
     }
     if (!omitStreamBody && Array.isArray(postData.params)) {
-      const params = sanitizeNamedValues(postData.params);
+      // Multipart field names come from Content-Disposition and are never
+      // bare; a URL-encoded list is checked against the body it came from.
+      const isFormBody = String(mimeType || '').toLowerCase().split(';')[0].trim() === 'application/x-www-form-urlencoded';
+      const params = sanitizeNamedValues(
+        isFormBody ? markBareFields(postData.params, typeof postData.text === 'string' ? postData.text : null) : postData.params,
+      );
       value.params = params.value;
       summary = mergeSanitizationSummaries(summary, params.summary);
     }
@@ -3921,7 +4008,7 @@ const _NetworkPlus = (function () {
         const responseHeaders = sanitizeHeaders(response.headers);
         const requestCookies = sanitizeCookies(request.cookies);
         const responseCookies = sanitizeCookies(response.cookies);
-        const queryString = sanitizeNamedValues(request.queryString, true);
+        const queryString = sanitizeNamedValues(markBareFields(request.queryString, getUrlQueryText(request.url)), true);
         const webSocketFramesOmitted = Array.isArray(entry._webSocketMessages)
           ? entry._webSocketMessages.length
           : entry._networkPlus?.webSocketFramesOmitted;
@@ -14539,9 +14626,10 @@ const _NetworkPlus = (function () {
       if (!includeBodies) {
         // The viewer applies the usual HAR sanitizer at download time.
         // Exclude secrets from the snapshot transport itself as well.
+        const rawQuery = getUrlQueryText(entry.request.url);
         entry.request.url = sanitizeUrl(entry.request.url).value;
         entry.request.headers = sanitizeHeaders(entry.request.headers).value;
-        entry.request.queryString = sanitizeNamedValues(entry.request.queryString, true).value;
+        entry.request.queryString = sanitizeNamedValues(markBareFields(entry.request.queryString, rawQuery), true).value;
         entry.response.headers = sanitizeHeaders(entry.response.headers).value;
         entry.response.redirectURL = sanitizeRedirectUrl(entry.response.redirectURL).value;
         if (entry._initiator) entry._initiator = sanitizeHarInitiator(entry._initiator).value;
