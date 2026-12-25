@@ -1,3 +1,4 @@
+// @ts-check
 // Register the custom DevTools panel and log any registration failure.
 if (chrome && chrome.devtools && chrome.devtools.panels) {
 	chrome.devtools.panels.create('Network+', '', 'panel.html', function (_panel) {

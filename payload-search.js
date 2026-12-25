@@ -1,5 +1,9 @@
 'use strict';
 
+/**
+ * @param {string} text
+ * @returns {NetworkPlus.WsJsonRecord | null}
+ */
 function splitWsJsonRecord(text) {
   let payload = text.trimStart();
   const legacy = /^([456]):(?:\d+\+?)?:(?:\/[^:\r\n]*)?:/.exec(payload);
@@ -16,21 +20,35 @@ function splitWsJsonRecord(text) {
   return { payload, envelope };
 }
 
+/**
+ * @param {string} text
+ * @returns {string}
+ */
 function decodeWsJsonDisplayEscapes(text) {
   // Consume each escape as a unit so \\uXXXX stays a literal backslash followed by text.
   return text.replace(/\\u([dD][89aAbB][\da-fA-F]{2})\\u([dD][c-fC-F][\da-fA-F]{2})|\\u([\da-fA-F]{4})|\\[\s\S]/g,
+    /**
+     * @param {string} escape
+     * @param {string | undefined} high
+     * @param {string | undefined} low
+     * @param {string | undefined} single
+     */
     (escape, high, low, single) => {
       if (!high && !single) return escape;
       const character = high
-        ? String.fromCharCode(parseInt(high, 16), parseInt(low, 16))
-        : String.fromCharCode(parseInt(single, 16));
+        ? String.fromCharCode(parseInt(high, 16), parseInt(/** @type {string} */ (low), 16))
+        : String.fromCharCode(parseInt(/** @type {string} */ (single), 16));
       // Keep the joiner and variation selectors used in emoji sequences.
       if (character === '\u200d' || character === '\ufe0e' || character === '\ufe0f') return character;
-      return character.codePointAt(0) >= 0xa0 &&
+      return /** @type {number} */ (character.codePointAt(0)) >= 0xa0 &&
         !/[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}]/u.test(character) ? character : escape;
     });
 }
 
+/**
+ * @param {string} text
+ * @returns {string}
+ */
 function wsDisplayText(text) {
   if (!text.includes('\\u')) return text;
   const separator = '\u001e';
@@ -52,8 +70,15 @@ function wsDisplayText(text) {
   return decoded.join(separator) + (framed ? separator : '');
 }
 
+/**
+ * @param {string} text
+ * @param {RegExp} regex with the global flag
+ * @param {number} after hits that end by this offset are left out
+ * @returns {NetworkPlus.PayloadSearchPage}
+ */
 function findPayloadHits(text, regex, after) {
   regex.lastIndex = 0;
+  /** @type {NetworkPlus.PayloadSearchHit[]} */
   const hits = [];
   let match;
   while ((match = regex.exec(text)) !== null) {
@@ -77,9 +102,12 @@ function findPayloadHits(text, regex, after) {
 
 // Search the source text off the inspector thread. Only hit flags or
 // bounded excerpts come back; never send the source back to the view.
+/** @param {MessageEvent<NetworkPlus.PayloadSearchRequest>} event */
 function scanPayload({ data }) {
   const { text, rules, after, webSocketAliases } = data;
+  /** @type {string | undefined} */
   let displayText;
+  /** @type {NetworkPlus.PayloadSearchResults} */
   const results = rules.map(({ source, flags }) => {
     const regex = new RegExp(source, flags);
     if (after === null) return regex.test(text);

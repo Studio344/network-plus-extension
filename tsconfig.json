@@ -1,0 +1,20 @@
+{
+  // Type checking only: nothing is emitted, and the scripts ship as written.
+  // `npm run typecheck` (scripts/check-types.js) is the gate. Plain `tsc` and editors
+  // check only the scripts that start with // @ts-check, so not the typed functions
+  // of panel.js. See docs/architecture.md.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "preserve",
+    "moduleDetection": "force",
+    "types": [],
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipDefaultLibCheck": true
+  },
+  "include": ["types/**/*.d.ts", "*.js", "web/**/*.js"]
+}

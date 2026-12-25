@@ -20,6 +20,7 @@
 | **ビルドツール** | なし (ビルドレス) |
 | **テスト** | Node.js 標準テストランナー + ブラウザ API モック |
 | **Lint / Format** | ESLint (flat config) + Prettier |
+| **型チェック** | TypeScript (JSDoc コメント + `types/`、`npm run typecheck`)。詳細は [`docs/architecture.md`](../docs/architecture.md#types) |
 | **対象ブラウザ** | Microsoft Edge (最新安定版, Chromium ベース) |
 
 ### アーキテクチャ
@@ -118,10 +119,11 @@ Microsoft Edge DevTools
 
 | フォルダ | 配置するもの |
 |----------|-------------|
-| **ルート** | 拡張機能コアファイル (`manifest.json`, `devtools.*`, `panel.*`) + プロジェクト設定 (`package.json`, `.gitignore`, `.prettierrc`, `eslint.config.mjs`, `README.md`) のみ |
+| **ルート** | 拡張機能コアファイル (`manifest.json`, `devtools.*`, `panel.*`) + プロジェクト設定 (`package.json`, `.gitignore`, `.prettierrc`, `eslint.config.mjs`, `tsconfig.json`, `README.md`) のみ |
 | **`docs/`** | プロジェクトドキュメント、ルール文書 |
 | **`scripts/`** | ユーティリティスクリプト、一時的な修正スクリプト |
 | **`tests/`** | テストファイル、テストヘルパー |
+| **`types/`** | 型定義 (`*.d.ts`)。配布物には含めない |
 | **`icons/`** | 拡張機能アイコン |
 | **`vendor/`** | サードパーティライブラリ |
 | **`.github/`** | GitHub/Copilot 設定 |
@@ -235,6 +237,7 @@ npm run changelog:check -- --base <base-sha> --head <head-sha>
 - **コミット前に必ず実行**: `npm test` / `npm run lint` / `npm run version:check` がすべて PASS であること
 - **`prettier` を直接叩かない。** 対象は `package.json` の `format` script の明示リストが正で、
   管理外のファイル（`panel.js` 等）を整形すると契約テストが大量に壊れる。詳細は `CLAUDE.md`
+- `scripts/outbound-type-rules.js` の 2 つの一覧と `types/redaction.d.ts` はパネルの外へ出せる内容を決めるので、型チェックを通す目的だけで書き換えず、何が秘匿化されるかを必ずレビューすること
 - user-facing な runtime / UI / icon / funding / privacy / store asset / README の変更では、同じ PR で `docs/CHANGELOG.md` の `Unreleased` に bullet を追加すること。CI の `npm run changelog:check` が PR 全体の差分で強制する
 - ESLint: **0 errors, 0 warnings** を維持 (未使用の catch 変数は `_` プレフィックスでマーク)
 - Node.js テスト: **全テスト PASS** を維持
