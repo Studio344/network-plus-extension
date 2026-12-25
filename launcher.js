@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const copy = {
@@ -41,11 +42,14 @@ const copy = {
   },
 };
 
+/** @typedef {keyof typeof copy} Language */
+/** @typedef {keyof typeof copy.en} CopyKey */
+
 const root = document.documentElement;
 const liveSetup = new URLSearchParams(location.search).get('view') === 'live';
-const statusMessage = document.getElementById('launcher-status');
-const languageSelect = document.getElementById('launcher-language');
-const reportLink = document.getElementById('report-problem');
+const statusMessage = /** @type {HTMLElement} */ (document.getElementById('launcher-status'));
+const languageSelect = /** @type {HTMLSelectElement} */ (document.getElementById('launcher-language'));
+const reportLink = /** @type {HTMLAnchorElement} */ (document.getElementById('report-problem'));
 const reportFormUrl = 'https://docs.google.com/forms/d/e/1FAIpQLScPzbNqgDnYQEjHr0yFsBA9ANAoB_n1SlTUe1AYEhTC_iJk3w/viewform';
 const reportEnvironmentEntry = 'entry.554959465';
 const langKey = 'networkPlus.lang';
@@ -54,26 +58,35 @@ const themeKey = 'networkPlus.theme';
 const preferredLocale = (navigator.languages || []).find((locale) => /^(ja|en)(?:[-_]|$)/i.test(locale));
 const browserLanguage = [chrome.i18n?.getUILanguage(), preferredLocale || navigator.language]
   .some((locale) => /^ja(?:[-_]|$)/i.test(locale)) ? 'ja' : 'en';
+/** @type {Language} */
 let language = browserLanguage;
+/** @type {CopyKey | ''} */
 let statusKey = '';
+/** @type {Language | 'system'} */
 let languagePreference = 'system';
+/** @type {Language | undefined} */
 let guidePreference;
+/** @type {Promise<void> | undefined} */
 let pendingLanguageSave;
+/** @type {Set<string>} */
 const changedPreferences = new Set();
 const guideLanguages = {
-  ja: document.getElementById('guide-ja'),
-  en: document.getElementById('guide-en'),
+  ja: /** @type {HTMLElement} */ (document.getElementById('guide-ja')),
+  en: /** @type {HTMLElement} */ (document.getElementById('guide-en')),
 };
 
+/** @returns {string} */
 function reportEnvironment() {
   const agentData = navigator.userAgentData;
   const agent = (navigator.userAgent || '').slice(0, 512);
   const brands = Array.isArray(agentData?.brands) ? agentData.brands : [];
   const platform = agentData?.platform;
+  /** @type {[name: string, token: RegExp][]} */
   const browsers = [
     ['Microsoft Edge', /\bEdg\/([1-9]\d{0,2})(?:\.|\s|$)/],
     ['Google Chrome', /\bChrome\/([1-9]\d{0,2})(?:\.|\s|$)/],
   ];
+  /** @type {[name: string, token: RegExp][]} */
   const osFamilies = [
     ['Windows', /Windows NT/i],
     ['iOS', /iPhone|iPad|iPod/i],
@@ -104,6 +117,7 @@ function reportEnvironment() {
   return details.join(' | ');
 }
 
+/** @param {CopyKey | ''} key */
 function setStatus(key) {
   statusKey = key;
   statusMessage.textContent = key ? copy[language][key] : '';
@@ -114,11 +128,11 @@ function renderLanguage() {
   language = preferred === 'system' ? browserLanguage : preferred;
   root.lang = language;
   languageSelect.value = languagePreference;
-  document.querySelectorAll('[data-copy]').forEach((element) => {
-    element.textContent = copy[language][element.dataset.copy];
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-copy]')).forEach((element) => {
+    element.textContent = copy[language][/** @type {CopyKey} */ (element.dataset.copy)];
   });
-  document.querySelectorAll('[data-label]').forEach((element) => {
-    element.setAttribute('aria-label', copy[language][element.dataset.label]);
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-label]')).forEach((element) => {
+    element.setAttribute('aria-label', copy[language][/** @type {CopyKey} */ (element.dataset.label)]);
   });
   if (liveSetup) {
     for (const [locale, button] of Object.entries(guideLanguages)) {
@@ -136,14 +150,20 @@ function renderLanguage() {
   setStatus(statusKey);
 }
 
+/**
+ * @param {unknown} value
+ * @returns {Language | undefined}
+ */
 function explicitLanguage(value) {
   return value === 'ja' || value === 'en' ? value : undefined;
 }
 
+/** @param {unknown} theme */
 function renderTheme(theme) {
   root.style.colorScheme = theme === 'light' || theme === 'dark' ? theme : '';
 }
 
+/** @param {Record<string, Language | 'system' | null>} preferences */
 function saveLanguage(preferences) {
   setStatus('');
   pendingLanguageSave = new Promise((resolve) => {
@@ -154,10 +174,10 @@ function saveLanguage(preferences) {
   });
 }
 
-document.getElementById('launcher-actions').hidden = liveSetup;
-document.getElementById('launcher-preferences').hidden = liveSetup;
-document.getElementById('live-setup').hidden = !liveSetup;
-document.getElementById('guide-languages').hidden = !liveSetup;
+/** @type {HTMLElement} */ (document.getElementById('launcher-actions')).hidden = liveSetup;
+/** @type {HTMLElement} */ (document.getElementById('launcher-preferences')).hidden = liveSetup;
+/** @type {HTMLElement} */ (document.getElementById('live-setup')).hidden = !liveSetup;
+/** @type {HTMLElement} */ (document.getElementById('guide-languages')).hidden = !liveSetup;
 if (liveSetup) document.body.dataset.view = 'live';
 const environment = liveSetup ? '' : reportEnvironment();
 renderLanguage();
@@ -181,7 +201,7 @@ chrome.storage.onChanged?.addListener((changes, areaName) => {
 });
 
 if (liveSetup) {
-  for (const [locale, button] of Object.entries(guideLanguages)) {
+  for (const [locale, button] of /** @type {[Language, HTMLElement][]} */ (Object.entries(guideLanguages))) {
     button.addEventListener('click', () => {
       changedPreferences.add(guideLangKey);
       guidePreference = locale;
@@ -199,9 +219,9 @@ if (liveSetup) {
     saveLanguage({ [langKey]: languagePreference, [guideLangKey]: null });
   });
 
-  const saved = document.getElementById('open-saved');
-  const live = document.getElementById('open-live');
-  const open = async (target) => {
+  const saved = /** @type {HTMLButtonElement} */ (document.getElementById('open-saved'));
+  const live = /** @type {HTMLButtonElement} */ (document.getElementById('open-live'));
+  const open = async (/** @type {string} */ target) => {
     if (saved.disabled) return;
     saved.disabled = true;
     live.disabled = true;

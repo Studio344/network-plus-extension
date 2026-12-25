@@ -1,3 +1,4 @@
+// @ts-check
 // Network+ Web: landing, drag and drop, and Playwright trace intake.
 //
 // Runs after panel.js. The panel is not modified: files reach it through the
@@ -104,34 +105,46 @@
     },
   };
 
+  /** @typedef {keyof typeof copy} Language */
+  /** @typedef {keyof typeof copy.en} CopyKey */
+
   const root = document.documentElement;
-  const landing = document.getElementById('webLanding');
-  const veil = document.getElementById('webDropVeil');
-  const notice = document.getElementById('webNotice');
-  const importFile = document.getElementById('importFile');
-  const langSelect = document.getElementById('langSelect');
+  // The check below ends the script when one of these four is missing, so their types leave null out.
+  const landing = /** @type {HTMLElement} */ (document.getElementById('webLanding'));
+  const veil = /** @type {HTMLElement} */ (document.getElementById('webDropVeil'));
+  const notice = /** @type {HTMLElement} */ (document.getElementById('webNotice'));
+  const importFile = /** @type {HTMLInputElement} */ (document.getElementById('importFile'));
+  const langSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById('langSelect'));
   const langButtons = { en: document.getElementById('webLangEn'), ja: document.getElementById('webLangJa') };
   if (!landing || !veil || !notice || !importFile) return;
 
+  /** @type {Language} */
   let language = 'en';
+  /** @type {CopyKey | ''} */
   let noticeKey = '';
   let busy = false;
+  /** @type {HTMLButtonElement | null} */
   let aboutLink = null;
+  /** @type {HTMLParagraphElement | null} */
   let toast = null;
   let toastTimer = 0;
 
+  /**
+   * @param {CopyKey} key
+   * @returns {string}
+   */
   function text(key) {
     return copy[language][key] || copy.en[key] || '';
   }
 
   function render() {
-    document.querySelectorAll('[data-web]').forEach((element) => {
-      element.textContent = text(element.dataset.web);
+    /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-web]')).forEach((element) => {
+      element.textContent = text(/** @type {CopyKey} */ (element.dataset.web));
     });
-    document.querySelectorAll('[data-web-aria]').forEach((element) => {
-      element.setAttribute('aria-label', text(element.dataset.webAria));
+    /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-web-aria]')).forEach((element) => {
+      element.setAttribute('aria-label', text(/** @type {CopyKey} */ (element.dataset.webAria)));
     });
-    for (const code of Object.keys(langButtons)) {
+    for (const code of /** @type {Language[]} */ (Object.keys(langButtons))) {
       if (langButtons[code]) langButtons[code].setAttribute('aria-pressed', String(code === language));
     }
     landing.lang = language;
@@ -149,6 +162,7 @@
     render();
   }
 
+  /** @param {Language} code */
   function chooseLanguage(code) {
     if (langSelect && Array.from(langSelect.options).some((option) => option.value === code)) {
       langSelect.value = code;
@@ -161,6 +175,7 @@
     }
   }
 
+  /** @param {CopyKey} key */
   function showNotice(key) {
     noticeKey = key;
     const message = text(key);
@@ -214,6 +229,10 @@
     }
   }
 
+  /**
+   * @param {File} file
+   * @returns {'har' | 'saz' | 'trace' | ''}
+   */
   function formatOf(file) {
     const name = String(file.name || '').toLowerCase();
     if (name.endsWith('.har')) return 'har';
@@ -223,6 +242,7 @@
   }
 
   // Hands a File to the panel exactly as its own picker would.
+  /** @param {File} file */
   function passToPanel(file) {
     const transfer = new DataTransfer();
     transfer.items.add(file);
@@ -232,6 +252,10 @@
     importFile.dispatchEvent(event);
   }
 
+  /**
+   * @param {File} file
+   * @returns {Promise<File>}
+   */
   async function traceToHarFile(file) {
     const trace = window.NetworkPlusTrace;
     if (file.size > trace.MAX_TRACE_SOURCE_BYTES) {
@@ -249,6 +273,7 @@
     return new File(parts, base + '.har', { type: 'application/json' });
   }
 
+  /** @param {FileList | File[]} files */
   async function open(files) {
     const list = Array.from(files || []);
     if (list.length === 0) return;
@@ -269,7 +294,7 @@
       if (format === 'trace') {
         showNotice('readingTrace');
         // Let the notice paint before the synchronous decompression starts.
-        await new Promise((resolve) => window.setTimeout(resolve, 30));
+        await /** @type {Promise<void>} */ (new Promise((resolve) => window.setTimeout(resolve, 30)));
         ready = await traceToHarFile(file);
         clearNotice();
       }
@@ -283,14 +308,21 @@
       passToPanel(ready);
       if (list.length > 1) showNotice('errOneFile');
     } catch (error) {
-      const code = error && error.name === 'TraceImportError' ? error.code : 'unreadable';
-      showNotice('errTrace.' + code);
-      console.error('Network+ Web trace import failed: ' + (error && error.message));
+      const code =
+        error && /** @type {Error} */ (error).name === 'TraceImportError'
+          ? /** @type {NetworkPlus.TraceImportError} */ (error).code
+          : 'unreadable';
+      showNotice(/** @type {`errTrace.${typeof code}`} */ ('errTrace.' + code));
+      console.error('Network+ Web trace import failed: ' + (error && /** @type {Error} */ (error).message));
     } finally {
       busy = false;
     }
   }
 
+  /**
+   * @param {DragEvent} event
+   * @returns {boolean}
+   */
   function carriesFiles(event) {
     const types = event.dataTransfer && event.dataTransfer.types;
     return !!types && Array.from(types).includes('Files');
@@ -343,7 +375,7 @@
   window.addEventListener('dragover', (event) => {
     if (!carriesFiles(event)) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
+    /** @type {DataTransfer} */ (event.dataTransfer).dropEffect = 'copy';
   });
   window.addEventListener('dragleave', (event) => {
     if (!carriesFiles(event)) return;
@@ -355,14 +387,14 @@
     event.preventDefault();
     dragDepth = 0;
     veil.hidden = true;
-    open(event.dataTransfer.files);
+    open(/** @type {DataTransfer} */ (event.dataTransfer).files);
   });
 
-  document.getElementById('webChoose').addEventListener('click', () => {
+  /** @type {HTMLElement} */ (document.getElementById('webChoose')).addEventListener('click', () => {
     if (!importFile.disabled) importFile.click();
   });
-  document.getElementById('webSkip').addEventListener('click', showViewer);
-  for (const code of Object.keys(langButtons)) {
+  /** @type {HTMLElement} */ (document.getElementById('webSkip')).addEventListener('click', showViewer);
+  for (const code of /** @type {Language[]} */ (Object.keys(langButtons))) {
     if (langButtons[code]) langButtons[code].addEventListener('click', () => chooseLanguage(code));
   }
 

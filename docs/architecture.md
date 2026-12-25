@@ -19,6 +19,7 @@ background.js              handles undocked window minimization
 - **DevTools panel extension.** Requests are captured through `chrome.devtools.network.onRequestFinished` (the `chrome.*` namespace of the Edge extension API).
 - **No ES modules.** DevTools panel pages do not support `<script type="module">`, so the panel uses a single-file IIFE. This is a platform constraint; `import` / `export` cannot be introduced without a bundler, and the project deliberately has none.
 - **Buildless.** Files are loaded into Edge exactly as they are checked in. `npm run extension:package` archives an explicit allowlist of runtime files without transforming code.
+- **Typed in comments.** TypeScript checks the scripts through JSDoc comments but does not compile them. See [Types](#types).
 
 ## Rendering pipeline
 
@@ -120,9 +121,20 @@ A resend originates from a DevTools row or its connected mirror. The click handl
 
 ## Outbound data safety
 
-The clipboard and HAR downloads are the only outbound surfaces, and sanitized output is always the default. Full output is never the default and is always labelled as unsanitized where it is offered; a confirmed full output applies to that one action and is never saved as a setting or default. The full policy — URL, header, cookie, and body handling, fail-closed behavior, and the `Copy safe support summary` allowlist — is documented in [privacy.md](privacy.md) and summarized in the [README](../README.md#data-safety).
+The clipboard and downloaded files are the only outbound surfaces, and sanitized output is always the default. Full output is never the default and is always labelled as unsanitized where it is offered; a confirmed full output applies to that one action and is never saved as a setting or default. The full policy — URL, header, cookie, and body handling, fail-closed behavior, and the `Copy safe support summary` allowlist — is documented in [privacy.md](privacy.md) and summarized in the [README](../README.md#data-safety).
 
 Sanitizing recognises secrets by the shape of the value as well as by the name of the field, so a token in a URL path or under a neutral JSON key is redacted too. `npm run redaction:benchmark` measures it: `scripts/redaction-corpus.js` plants secrets and diagnostics in synthetic requests from a seed, and `scripts/redaction-benchmark.js` reports how many secrets stay readable in any sanitized output and how many diagnostics survive. It prints counts only and draws a new seed on each run unless `--seed` is given, so the detector cannot be fitted to particular values. The key names, path words and layouts the generator uses are fixed, so the score says how well shapes are recognised in those layouts, not how the detector fares on vocabulary it has never seen; `tests/redaction-benchmark.test.js` holds a fresh corpus to under 1% leaked and at least 83% retained (failed text, HTML and XML bodies are omitted on purpose and count as not retained).
+
+## Types
+
+Types are JSDoc comments in the scripts and declarations in `types/`, in the global namespace `NetworkPlus`. Nothing that runs depends on them, and `types/` is not part of the package. Run `npm ci` once; then `npm run typecheck` (`scripts/check-types.js`) checks them, and so does `npm test`.
+
+- **What is checked.** The scripts listed in `scripts/check-types.js` are checked as a whole. A new script is not until it is listed there and starts with `// @ts-check`, which makes an editor show the same errors. In the other browser scripts, a function or variable is checked as soon as its own comment has types, also inside untyped code; errors in the rest are ignored. The command prints how many functions are typed.
+- **Untrusted values.** What comes from a page, a file, storage or another extension page has the type `Untrusted<…>` or `unknown`. Typed code has to test or cast such a value before it uses it, and nothing checks the casts. Captured requests and their rows are the exception: their types are plain. Some functions that test such a value have two comments: the first, with `@overload`, lets callers pass `unknown`, and the second says how the function reads it. A written `any` and comments that suppress errors are rejected.
+- **Typed regions.** In `panel.js`, `// #region typed: <name>` and `// #endregion typed: <name>` enclose the code that prepares what leaves the panel. Everything there is checked, and no value may have type `any`.
+- **Outbound text.** Captured text is a `string`. The clipboard and the CSV and HAR files take only outbound text: `SanitizedText`, `FullOutputText` for a confirmed full output, and `PanelText` for what the panel computed. Only the typed regions may name or change it. Saving one complete body or WebSocket message writes captured text after its dialog: the check pins the functions that do so, and does not look at the text.
+- **Two lists.** `scripts/outbound-type-rules.js` pins how often each function casts to outbound text, and how often it uses the clipboard, `Blob`, `fetch` and other ways out. Whoever changes these lists or `types/redaction.d.ts` changes what may leave the panel, so that needs a review of what is redacted.
+- **What the check cannot tell.** `SanitizedText` shows that a redaction function returned the text, not that the function redacts enough. Nothing checks that a dialog comes before a full output, what a function with a pinned cast puts into the text, what a link or `window.open` is given, or a field of type `KeptText`, `string` or `unknown`. That is left to the tests and the benchmark above.
 
 ## UI stability rules
 

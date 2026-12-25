@@ -11,6 +11,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - ✨ **Likely cause in the details** — Name the likely cause of a failed or slow request, such as DNS, TLS, proxy, CORS, sign-in, timeout or 5xx, with its evidence and a next step.
 - ✨ **More kept on import** — Keep the initiator, resource type and redirect target of a HAR.
 - ✨ **Network+ Web** — Add a web build of the panel that opens HAR, SAZ and Playwright trace files in the browser without uploading them; not published yet.
+- 🔧 **Type checking** — Check the scripts with TypeScript to catch mistakes such as a copy that skips redaction; nothing that runs has changed.
 - 🐛 **Find in a body** — Ctrl/Cmd+F after clicking inside a Body or Raw pane now searches that pane instead of opening request search.
   - Why: a click on body text left focus on the page, so the shortcut could not tell which pane was in use.
 - ⚡ **Large captures** — Open, scroll, search and sort HAR files of about 1 GB or a million requests; a file of 50,000 requests could be refused before.
