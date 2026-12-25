@@ -148,8 +148,10 @@ describe('one-sided SAZ sessions', () => {
       ['raw/5_c.txt', text('GET')],
       ['raw/5_s.txt', new Uint8Array(0)],
       ['raw/6_m.xml', strToU8('<Session />')],
+      ['raw/7_c.txt', new Uint8Array(0)],
+      ['raw/7_s.txt', text('HTTP/1.1 204 No Content')],
     ]);
-    expect(np.listSazSessionIds(mixed)).toEqual(['2', '10']);
+    expect(np.listSazSessionIds(mixed)).toEqual(['2', '7', '10']);
     // A complete session with a malformed half stays listed, and fails.
     const broken = new Map([['raw/1_c.txt', text('GET')], ['raw/1_s.txt', text('HTTP/1.1 200 OK')]]);
     expect(np.listSazSessionIds(broken)).toEqual(['1']);
@@ -306,6 +308,8 @@ describe('SAZ redaction', () => {
   test.each([
     ['a request without an HTTP version', 'c', 'GET https://api.example.test/cb?code=1 ' + PASSWORD + '\r\n\r\n'],
     ['a request with text in its version', 'c', 'GET https://api.example.test/ HTTP/' + PASSWORD + '\r\n\r\n'],
+    ['a request with text joined to the front of its version', 'c', 'GET https://api.example.test/ ' + PASSWORD + 'HTTP/1.1\r\n\r\n'],
+    ['a request with text joined to the end of its version', 'c', REQUEST + PASSWORD + '\r\n\r\n'],
     ['a request with text after its version', 'c', REQUEST + ' ' + PASSWORD + '\r\n\r\n'],
     ['a request with text after its URL', 'c', 'GET https://api.example.test/ X-Api-User: ' + PASSWORD + ' HTTP/1.1\r\n\r\n'],
     ['a request with a header as its method', 'c', 'X-Api-User:' + PASSWORD + ' https://api.example.test/ HTTP/1.1\r\n\r\n'],
@@ -318,6 +322,8 @@ describe('SAZ redaction', () => {
     ['a request with an LF inside a header name', 'c', REQUEST + '\r\n' + PASSWORD + '\nX-Request-Id: 7b1e\r\n\r\n'],
     ['a response without an HTTP version', 's', PASSWORD + ' 200 OK\r\n\r\n'],
     ['a response with text in its version', 's', 'HTTP/' + PASSWORD + ' 200 OK\r\n\r\n'],
+    ['a response with text joined to the front of its version', 's', PASSWORD + RESPONSE + '\r\n\r\n'],
+    ['a response with text joined to the end of its version', 's', 'HTTP/1.1' + PASSWORD + ' 200 OK\r\n\r\n'],
     ['a response with LF line ends', 's', RESPONSE + '\nX-Api-User: ' + PASSWORD + '\n\nbody'],
     ['a response with a vertical tab in its first line', 's', RESPONSE + '\vX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],
     ['a response with an LF inside a kept header', 's', RESPONSE + '\r\nContent-Type: text/plain\nX-Api-User: ' + PASSWORD + '\r\n\r\nbody'],

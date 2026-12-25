@@ -16411,9 +16411,9 @@ const _NetworkPlus = (function () {
     timingTitle.className = 'kv-group-heading';
     resTimingPane.appendChild(timingTitle);
 
-    // An unknown duration is never stored above 0, so the phases then total
-    // their own sum. A stream carries the same mark, to stay out of the
-    // overview, but its recorded duration is real.
+    // A row marked unknown can still hold a recorded time: a stream's duration,
+    // or the time so far of a response that was still arriving. Only without one
+    // do the phases total their own sum.
     const plan = planTimingTable(row.timings, row._overviewUnknownDuration && !(row.duration > 0) ? undefined : row.duration);
     // Nothing reported: one line says so, instead of seven rows that each say
     // "not reported" under a bar that is 100% unaccounted. The guide stays,
