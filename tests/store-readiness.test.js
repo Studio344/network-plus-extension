@@ -151,7 +151,7 @@ describe('browser store submission kits', () => {
       .replace('**Category recommendation:** `Developer Tools`', '**Category recommendation:** `Shopping`')
       .replace('## Test instructions', '### Test instructions')
       .replace(
-        '7cf7364537d517076a775fbf8f15d6d3e90572acfe296010ee59b041b62a6331',
+        '7ccaddcccc886c2aab175dcc6ac4ce13b430db5aa23fde1b53930548318422f8',
         '0000000000000000000000000000000000000000000000000000000000000000',
       );
     write(root, dossierPath, dossier);
@@ -159,7 +159,7 @@ describe('browser store submission kits', () => {
     expect(validate(root)).toEqual(
       expect.arrayContaining([
         'Chrome submission dossier is missing required section: Test instructions',
-        'Chrome submission dossier is missing required disclosure: 7cf7364537d517076a775fbf8f15d6d3e90572acfe296010ee59b041b62a6331',
+        'Chrome submission dossier is missing required disclosure: 7ccaddcccc886c2aab175dcc6ac4ce13b430db5aa23fde1b53930548318422f8',
         'Chrome dossier summary must match manifest description',
         'Chrome dossier category recommendation must be `Developer Tools`',
       ]),

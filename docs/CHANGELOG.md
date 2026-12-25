@@ -4,6 +4,10 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- No changes have been recorded since v1.22.0.
+
+## v1.22.0 - 2026-12-25
+
 - ✨ **Fiddler SAZ times** — Show the start time, duration and timing phases Fiddler recorded for each imported session, instead of unknown times.
 - 🐛 **One-sided SAZ sessions** — Keep sessions that have only a request or only a response, such as aborted requests, instead of dropping them or failing the import.
 - 🔒 **Sanitized output** — Redacts tokens, API keys, card numbers and random secrets by shape in URL paths, JSON bodies and every copy; keeps error codes, request IDs and api-version.
