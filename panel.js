@@ -25174,9 +25174,15 @@ const _NetworkPlus = (function () {
   // same line always overlap vertically, however different their heights,
   // because the bar centres them on one line box. No height, line count or
   // label width is assumed — the same question at any font, in any language.
+  // The search controls are display:contents: the wrapper has no box, so its
+  // children are the flex items to read. Skipping them missed the wrap where
+  // the picker and the copy pair moved to the second row together.
   function paneSearchBarWraps(bar) {
     let bottom = null;
-    for (const child of Array.from(bar.children)) {
+    const items = Array.from(bar.children).flatMap((child) =>
+      child.classList.contains('pane-search-controls') ? Array.from(child.children) : [child],
+    );
+    for (const child of items) {
       const rect = child.getBoundingClientRect();
       if (rect.width === 0) continue;
       if (bottom !== null && rect.top >= bottom - 0.5) return true;

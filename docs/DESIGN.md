@@ -54,10 +54,6 @@ typography:
     fontSize: '12px'
     fontWeight: 400
     lineHeight: 1.6
-  micro:
-    fontFamily: 'Segoe UI, system-ui, -apple-system, Roboto, sans-serif'
-    fontSize: '9px'
-    fontWeight: 700
   caption:
     fontFamily: 'Segoe UI, system-ui, -apple-system, Roboto, sans-serif'
     fontSize: '10px'
@@ -77,12 +73,11 @@ rounded:
   lg: '8px'
   xl: '10px'
 spacing:
-  xs: '2px'
-  sm: '4px'
-  md: '6px'
-  lg: '8px'
-  xl: '10px'
-  xxl: '12px'
+  xs: '4px'
+  sm: '8px'
+  md: '12px'
+  lg: '16px'
+  xl: '24px'
 components:
   toolbar-button:
     backgroundColor: '{colors.canvas-light}'
@@ -109,7 +104,7 @@ components:
     textColor: '{colors.accent-ink-light}'
     typography: '{typography.label}'
     rounded: '{rounded.xs}'
-    padding: '5px 12px'
+    padding: '5px 8px'
 ---
 
 # Design System: Network+ for DevTools
@@ -186,11 +181,24 @@ headers, payloads, generated commands, and structured evidence.
 - **Body** (400, 13px): Inspector content and explanatory text.
 - **Label** (700, 11px, 0.3px tracking): Table headers, control labels, and status metadata.
 - **Mono** (400, 12px, 1.6): Code, headers, raw traffic, and JSON structures.
-- **Micro / Caption** (700, 9px / 600, 10px): Dense badges, inspector labels, and timing legends.
+- **Caption** (600 to 700, 10px): Count badges and glyphs only. Anything read as a sentence, a name or a time is 11px or larger.
 - **Icon** (400, 16px / 32px empty state): Operational glyphs; never body copy.
 
 **The Evidence Monospace Rule.** Use monospace only when character alignment or source fidelity helps diagnosis. Buttons,
 navigation, and general labels remain system sans.
+
+## Spacing
+
+- **Scale:** 4, 8, 12, 16 and 24px. Inside dense rows and chips, 2px and 6px are allowed as half steps.
+- **Gutter:** Every persistent bar, the request grid and the inspector start their content 8px from the edge, so one
+  vertical line runs from the filters through the column headers to the status bar.
+- **Dialogs:** 16px inset, 12px between groups and 32px buttons with 12px side padding, the same as the toolbar. Settings keeps its
+  own tighter rhythm, which is measured to fit a bottom-docked panel.
+- **Targets:** 24px is the floor for a pointer target. A checkbox or radio may be smaller when its label row is not.
+- **Exceptions:** Request rows and key/value rows keep their 3px block padding, because rows on screen matter more than the
+  scale. JSON indents follow the width of the disclosure marker.
+- **Network+ Web:** The landing uses the same scale up to 48px, type at 12, 14, 16 and 20px plus the title, a 1000px column, and
+  one width step at 600px. Below it the gutter is 16px and targets are 44px.
 
 ## Elevation
 
