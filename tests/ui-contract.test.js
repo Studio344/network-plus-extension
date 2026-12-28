@@ -3189,7 +3189,7 @@ describe('shortcut help static contracts', () => {
     const buttonRule = css.match(/\.shortcut-form button\{([^}]*)\}/);
     const supportButtonRule = css.match(/\.shortcut-support-summary button\{([^}]*)\}/);
     expect(buttonRule).not.toBeNull();
-    expect(buttonRule[1]).toContain('min-height:28px');
+    expect(buttonRule[1]).toContain('min-height:32px');
     expect(supportButtonRule).not.toBeNull();
     expect(supportButtonRule[1]).toContain('max-width:100%');
     expect(supportButtonRule[1]).toContain('white-space:nowrap');
@@ -5036,7 +5036,7 @@ describe('audit layout and contrast contracts', () => {
     // B7. The indent clears a glyph rendered in the menu's own font, so a
     // browser minimum font size that lifts the glyph lifts the indent too.
     expect(css).toContain(
-      '.context-menu-item.columns-show-anyway{margin-left:1.7em;width:calc(100% - 1.7em);font-size:11px;padding:4px 9px;color:var(--text-accent)}',
+      '.context-menu-item.columns-show-anyway{margin-left:1.7em;width:calc(100% - 1.7em);font-size:11px;padding:4px 8px;color:var(--text-accent)}',
     );
     expect(css).not.toContain('margin-left:18px;width:calc(100% - 18px)');
   });
@@ -5336,10 +5336,10 @@ describe('panel density', () => {
     expect(css).toContain('@container (min-width:980px){');
     expect(js).toContain("searchPanel.style.display = shouldShow ? '' : 'none';");
     // The standard layout keeps its own rules unchanged.
-    expect(css).toContain('.search-panel{padding:6px 10px;border-bottom:1px solid var(--border);');
+    expect(css).toContain('.search-panel{padding:6px 8px;border-bottom:1px solid var(--border);');
     expect(css).toContain('.search-panel-footer{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}');
     expect(css).toContain('.topbar button{min-height:32px;padding:5px 12px;');
-    expect(css).toContain('.analysis-bar button{display:inline-flex;min-height:27px;');
+    expect(css).toContain('.analysis-bar button{display:inline-flex;min-height:28px;');
     expect(css).toContain('.grid tbody td{border-bottom:1px solid transparent;padding:3px 8px;line-height:1.4;');
   });
 });

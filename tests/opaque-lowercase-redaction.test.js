@@ -223,10 +223,13 @@ describe('written words run together', () => {
     expect(outputs.url).toContain(WORD_RUNS[2]);
   });
 
-  test('a run under 24 letters is judged as before: too short to tell how evenly it uses the alphabet', () => {
-    for (const token of TOKENS) {
-      expect(np.looksRandomToken(token.slice(0, 23))).toBe(false);
-      expect(np.looksRandomToken(token.slice(0, 24))).toBe(true);
-    }
+  test('how evenly a run uses the alphabet is weighed from 24 letters on', () => {
+    for (const token of TOKENS) expect(np.looksRandomToken(token.slice(0, 24))).toBe(true);
+    // One letter short, two of them show one signal and fewer than three
+    // pairs of letters that words do not use, so nothing else tells them
+    // from a word. The first is caught at 23 by its letter pairs.
+    expect(np.looksRandomToken(TOKENS[1].slice(0, 23))).toBe(false);
+    expect(np.looksRandomToken(TOKENS[2].slice(0, 23))).toBe(false);
+    expect(np.looksRandomToken(TOKENS[0].slice(0, 23))).toBe(true);
   });
 });

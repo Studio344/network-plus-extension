@@ -4,7 +4,17 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.22.0.
+- No changes have been recorded since v1.23.0.
+
+## v1.23.0 - 2026-12-28
+
+- 🔧 **Panel spacing** — Filters, search, details and the status bar now share one side margin, and dialog buttons are the same height.
+- 🐛 **Body toolbar labels** — Copy labels now shrink to icons whenever the toolbar needs a second row, also when the view picker wraps with them.
+- 🐛 **Small text and targets** — Text that was 10px, such as the support notes and timeline times, is now 11px, and pane search, view and export scope controls are at least 24px tall.
+- 🔧 **Network+ Web layout** — Clearer heading sizes, rules that end where the text does, and 44px buttons and links on phones.
+- 🐛 **Compressed SAZ bodies** — Bodies that Fiddler saved gzip- or deflate-compressed or chunked now import as readable text, with the transfer size and the content size kept apart.
+- 🐛 **Binary SAZ bodies** — Images and other non-text bodies in a SAZ now keep their exact bytes, as in a HAR, instead of importing as garbled text.
+- 🔒 **Random tokens** — Sanitized output now also redacts random tokens that read almost like words: lower-case letters, capitals with hardly a digit and short mixed-case ones.
 
 ## v1.22.0 - 2026-12-25
 

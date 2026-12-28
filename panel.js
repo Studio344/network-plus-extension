@@ -102,6 +102,11 @@ const _NetworkPlus = (function () {
   // session imports without times.
   const MAX_SAZ_METADATA_BYTES = 64 * 1024;
   const MAX_SAZ_TOTAL_METADATA_BYTES = 8 * 1024 * 1024;
+  // A compressed body can inflate a thousandfold. One past these limits is
+  // kept as the bytes the archive holds.
+  const MAX_SAZ_DECODED_BODY_BYTES = 16 * 1024 * 1024;
+  const MAX_SAZ_TOTAL_DECODED_BODY_BYTES = 64 * 1024 * 1024;
+  const SAZ_INFLATE_CHUNK_BYTES = 4 * 1024;
   const SAZ_ENTRY_PATH_PATTERN = /^raw\/(\d+)_([csm])\.(txt|xml)$/;
   const SAMPLE_CAPTURE_BASE_TIMESTAMP = Date.parse('2026-01-15T12:00:00.000Z');
   const SAMPLE_CAPTURE_SIGNATURES = Object.freeze([
@@ -228,7 +233,7 @@ const _NetworkPlus = (function () {
    }),
   });
   const TIMING_EVIDENCE_LIMITATION = 'Browser-observed timing phases help locate reported delay. They do not prove packet loss, cabling or RF faults, or a definitive root cause on the server.';
-  const TEST_EXTENSION_VERSION_FALLBACK = '1.22.0';
+  const TEST_EXTENSION_VERSION_FALLBACK = '1.23.0';
   const SAFE_SUPPORT_UNKNOWN = 'unknown';
   const SAFE_SUPPORT_OTHER_OS = 'Other/unknown';
   const SAFE_SUPPORT_REVIEW_NOTICE = 'This summary intentionally excludes captured traffic. Review it before posting to a public issue.';
@@ -2935,6 +2940,20 @@ const _NetworkPlus = (function () {
   const MIN_RANDOM_SEGMENT_LENGTH = 12;
   const MIN_EVEN_LETTERS_LENGTH = 24;
   const MAX_EVEN_LETTERS_COINCIDENCE = 0.045;
+  // Letter pairs that written identifiers hardly use: for each first letter
+  // a to z, the second letters that follow it in fewer than one in 5,000
+  // pairs of an English word list, less the pairs of a list of common
+  // words, identifier words, file types, acronyms (sql, jwt, txn) and other
+  // languages written in Latin letters. Random letters land on one of these
+  // 95 pairs 14% of the time; words run together do so mostly where two of
+  // them meet. Three such pairs making up a tenth of all pairs count as a
+  // texture signal.
+  const RARE_LETTER_PAIRS = [
+    '', 'x', 'bgvw', 'qx', '', 'jmvxz', 'jvx', 'gvx', '', 'bcfghjmnrtxy', 'qxz', 'qxz', 'xz', '', '', 'qz',
+    'bcfghjkmnoqrvwxyz', 'x', '', 'q', 'w', 'bdfjkqtxz', 'gjqvxz', 'djkrvxz', 'jq', 'bdgjkmpqrtx',
+  ];
+  const MIN_RARE_PAIRS = 3;
+  const MIN_RARE_PAIR_RATE = 0.1;
 
   /**
    * @param {string} digits
@@ -2979,7 +2998,8 @@ const _NetworkPlus = (function () {
   // Random text and written identifiers differ in texture. A generated token
   // switches between lower case, upper case and digits every second or third
   // character, scatters digits, is short of vowels, runs consonants together
-  // and uses j, k, q, v, w, x and z as often as any other letter;
+  // and uses j, k, q, v, w, x and z as often as any other letter, pairs
+  // letters that words hardly pair and puts capitals where no word starts;
   // ResourceNotFound, rg-prod-12 or x-ms-request-id do none of that. Two
   // signals are required, so a single odd word stays readable.
   /**
@@ -3001,19 +3021,32 @@ const _NetworkPlus = (function () {
     let consonantRun = 0;
     let longestConsonantRun = 0;
     let consonantRunsOfFour = 0;
+    let letterPairs = 0;
+    let rarePairs = 0;
+    let previousLetter = '';
     let previous = '';
     for (let index = 0; index < length; index += 1) {
       const code = text.charCodeAt(index);
       const kind = code < 58 ? 'digit' : code < 91 ? 'upper' : 'lower';
       // A new word (fooBar) starts a new run: its consonants do not join
-      // those that ended the word before it.
-      if (previous === 'lower' && kind === 'upper') consonantRun = 0;
+      // those that ended the word before it, and its first letter makes no
+      // pair with their last.
+      if (previous === 'lower' && kind === 'upper') {
+        consonantRun = 0;
+        previousLetter = '';
+      }
       if (kind === 'digit') {
         digits += 1;
         if (previous !== 'digit') digitRuns += 1;
         consonantRun = 0;
+        previousLetter = '';
       } else {
         const letter = text[index].toLowerCase();
+        if (previousLetter) {
+          letterPairs += 1;
+          if (RARE_LETTER_PAIRS[previousLetter.charCodeAt(0) - 97].includes(letter)) rarePairs += 1;
+        }
+        previousLetter = letter;
         letters += 1;
         if (kind === 'lower') lowers += 1;
         if ('jkqvwxz'.includes(letter)) rareLetters += 1;
@@ -3043,6 +3076,34 @@ const _NetworkPlus = (function () {
     if (letters >= 12 && rareLetters / letters >= 0.15) signals += 1;
     // Upper case and digits with no separator: a base32 secret, not a constant.
     if (lowers === 0 && digits >= 2 && letters >= 6 && length >= 16) signals += 1;
+    // Letters that follow each other as they hardly do in a written word.
+    // Pieces joined by the caller meet at such pairs wherever they join.
+    if (!joined && rarePairs >= MIN_RARE_PAIRS && rarePairs / letterPairs >= MIN_RARE_PAIR_RATE) {
+      signals += 1;
+      // In capitals with no separator, 16 or longer, the pairs settle it: a
+      // base32 secret that happens to hold fewer than the two digits asked
+      // for above. A constant of that length is mostly written
+      // RESOURCE_NOT_FOUND and reaches here in pieces; one written without
+      // (WORKFLOWCOMPLETED) has a pair or two where its words meet.
+      if (lowers === 0 && digits < 2 && length >= 16) signals += 1;
+    }
+    // Mixed case cut at its digits and where a capital starts a word: three
+    // or more of the pieces are not shaped like a word (a lone letter, a
+    // capital and a small letter that make no word, letters without a
+    // vowel). Two to four capitals are an acronym (RGB, PNG) and one or two
+    // letters beside a digit a version or a model (IDv3, B2B, S3): neither
+    // is counted.
+    if (!joined && lowers > 0 && lowers < letters) {
+      const pieces = text.split(/(\d+)|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/);
+      let unwordlike = 0;
+      for (let index = 0; index < pieces.length; index += 1) {
+        const piece = pieces[index];
+        if (!piece || /^\d/.test(piece) || /^[A-Z]{2,4}$/.test(piece) || isLabelWord(piece)) continue;
+        const besideDigit = /^\d/.test(pieces[index - 1] || '') || /^\d/.test(pieces[index + 1] || '');
+        if (piece.length > 2 || !besideDigit) unwordlike += 1;
+      }
+      if (unwordlike >= 3) signals += 1;
+    }
     // One signal short, with 24 or more letters, all of one case: a generated
     // token draws on the whole alphabet evenly, written words lean on a few
     // letters in any language. Words run together bring consonants together
@@ -7295,7 +7356,10 @@ const _NetworkPlus = (function () {
     return -1;
   }
 
-  function parseSazHttpMessage(bytes) {
+  // `decoder` is { fflate, remaining }: the codec that inflates compressed
+  // bodies and the decoded bytes an import may still produce. Without it a
+  // compressed body stays as stored.
+  function parseSazHttpMessage(bytes, decoder) {
     if (!(bytes instanceof Uint8Array)) throw createImportError('SAZ HTTP payload is invalid.');
     const separatorIndex = findHttpHeaderBodySplit(bytes);
     const headerPart = new TextDecoder().decode(
@@ -7320,17 +7384,135 @@ const _NetworkPlus = (function () {
       };
       headers.push(currentHeader);
     }
-    const body = decodeSazMessageBody(bodyBytes, headers);
-    return { startLine, headers, body };
+    const content = decodeSazBodyCodings(bodyBytes, headers, decoder);
+    const body = decodeSazMessageBody(content.bytes, headers);
+    // A coding left on the body makes it bytes, whatever they look like.
+    const binary = content.coded || isUndecodableBodyText(body);
+    return { startLine, headers, body, content: { ...content, wireSize: bodyBytes.length, binary } };
+  }
+
+  // The codings one header field lists, in the order they were applied.
+  function listSazCodings(headers, name) {
+    return headers.filter((header) => header.name.toLowerCase() === name)
+      .flatMap((header) => header.value.split(','))
+      .map((coding) => coding.trim().toLowerCase())
+      .filter((coding) => coding && coding !== 'identity');
+  }
+
+  // The data of a complete chunked body, or null when the bytes are not one.
+  // Fiddler stores a body as it arrived, chunk sizes and trailers included.
+  function decodeSazChunkedBody(bytes) {
+    const hexDigit = (code) =>
+      code >= 48 && code <= 57 ? code - 48 : (code | 32) >= 97 && (code | 32) <= 102 ? (code | 32) - 87 : -1;
+    // The data is never longer than the body that frames it.
+    const data = new Uint8Array(bytes.length);
+    let written = 0;
+    let offset = 0;
+    for (;;) {
+      let size = 0;
+      let digits = 0;
+      while (offset < bytes.length && hexDigit(bytes[offset]) >= 0) {
+        size = size * 16 + hexDigit(bytes[offset]);
+        digits += 1;
+        offset += 1;
+        if (digits > 8) return null;
+      }
+      if (digits === 0) return null;
+      // A chunk extension may follow the size, up to the end of the line.
+      while (offset < bytes.length && bytes[offset] !== 13) offset += 1;
+      if (bytes[offset + 1] !== 10) return null;
+      offset += 2;
+      if (size === 0) break;
+      if (bytes[offset + size] !== 13 || bytes[offset + size + 1] !== 10) return null;
+      data.set(bytes.subarray(offset, offset + size), written);
+      written += size;
+      offset += size + 2;
+    }
+    // After the last chunk come only trailer lines and the closing empty
+    // line. Anything else is a body that merely starts like a chunk.
+    const end = bytes.length;
+    const closed = end >= offset + 2 && bytes[end - 2] === 13 && bytes[end - 1] === 10 &&
+      (end === offset + 2 || (end >= offset + 4 && bytes[end - 4] === 13 && bytes[end - 3] === 10));
+    return closed ? data.slice(0, written) : null;
+  }
+
+  // Inflates one content coding. Returns null when the coding is not one
+  // fflate reads (br, zstd), the data is damaged or cut short, or the output
+  // passes `limit`. The input goes in small pieces so that the limit stops a
+  // decompression bomb before it has been inflated. `meter.produced` counts
+  // every byte inflated, kept or not.
+  function inflateSazBody(fflate, bytes, coding, limit, meter) {
+    const isZlib = bytes.length > 1 && (bytes[0] & 0x0f) === 8 && ((bytes[0] << 8) | bytes[1]) % 31 === 0;
+    // Some servers send a bare deflate stream under the name of the zlib one.
+    const Inflater = coding === 'gzip' || coding === 'x-gzip' ? fflate.Gunzip
+      : coding === 'deflate' ? (isZlib ? fflate.Unzlib : fflate.Inflate) : null;
+    if (!Inflater) return null;
+    const chunks = [];
+    let total = 0;
+    const overLimit = new RangeError('SAZ body exceeds the decoded limit.');
+    try {
+      const inflater = new Inflater((chunk) => {
+        total += chunk.length;
+        meter.produced += chunk.length;
+        if (total > limit) throw overLimit;
+        chunks.push(chunk);
+      });
+      // Ending the stream apart from its data lets a gzip member that starts
+      // in the last piece be read as well.
+      for (let offset = 0; offset < bytes.length; offset += SAZ_INFLATE_CHUNK_BYTES) {
+        inflater.push(bytes.subarray(offset, offset + SAZ_INFLATE_CHUNK_BYTES), false);
+      }
+      inflater.push(new Uint8Array(0), true);
+    } catch (error) {
+      // fflate numbers its errors. The body stays as the archive holds it.
+      if (error !== overLimit && typeof error?.code !== 'number') throw error;
+      return null;
+    }
+    const data = new Uint8Array(total);
+    let written = 0;
+    for (const chunk of chunks) {
+      data.set(chunk, written);
+      written += chunk.length;
+    }
+    return data;
+  }
+
+  // Undoes the transfer and content codings of a stored body, as far as they
+  // can be undone. `inflated` says that the content codings were, and `coded`
+  // that they are still on the bytes. What an attempt inflates comes off the
+  // import's budget even when it fails, so that failing cannot go on for free.
+  function decodeSazBodyCodings(bodyBytes, headers, decoder) {
+    if (bodyBytes.length === 0) return { bytes: bodyBytes, inflated: false, coded: false };
+    let bytes = bodyBytes;
+    if (listSazCodings(headers, 'transfer-encoding').includes('chunked')) {
+      bytes = decodeSazChunkedBody(bytes) || bytes;
+    }
+    const codings = listSazCodings(headers, 'content-encoding');
+    if (codings.length === 0) return { bytes, inflated: false, coded: false };
+    const budgeted = Number.isFinite(decoder?.remaining);
+    const limit = Math.min(MAX_SAZ_DECODED_BODY_BYTES, budgeted ? decoder.remaining : Infinity);
+    if (!decoder?.fflate || limit <= 0) return { bytes, inflated: false, coded: true };
+    const meter = { produced: 0 };
+    let inflated = bytes;
+    for (const coding of codings.reverse()) {
+      inflated = inflated && inflateSazBody(decoder.fflate, inflated, coding, limit, meter);
+    }
+    if (budgeted) decoder.remaining = Math.max(0, decoder.remaining - meter.produced);
+    return inflated ? { bytes: inflated, inflated: true, coded: false } : { bytes, inflated: false, coded: true };
   }
 
   // SAZ bodies are stored as raw bytes; decode them with the charset the
   // message's own Content-Type declares (falling back to UTF-8) so imported
-  // non-UTF-8 bodies (e.g. Shift_JIS) do not appear garbled.
+  // non-UTF-8 bodies (e.g. Shift_JIS) do not appear garbled. With no charset
+  // declared, a UTF-16 byte order mark names it.
   function decodeSazMessageBody(bodyBytes, headers) {
     if (!(bodyBytes instanceof Uint8Array) || bodyBytes.length === 0) return '';
     const contentType = getNormalizedHeaderValue(headers, 'content-type');
     let charset = extractCharsetFromContentType(contentType);
+    if (!charset && bodyBytes.length > 1) {
+      if (bodyBytes[0] === 0xff && bodyBytes[1] === 0xfe) charset = 'utf-16le';
+      else if (bodyBytes[0] === 0xfe && bodyBytes[1] === 0xff) charset = 'utf-16be';
+    }
     if (!charset && isHtmlLikeMime(contentType)) {
       let asciiPrefix = '';
       for (let index = 0; index < Math.min(bodyBytes.length, 1024); index++) {
@@ -7414,9 +7596,9 @@ const _NetworkPlus = (function () {
 
   // Either half may be missing: an aborted request has no response, and a
   // trimmed archive may have lost the request. What is missing stays empty.
-  function createSazHarEntry(clientBytes, serverBytes, startedDateTime, metadataBytes) {
-    const client = hasSazPayload(clientBytes) ? parseSazHttpMessage(clientBytes) : null;
-    const server = hasSazPayload(serverBytes) ? parseSazHttpMessage(serverBytes) : null;
+  function createSazHarEntry(clientBytes, serverBytes, startedDateTime, metadataBytes, decoder) {
+    const client = hasSazPayload(clientBytes) ? parseSazHttpMessage(clientBytes, decoder) : null;
+    const server = hasSazPayload(serverBytes) ? parseSazHttpMessage(serverBytes, decoder) : null;
     if (!client && !server) throw createImportError('SAZ HTTP payload is invalid.');
     const request = { method: '', url: '', httpVersion: '', headers: [], postData: null, bodySize: -1 };
     if (client) {
@@ -7448,11 +7630,15 @@ const _NetworkPlus = (function () {
       response.status = Number(responseParts.shift());
       response.statusText = responseParts.join(' ');
       response.headers = server.headers;
-      response.bodySize = getUtf8ByteLength(server.body);
+      // bodySize is what crossed the wire; the content is what it decodes to.
+      // Bytes that are not text stay bytes, to be shown as an image or in hex.
+      const { bytes, wireSize, inflated, binary } = server.content;
+      response.bodySize = wireSize;
       response.content = {
-        size: response.bodySize,
+        size: bytes.length,
         mimeType: getNormalizedHeaderValue(server.headers, 'content-type').split(';')[0],
-        text: server.body,
+        ...(inflated ? { compression: bytes.length - wireSize } : {}),
+        ...(binary ? { text: bytesToBase64(bytes), encoding: 'base64' } : { text: server.body }),
       };
       if (!client) request.httpVersion = response.httpVersion;
     }
@@ -7488,9 +7674,9 @@ const _NetworkPlus = (function () {
     }).sort(compareSazRequestIds);
   }
 
-  function createSazRow(extractedEntries, id, fallbackStart) {
+  function createSazRow(extractedEntries, id, fallbackStart, decoder) {
     const [client, server, metadata] = ['c.txt', 's.txt', 'm.xml'].map((name) => extractedEntries.get(`raw/${id}_${name}`));
-    const row = buildRowFromRequest(createSazHarEntry(client, server, fallbackStart, metadata), 0);
+    const row = buildRowFromRequest(createSazHarEntry(client, server, fallbackStart, metadata, decoder), 0);
     if (!hasSazPayload(server)) {
       // Blank, like any row without a response yet: 0 would read as a status.
       row.status = '';
@@ -22643,7 +22829,7 @@ const _NetworkPlus = (function () {
               for (const row of group) {
                 if (!current()) return;
                 const { id } = row._responseSearchSource;
-                const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime);
+                const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime, undefined, { fflate: window.fflate });
                 await scan(row, { content: entry.response.content?.text, encoding: entry.response.content?.encoding });
               }
             } else if (group.every((row) => isHarByteRange(row._responseSearchSource.byteRange?.(), file.size))) {
@@ -25174,9 +25360,15 @@ const _NetworkPlus = (function () {
   // same line always overlap vertically, however different their heights,
   // because the bar centres them on one line box. No height, line count or
   // label width is assumed — the same question at any font, in any language.
+  // The search controls are display:contents: the wrapper has no box, so its
+  // children are the flex items to read. Skipping them missed the wrap where
+  // the picker and the copy pair moved to the second row together.
   function paneSearchBarWraps(bar) {
     let bottom = null;
-    for (const child of Array.from(bar.children)) {
+    const items = Array.from(bar.children).flatMap((child) =>
+      child.classList.contains('pane-search-controls') ? Array.from(child.children) : [child],
+    );
+    for (const child of items) {
       const rect = child.getBoundingClientRect();
       if (rect.width === 0) continue;
       if (bottom !== null && rect.top >= bottom - 0.5) return true;
@@ -26926,7 +27118,7 @@ const _NetworkPlus = (function () {
       const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
       if (!isCurrent()) return {};
       const entry = /** @type {{ response: NetworkPlus.CapturedResponse }} */ (
-        createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime)
+        createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime, undefined, { fflate: window.fflate })
       );
       return { content: entry.response.content?.text, encoding: entry.response.content?.encoding };
     }
@@ -31272,9 +31464,10 @@ const _NetworkPlus = (function () {
         );
         const rows = [];
         const startedDateTime = new Date().toISOString();
+        const decoder = { fflate: window.fflate, remaining: MAX_SAZ_TOTAL_DECODED_BODY_BYTES };
         for (let index = importPlan.startIndex; index < sessionIds.length; index++) {
           const id = sessionIds[index];
-          const row = createSazRow(extractedEntries, id, startedDateTime);
+          const row = createSazRow(extractedEntries, id, startedDateTime, decoder);
           if (row.responseContentReason !== SAZ_RESPONSE_MISSING_REASON) row._responseSearchSource = { file, id };
           if (isWebSocketRow(row)) row._wsArchive = true;
           rows.push(row);
@@ -34134,6 +34327,8 @@ const _NetworkPlus = (function () {
     MAX_SAZ_ENTRY_BYTES,
     MAX_SAZ_TOTAL_UNCOMPRESSED_BYTES,
     MAX_SAZ_CONCURRENT_EXTRACTIONS,
+    MAX_SAZ_DECODED_BODY_BYTES,
+    MAX_SAZ_TOTAL_DECODED_BODY_BYTES,
     REDACTION_MARKER,
     OMISSION_MARKER,
     MAX_SANITIZED_BODY_BYTES,
