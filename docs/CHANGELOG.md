@@ -4,6 +4,10 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- No changes have been recorded since v1.23.0.
+
+## v1.23.0 - 2026-12-28
+
 - 🔧 **Panel spacing** — Filters, search, details and the status bar now share one side margin, and dialog buttons are the same height.
 - 🐛 **Body toolbar labels** — Copy labels now shrink to icons whenever the toolbar needs a second row, also when the view picker wraps with them.
 - 🐛 **Small text and targets** — Text that was 10px, such as the support notes and timeline times, is now 11px, and pane search, view and export scope controls are at least 24px tall.
