@@ -116,4 +116,28 @@ function buildSazFiles() {
 
 const buildSaz = () => zipSync(buildSazFiles());
 
-module.exports = { FLAGS, SECRETS, UNSET, buildSaz, buildSazFiles, sessionXml };
+const join = (parts) => {
+  const bytes = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return bytes;
+};
+
+/** One half of a session: the start line and headers, then the body as stored. */
+const message = (lines, body = new Uint8Array(0)) => join([strToU8(lines.join('\r\n') + '\r\n\r\n'), body]);
+
+/** A body in chunks of `size` bytes, as RFC 9112 section 7.1 frames it. */
+function chunked(body, size, extension = '', trailer = '') {
+  const parts = [];
+  for (let offset = 0; offset < body.length; offset += size) {
+    const chunk = body.subarray(offset, offset + size);
+    parts.push(strToU8(chunk.length.toString(16) + extension + '\r\n'), chunk, strToU8('\r\n'));
+  }
+  parts.push(strToU8('0\r\n' + trailer + '\r\n'));
+  return join(parts);
+}
+
+module.exports = { FLAGS, SECRETS, UNSET, buildSaz, buildSazFiles, chunked, message, sessionXml };
