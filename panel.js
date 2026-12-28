@@ -2935,6 +2935,20 @@ const _NetworkPlus = (function () {
   const MIN_RANDOM_SEGMENT_LENGTH = 12;
   const MIN_EVEN_LETTERS_LENGTH = 24;
   const MAX_EVEN_LETTERS_COINCIDENCE = 0.045;
+  // Letter pairs that written identifiers hardly use: for each first letter
+  // a to z, the second letters that follow it in fewer than one in 5,000
+  // pairs of an English word list, less the pairs of a list of common
+  // words, identifier words, file types, acronyms (sql, jwt, txn) and other
+  // languages written in Latin letters. Random letters land on one of these
+  // 95 pairs 14% of the time; words run together do so mostly where two of
+  // them meet. Three such pairs making up a tenth of all pairs count as a
+  // texture signal.
+  const RARE_LETTER_PAIRS = [
+    '', 'x', 'bgvw', 'qx', '', 'jmvxz', 'jvx', 'gvx', '', 'bcfghjmnrtxy', 'qxz', 'qxz', 'xz', '', '', 'qz',
+    'bcfghjkmnoqrvwxyz', 'x', '', 'q', 'w', 'bdfjkqtxz', 'gjqvxz', 'djkrvxz', 'jq', 'bdgjkmpqrtx',
+  ];
+  const MIN_RARE_PAIRS = 3;
+  const MIN_RARE_PAIR_RATE = 0.1;
 
   /**
    * @param {string} digits
@@ -2979,7 +2993,8 @@ const _NetworkPlus = (function () {
   // Random text and written identifiers differ in texture. A generated token
   // switches between lower case, upper case and digits every second or third
   // character, scatters digits, is short of vowels, runs consonants together
-  // and uses j, k, q, v, w, x and z as often as any other letter;
+  // and uses j, k, q, v, w, x and z as often as any other letter, pairs
+  // letters that words hardly pair and puts capitals where no word starts;
   // ResourceNotFound, rg-prod-12 or x-ms-request-id do none of that. Two
   // signals are required, so a single odd word stays readable.
   /**
@@ -3001,19 +3016,32 @@ const _NetworkPlus = (function () {
     let consonantRun = 0;
     let longestConsonantRun = 0;
     let consonantRunsOfFour = 0;
+    let letterPairs = 0;
+    let rarePairs = 0;
+    let previousLetter = '';
     let previous = '';
     for (let index = 0; index < length; index += 1) {
       const code = text.charCodeAt(index);
       const kind = code < 58 ? 'digit' : code < 91 ? 'upper' : 'lower';
       // A new word (fooBar) starts a new run: its consonants do not join
-      // those that ended the word before it.
-      if (previous === 'lower' && kind === 'upper') consonantRun = 0;
+      // those that ended the word before it, and its first letter makes no
+      // pair with their last.
+      if (previous === 'lower' && kind === 'upper') {
+        consonantRun = 0;
+        previousLetter = '';
+      }
       if (kind === 'digit') {
         digits += 1;
         if (previous !== 'digit') digitRuns += 1;
         consonantRun = 0;
+        previousLetter = '';
       } else {
         const letter = text[index].toLowerCase();
+        if (previousLetter) {
+          letterPairs += 1;
+          if (RARE_LETTER_PAIRS[previousLetter.charCodeAt(0) - 97].includes(letter)) rarePairs += 1;
+        }
+        previousLetter = letter;
         letters += 1;
         if (kind === 'lower') lowers += 1;
         if ('jkqvwxz'.includes(letter)) rareLetters += 1;
@@ -3043,6 +3071,34 @@ const _NetworkPlus = (function () {
     if (letters >= 12 && rareLetters / letters >= 0.15) signals += 1;
     // Upper case and digits with no separator: a base32 secret, not a constant.
     if (lowers === 0 && digits >= 2 && letters >= 6 && length >= 16) signals += 1;
+    // Letters that follow each other as they hardly do in a written word.
+    // Pieces joined by the caller meet at such pairs wherever they join.
+    if (!joined && rarePairs >= MIN_RARE_PAIRS && rarePairs / letterPairs >= MIN_RARE_PAIR_RATE) {
+      signals += 1;
+      // In capitals with no separator, 16 or longer, the pairs settle it: a
+      // base32 secret that happens to hold fewer than the two digits asked
+      // for above. A constant of that length is mostly written
+      // RESOURCE_NOT_FOUND and reaches here in pieces; one written without
+      // (WORKFLOWCOMPLETED) has a pair or two where its words meet.
+      if (lowers === 0 && digits < 2 && length >= 16) signals += 1;
+    }
+    // Mixed case cut at its digits and where a capital starts a word: three
+    // or more of the pieces are not shaped like a word (a lone letter, a
+    // capital and a small letter that make no word, letters without a
+    // vowel). Two to four capitals are an acronym (RGB, PNG) and one or two
+    // letters beside a digit a version or a model (IDv3, B2B, S3): neither
+    // is counted.
+    if (!joined && lowers > 0 && lowers < letters) {
+      const pieces = text.split(/(\d+)|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/);
+      let unwordlike = 0;
+      for (let index = 0; index < pieces.length; index += 1) {
+        const piece = pieces[index];
+        if (!piece || /^\d/.test(piece) || /^[A-Z]{2,4}$/.test(piece) || isLabelWord(piece)) continue;
+        const besideDigit = /^\d/.test(pieces[index - 1] || '') || /^\d/.test(pieces[index + 1] || '');
+        if (piece.length > 2 || !besideDigit) unwordlike += 1;
+      }
+      if (unwordlike >= 3) signals += 1;
+    }
     // One signal short, with 24 or more letters, all of one case: a generated
     // token draws on the whole alphabet evenly, written words lean on a few
     // letters in any language. Words run together bring consonants together
