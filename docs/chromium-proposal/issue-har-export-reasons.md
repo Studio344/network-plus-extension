@@ -34,6 +34,8 @@ REPLACE_WITH_OBSERVED_HAR_EXCERPTS
 | `http://127.0.0.1:8802/whoami` | `request.cookies` is empty. Nothing says that a cookie was held back |
 | `http://127.0.0.1:8802/no-cors-header` | `response.status` is 200 and `response._error` is `net::ERR_FAILED`. Nothing says that CORS was the cause |
 
+REPLACE_WITH_GREP_RESULT_OR_DELETE_THE_NEXT_SENTENCE
+
 Searching both files for `SameSiteStrict`, `SameSiteNoneInsecure`, `MissingAllowOriginHeader`, `blockedReasons` and `corsError` finds nothing.
 
 **Proposal**
@@ -51,14 +53,18 @@ Write the reasons that DevTools already has into the HAR, as custom fields. The 
     "_error": "net::ERR_FAILED",
     "_corsErrorStatus": { "corsError": "MissingAllowOriginHeader", "failedParameter": "" },
     "_blockedCookies": [
-      { "blockedReasons": ["SameSiteNoneInsecure"], "cookie": { "name": "rejected", "path": "/" } }
+      {
+        "blockedReasons": ["SameSiteNoneInsecure"],
+        "cookieLine": "rejected=1; SameSite=None; Path=/",
+        "cookie": { "name": "rejected", "path": "/" }
+      }
     ]
   }
 }
 ```
 
 - `request._blockedCookies`: cookies that were not sent, each with its reasons.
-- `response._blockedCookies`: cookies that were not stored, each with its reasons.
+- `response._blockedCookies`: cookies that were not stored, each with its reasons and the raw `Set-Cookie` line.
 - `response._corsErrorStatus`: the failed CORS check and its parameter.
 
 Each field is written only when it applies. Existing fields do not change. `request.cookies` still lists only the cookies that were sent, so tools that read HAR today see no difference.
@@ -73,7 +79,7 @@ A sanitized export should carry the cookie name and the reasons, and leave out t
 
 HAR files are how people hand a network problem to someone else. Cookie and CORS failures are common in such reports. Today the receiver sees a 200 response with `net::ERR_FAILED`, or a missing cookie, and has to work out the cause again. The browser already knew it.
 
-I maintain a DevTools extension that reads HAR entries. For a CORS failure it compares the `Origin` request header with `Access-Control-Allow-Origin` and marks the result as a guess. For a missing cookie it can only tell the user to check `SameSite`, `Secure` and `Domain`.
+I maintain a DevTools extension that reads HAR entries. For a CORS failure it compares the `Origin` request header with `Access-Control-Allow-Origin` and marks the result as a guess. It has no diagnosis for a blocked cookie. When a sign-in redirect repeats, it can only tell the user to check `SameSite`, `Secure` and `Domain`.
 
 **Why this looks like a small change**
 
