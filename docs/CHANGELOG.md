@@ -2,6 +2,10 @@
 
 All notable changes to Network+ for DevTools. Versions follow [Semantic Versioning](https://semver.org/); `version` is bumped once per release rather than per commit. Published builds are listed under [GitHub Releases](https://github.com/Studio344/network-plus-extension/releases).
 
+## Unreleased
+
+- No changes have been recorded since v1.23.0.
+
 ## v1.23.0 - 2026-12-28
 
 - 🔧 **Panel spacing** — Filters, search, details and the status bar now share one side margin, and dialog buttons are the same height.
