@@ -1,10 +1,27 @@
 # Chromium への提案（BB-07）
 
-Network+ は、DevTools 拡張機能 API の不足を自前の処理で補っています。その不足を Chromium 側で直してもらうための資料です。
+Chromium 側で直してもらいたいことをまとめた資料です。
 投稿はまだしていません。アカウントの用意と投稿はオーナーが行います。
 
-> **先に確認してください。** 「BB-07」の定義は、このリポジトリでは見つかりませんでした。
-> 上の説明は「Chromium提案」という名前からの解釈です。別の提案を指す場合は、この資料の対象を見直してください。
+## BB-07 の対象
+
+BB-07 は「Chromium 本体へ、Cookie 拒否理由と CORS エラーの HAR 書き出し修正を提案する」です。
+DevTools が書き出す HAR には、Cookie が拒否された理由と、CORS のどの検査で失敗したかが載りません。
+
+| 提案 | 資料 | 状態（2026-12-28） |
+| --- | --- | --- |
+| **BB-07。** HAR に Cookie 拒否理由と CORS エラー理由を書き出す | [har-export-reasons.md](har-export-reasons.md)、投稿文の下書きは [issue-har-export-reasons.md](issue-har-export-reasons.md) | 課題の整理、再現手順、項目案まで。実機での再現、既存 issue の調査、ソースの確認は未実施 |
+| 別の提案。拡張機能 API の2件 | この README の[下の節](#別の提案-拡張機能-api-の2件) | Chrome 159 と Edge 159 で検証済み。下の「提出前の確認」が残る |
+
+> **対象を見直しました。** この資料は最初、BB-07 の定義がないまま「Chromium提案」という名前から対象を解釈し、
+> 拡張機能 API の2件を BB-07 として準備していました（PR #142）。本来の対象は HAR の書き出しです。
+> 2件は内容として有効なので、別の提案として残しています。
+> ずれの内容は [har-export-reasons.md](har-export-reasons.md#pr-142-の資料とのずれ) にあります。
+
+## 別の提案: 拡張機能 API の2件
+
+Network+ は、DevTools 拡張機能 API の不足を自前の処理で補っています。その不足を Chromium 側で直してもらうための提案です。
+BB-07 とは独立していて、どちらを先に出してもかまいません。この節から「確認できていないこと」までは、この2件についての記述です。
 
 ## 提出するもの
 
@@ -140,9 +157,11 @@ macOS（Darwin 27.2.0、Apple M6）のヘッドレス実行で、測定時間の
 
 | ファイル | 内容 |
 | --- | --- |
-| [issue-getcontent.md](issue-getcontent.md)、[issue-request-events.md](issue-request-events.md) | 投稿文（英語） |
+| [har-export-reasons.md](har-export-reasons.md) | BB-07 の課題整理、再現手順、HAR 項目案、パッチの当たり、提出前の手順 |
+| [issue-har-export-reasons.md](issue-har-export-reasons.md) | BB-07 の投稿文の下書き（英語）。未確認の箇所を埋めるまで投稿しない |
+| [issue-getcontent.md](issue-getcontent.md)、[issue-request-events.md](issue-request-events.md) | 拡張機能 API の2件の投稿文（英語） |
 | [issue-getcontent-after-8564090.md](issue-getcontent-after-8564090.md) | 8564090 が取り込まれた後に使う、1件目の投稿文 |
 | [repro](repro/) | 不具合を再現する拡張機能。DevTools を開くと自動で動く |
 | [verify-devtools-getcontent.js](../../scripts/verify-devtools-getcontent.js) | 再現を自動で確かめるスクリプト |
-| [related-issues.md](related-issues.md) | 既存 issue の調査 |
-| [alternatives.md](alternatives.md) | 代替案の比較 |
+| [related-issues.md](related-issues.md) | 拡張機能 API の2件についての、既存 issue の調査 |
+| [alternatives.md](alternatives.md) | 拡張機能 API の2件についての、代替案の比較 |
