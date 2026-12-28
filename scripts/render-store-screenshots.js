@@ -226,13 +226,13 @@ const BRAND_CSS =
   '.lines{position:absolute;inset:0;opacity:.37;background:repeating-linear-gradient(0deg,transparent 0 35px,#d8aa7c33 35px 36px)}' +
   '.mark,.mascot{position:absolute;object-fit:contain}.mark{filter:drop-shadow(0 14px 28px #110d0a95)}' +
   '.small .mark{width:150px;left:193px;top:56px}.small .mascot{width:119px;left:84px;bottom:40px}' +
-  '.wide .mark{width:216px;right:120px;top:149px}.wide .mascot{width:186px;right:282px;bottom:94px}' +
-  '.copy{position:absolute;left:88px;top:166px}.copy h1{font-size:104px;line-height:1;margin:0;letter-spacing:-.045em}' +
-  '.copy p{font-size:37px;font-weight:550;color:#f1c69d;margin:27px 0 0}' +
-  '.shot{height:100%;padding:18px 24px 24px;background:linear-gradient(155deg,#30271e,#141311 46%)}' +
-  '.shot header{height:94px;display:flex;align-items:flex-start;gap:18px}' +
-  '.shot header img{width:61px;height:61px;margin-top:2px}.shot h1{font-size:36px;line-height:1.1;margin:0;font-weight:760;letter-spacing:-.025em}' +
-  '.shot p{font-size:17px;color:#e0c4a7;margin:7px 0 0}.panel{width:1232px;height:664px;display:block;border-radius:10px;outline:1px solid #97704d}';
+  '.wide .mark{width:216px;right:96px;top:152px}.wide .mascot{width:184px;right:256px;bottom:96px}' +
+  '.copy{position:absolute;left:96px;top:168px}.copy h1{font-size:104px;line-height:1;margin:0;letter-spacing:-.045em}' +
+  '.copy p{font-size:40px;line-height:48px;font-weight:550;color:#f1c69d;margin:24px 0 0}' +
+  '.shot{height:100%;padding:16px 24px 24px;background:linear-gradient(155deg,#30271e,#141311 46%)}' +
+  '.shot header{height:96px;display:flex;align-items:flex-start;gap:16px}' +
+  '.shot header img{width:64px;height:64px;margin-top:4px}.shot h1{font-size:36px;line-height:40px;margin:0;font-weight:760;letter-spacing:-.025em}' +
+  '.shot p{font-size:20px;line-height:28px;color:#e0c4a7;margin:4px 0 0}.panel{width:1232px;height:664px;display:block;border-radius:10px;outline:1px solid #97704d}';
 
 async function renderGraphic(cdp, width, height, markup, transparent = false) {
   const html =
