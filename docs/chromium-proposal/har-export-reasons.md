@@ -67,7 +67,7 @@ DevTools が実際に何を書き出すかは、[再現手順](#再現手順)で
 | `types/har.d.ts` 87〜89行、109〜116行 | Network+ が読む独自項目は `_error`、`_fetchedViaServiceWorker`、`_fromCache`、`_initiator`、`_resourceType`、`_webSocketMessages`、`_eventSourceMessages`。Cookie や CORS の理由はない |
 | `panel.js` 15135行 `getRequestFailureReason()` | 失敗の理由は `response._error` から読む。ほかに読むのは Playwright の `_failureText` だけ。CORS の失敗は `net::ERR_FAILED` としか分からない |
 | `diagnostics.js` 260〜270行 | `ERR_FAILED` でステータスコードが残っているとき、`Origin` と `Access-Control-Allow-Origin` を比べて CORS と推測する。理由が HAR にあれば不要な推測 |
-| `panel.js` 13040行、13144行 | CORS の案内は「Origin と Access-Control-Allow-Origin を比べてください」。Cookie に触れる案内は、サインインへの転送が繰り返されるときの「SameSite、Secure、Domain を確認してください」だけ。拒否された Cookie の診断はない |
+| `panel.js` 13040行、13144行 | CORS の案内は「Origin と Access-Control-Allow-Origin を比べてください」。Cookie の属性まで挙げる案内は、サインインへの転送が繰り返されるときの「SameSite、Secure、Domain を確認してください」だけ。ほかの案内（13017行、13113行、13129行）は、Cookie が送信されているかの確認を頼むだけ。拒否された Cookie の診断はない |
 | `panel.js` 19138〜19158行 | Cookie の表の列は、リクエストが Name と Value、レスポンスが Name、Value、Domain、Path、Expires、Flags。拒否理由の列はない |
 | `panel.js` 3695行 `sanitizeCookies()` | 書き出すのは `name`、伏せ字にした `value`、属性の `path`、`domain`、`expires`、`httpOnly`、`secure`、`sameSite` だけ |
 | `tests/helpers/diagnostic-captures.js` 90行 | CORS の失敗を、`net::ERR_FAILED`、ステータス 200、`Origin` ヘッダーの組で表している |
