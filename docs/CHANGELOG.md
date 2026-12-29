@@ -4,7 +4,10 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.23.0.
+- 🐛 **Sign-in handshakes** — A proxy 407 or a Basic or Digest 401 that the same request then gets past is no longer named as a cause, as with Windows sign-in.
+- 🐛 **Sign-out redirects** — A redirect to the sign-out page of an identity provider is no longer read as an expired session.
+- 🐛 **Unanswered requests** — A long wait is named as a slow server only when an answer arrived.
+- 🐛 **Cut-off bodies and CORS** — A body that ended early is named as a dropped connection, and an allowed origin with a trailing slash as a CORS block.
 
 ## v1.23.0 - 2026-12-28
 

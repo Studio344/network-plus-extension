@@ -179,7 +179,8 @@ describe('kept fields leave the panel redacted', () => {
     const rows = [
       importRow(entry({ status: 302, type: 'fetch', redirectURL: SIGN_IN + '&login_hint=' + SECRET })),
       importRow(entry({ status: 503, statusText: SECRET, responseHeaders: { 'X-Squid-Error': SECRET, 'Retry-After': SECRET } })),
-      importRow(entry({ status: 407, responseHeaders: { 'Proxy-Authenticate': 'Basic realm=' + SECRET } })),
+      // Its own address: another answer for the same one would make this a sign-in that succeeded.
+      importRow(entry({ status: 407, url: ORIGIN + '/through-proxy', responseHeaders: { 'Proxy-Authenticate': 'Basic realm=' + SECRET } })),
       importRow(entry({ status: 401, url: ORIGIN + '/' + SECRET, responseHeaders: { 'WWW-Authenticate': SECRET } })),
       importRow(failed('net::ERR_FAILED', { status: 200, url: 'https://api.example.test/v1', requestHeaders: { Origin: ORIGIN }, responseHeaders: { 'Access-Control-Allow-Origin': 'https://' + SECRET } })),
     ];

@@ -93,43 +93,22 @@ const OUTSIDE_THE_RULES = [
   'missed: unsafe port',
   'missed: error text of another browser',
 ];
-const PROXY_SIGN_IN = [
-  'wrong-likely: proxy sign-in that succeeds on the same request -> proxy-authentication',
-  'wrong-likely: proxy sign-in that succeeds on the same request -> proxy-authentication',
-  'wrong-likely: NTLM proxy sign-in that succeeds -> proxy-authentication',
-  'wrong-likely: proxy sign-in that succeeds for a tunnel -> proxy-authentication',
-];
-const SIGN_IN_PAGES = [
-  'wrong-possible: first visit of a signed-out user -> auth-redirect',
-  'wrong-possible: sign-out sent on to the identity provider -> auth-redirect',
-  'wrong-likely: sign-out from a script sent on to the identity provider -> auth-redirect-api',
-];
+// The page redirect of a first visit and of an expired session look the same.
+const FIRST_VISIT = 'wrong-possible: first visit of a signed-out user -> auth-redirect';
+const NO_ANSWER = 'missed: request that never got an answer and has no error';
 const KNOWN_MISTAKES = {
   har: [
-    'missed: chunked body that never ended',
-    'missed: body shorter than its Content-Length',
     ...OUTSIDE_THE_RULES,
-    'missed: allowed origin written with a trailing slash',
     'missed: wildcard answer to a request with cookies',
     'missed: request whose preflight failed',
-    ...PROXY_SIGN_IN,
-    'wrong-likely: Digest sign-in -> auth-required',
-    'wrong-likely: Basic sign-in with a saved password -> auth-required',
-    ...SIGN_IN_PAGES,
-    'wrong-likely: request that never got an answer and has no error -> slow-server',
+    FIRST_VISIT,
+    NO_ANSWER,
   ],
-  saz: [
-    ...PROXY_SIGN_IN,
-    'wrong-likely: Digest sign-in -> auth-required',
-    'wrong-likely: Basic sign-in with a saved password -> auth-required',
-    ...SIGN_IN_PAGES,
-  ],
+  saz: [FIRST_VISIT],
   // Sanitizing removes origins, challenge schemes, server names and the reason
   // after an error code, and with them the evidence of some rules.
   sanitized: [
     'missed: cross-origin resource policy with its reason',
-    'missed: chunked body that never ended',
-    'missed: body shorter than its Content-Length',
     ...OUTSIDE_THE_RULES,
     'missed: response without Access-Control-Allow-Origin',
     'missed: response that allows another origin',
@@ -138,12 +117,14 @@ const KNOWN_MISTAKES = {
     'missed: wildcard answer to a request with cookies',
     'missed: request whose preflight failed',
     'wrong-possible: block page of a filtering proxy -> access-denied',
-    ...PROXY_SIGN_IN,
     'missed: API call with an expired token, retried after a refresh',
-    ...SIGN_IN_PAGES,
-    'wrong-likely: request that never got an answer and has no error -> slow-server',
+    FIRST_VISIT,
+    NO_ANSWER,
   ],
 };
+// The targets of the diagnosis engine. Each path has to meet both.
+const MIN_ACCURACY = 0.5;
+const MAX_FALSE_ASSERTION_RATE = 0.02;
 
 describe('the validation set', () => {
   const cases = listCases();
@@ -177,6 +158,8 @@ describe('measured on the validation set', () => {
       const measured = await measure(path);
       console.log(report(path.title, measured));
       expect(mistakesOf(measured.judged)).toEqual(KNOWN_MISTAKES[key]);
+      expect(measured.result.accuracy).toBeGreaterThanOrEqual(MIN_ACCURACY);
+      expect(measured.result.falseAssertionRate).toBeLessThan(MAX_FALSE_ASSERTION_RATE);
     }, 30000);
   }
 });

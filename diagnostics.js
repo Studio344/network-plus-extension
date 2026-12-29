@@ -28,7 +28,8 @@
     ['blocked-by-response', 'blocked', /^ERR_BLOCKED_BY_(?:RESPONSE|ORB)$/],
     ['timeout-connection', 'timeout', /^ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)$/],
     ['connection-refused', 'connection', /^ERR_CONNECTION_REFUSED$/],
-    ['connection-dropped', 'connection', /^ERR_(?:CONNECTION_(?:RESET|CLOSED|ABORTED)|EMPTY_RESPONSE)$/],
+    // The last two: the body ended before its length or its last chunk.
+    ['connection-dropped', 'connection', /^ERR_(?:CONNECTION_(?:RESET|CLOSED|ABORTED)|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING|CONTENT_LENGTH_MISMATCH)$/],
     ['connection-failed', 'connection', /^ERR_(?:ADDRESS_UNREACHABLE|CONNECTION_FAILED)$/],
     ['offline', 'connection', /^ERR_INTERNET_DISCONNECTED$/],
     ['network-changed', 'connection', /^ERR_NETWORK_CHANGED$/],
@@ -100,6 +101,9 @@
   const SIGN_IN_PATH_PATTERN = /\/(?:login|log-in|logon|signin|sign-in|sso|saml2?|adfs|oauth2?|authorize|auth)(?:[/.]|$)/i;
   const SIGN_OUT_PATH_PATTERN = /\/(?:logout|log-out|logoff|signout|sign-out|signoff)(?:[/.]|$)/i;
   const LONG_POLL_PATTERN = /long-?poll|\/(?:poll|polling|comet|signalr|subscribe|events)(?:[/.?]|$)/i;
+  // Schemes a browser answers by itself after the first 401 or 407 asked for
+  // them. A redacted challenge may be one, so it counts.
+  const HANDSHAKE_SCHEME_PATTERN = /^(?:basic|digest)\b|\b(?:negotiate|ntlm|redacted)\b/i;
 
   const SLOW_DNS_MS = 1000;
   const SLOW_CONNECT_MS = 3000;
@@ -189,13 +193,16 @@
     if (!REDIRECT_STATUSES.has(getStatus(row))) return null;
     const source = parseUrl(row.url);
     const target = source && parseUrl(row.redirectURL || getHeader(row.responseHeaders, 'location'), source);
-    if (!target || !isSignInUrl(target)) return null;
+    // An identity provider keeps its sign-out page next to its sign-in page.
+    if (!target || !isSignInUrl(target) || SIGN_OUT_PATH_PATTERN.test(target.pathname)) return null;
     return isSignInUrl(source) || SIGN_OUT_PATH_PATTERN.test(source.pathname) ? null : target;
   }
 
+  // A tunnel request names a host and a port, not a URL.
   function getEndpointKey(row) {
     const url = parseUrl(row.url);
-    return url ? String(row.method || '') + ' ' + url.origin + url.pathname : '';
+    if (url) return String(row.method || '') + ' ' + url.origin + url.pathname;
+    return row.method === 'CONNECT' && typeof row.url === 'string' && row.url ? 'CONNECT ' + row.url.toLowerCase() : '';
   }
 
   // Rules that compare requests read this index. It is built on first use, so
@@ -224,14 +231,17 @@
     return from._overviewUnknownStart || to._overviewUnknownStart ? NaN : to.clientStartEpoch - from.clientStartEpoch;
   }
 
-  // Windows authentication answers 401 once or twice before it succeeds. A
-  // redacted challenge may be one, so it counts; a missing or other one does not.
-  function isAuthenticationHandshake(row, context) {
-    const challenges = getHeaders(row.responseHeaders, 'www-authenticate');
-    if (!challenges.some((value) => /\b(?:negotiate|ntlm|redacted)\b/i.test(value))) return false;
+  // Windows authentication answers 401 once or twice before it succeeds, and
+  // Basic and Digest once: the client learns from the challenge what to send.
+  // A proxy asks the same way with 407, and has let the request through once
+  // any other answer follows. A missing or other challenge is no handshake.
+  function isAuthenticationHandshake(row, status, context) {
+    const proxy = status === 407;
+    const challenges = getHeaders(row.responseHeaders, proxy ? 'proxy-authenticate' : 'www-authenticate');
+    if (!challenges.some((value) => HANDSHAKE_SCHEME_PATTERN.test(value))) return false;
     return context.getEndpointRows(row).some((other) => {
-      const status = getStatus(other);
-      if (other === row || status < 200 || status >= 400) return false;
+      const answer = getStatus(other);
+      if (other === row || (proxy ? !answer || answer === 407 : answer < 200 || answer >= 400)) return false;
       const delay = getDelay(row, other);
       return Number.isNaN(delay) ? other.id > row.id : delay >= 0 && delay <= HANDSHAKE_WINDOW_MS;
     });
@@ -261,10 +271,12 @@
       // A CORS block keeps the status the server sent. Without the headers
       // that show the mismatch the cause stays unnamed. Browsers also send
       // Origin on a same-origin POST, which CORS does not cover.
-      const origin = readOrigin(getHeader(row.requestHeaders, 'origin'));
+      // The browser compares the two header values as text, so an allowed
+      // origin with a trailing slash does not match.
+      const sent = getHeader(row.requestHeaders, 'origin');
+      const origin = readOrigin(sent);
       const allowed = getHeader(row.responseHeaders, 'access-control-allow-origin');
-      const allowedOrigin = readOrigin(allowed);
-      if (origin && origin !== readOrigin(row.url) && (!allowed || (allowedOrigin && allowedOrigin !== origin))) {
+      if (origin && origin !== readOrigin(row.url) && (!allowed || (readOrigin(allowed) && allowed !== sent))) {
         return finding('cors-blocked', 'cors', LIKELY, { ...evidence, header: 'Access-Control-Allow-Origin' });
       }
     }
@@ -274,12 +286,14 @@
     return null;
   }
 
-  function diagnoseIntermediary(row, status) {
+  function diagnoseIntermediary(row, status, context) {
     if (status >= 500) {
       const failure = FIDDLER_FAILURES.find(([, , pattern]) => pattern.test(String(row.statusText || '').trim()));
       if (failure) return finding(failure[0], failure[1], LIKELY, { status });
     }
-    if (status === 407) return finding('proxy-authentication', 'proxy', LIKELY, { status });
+    if (status === 407) {
+      return isAuthenticationHandshake(row, status, context) ? null : finding('proxy-authentication', 'proxy', LIKELY, { status });
+    }
     if (status === 511) return finding('captive-portal', 'proxy', LIKELY, { status });
     if (status < 400) return null;
     if (row.method === 'CONNECT') return finding('proxy-tunnel', 'proxy', LIKELY, { status });
@@ -293,7 +307,7 @@
   }
 
   function diagnoseStatus(row, status, context) {
-    const intermediary = diagnoseIntermediary(row, status);
+    const intermediary = diagnoseIntermediary(row, status, context);
     if (intermediary) return intermediary;
     // Browsers refuse a redirected preflight and one without a 2xx status.
     if (isPreflight(row) && (status >= 400 || REDIRECT_STATUSES.has(status))) {
@@ -310,7 +324,7 @@
     if (status === 429) return finding('rate-limited', 'server', LIKELY, { status });
     if (status === 403) return finding('access-denied', 'auth', POSSIBLE, { status });
     if (status === 401) {
-      return isAuthenticationHandshake(row, context) ? null : finding('auth-required', 'auth', LIKELY, { status });
+      return isAuthenticationHandshake(row, status, context) ? null : finding('auth-required', 'auth', LIKELY, { status });
     }
     const target = getSignInTarget(row);
     if (!target) return null;
@@ -321,7 +335,7 @@
     return finding('auth-redirect', 'auth', POSSIBLE, evidence);
   }
 
-  function diagnoseDelay(row) {
+  function diagnoseDelay(row, status) {
     if (row.servedFrom || isLongLived(row)) return [];
     const findings = [];
     const add = (id, durationMs) => findings.push(finding(id, 'performance', LIKELY, { durationMs }));
@@ -330,8 +344,9 @@
     const wait = getPhase(row, 'wait');
     if (dns >= SLOW_DNS_MS) add('slow-dns', dns);
     if (connect >= SLOW_CONNECT_MS) add('slow-connect', connect);
-    // An unknown duration is stored as 0, which any wait would exceed.
-    if (!row._overviewUnknownDuration && wait >= SLOW_SERVER_MS && wait >= row.duration * WAIT_SHARE) add('slow-server', wait);
+    // An unknown duration is stored as 0, which any wait would exceed. Without
+    // a status no answer arrived, so the wait does not show a slow one.
+    if (status && !row._overviewUnknownDuration && wait >= SLOW_SERVER_MS && wait >= row.duration * WAIT_SHARE) add('slow-server', wait);
     return findings;
   }
 
@@ -345,7 +360,7 @@
       return failure ? [failure] : [];
     }
     const failure = diagnoseStatus(row, status, context);
-    return failure ? [failure] : diagnoseDelay(row);
+    return failure ? [failure] : diagnoseDelay(row, status);
   }
 
   publish(Object.freeze({ DIAGNOSIS_IDS, createDiagnosticContext, diagnoseRequest }));
