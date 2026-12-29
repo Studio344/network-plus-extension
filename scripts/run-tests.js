@@ -2,11 +2,14 @@
 
 const { execFileSync, spawnSync } = require('node:child_process');
 const { readdirSync, readFileSync } = require('node:fs');
+const { availableParallelism } = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { spec } = require('node:test/reporters');
 
 const root = path.join(__dirname, '..');
+// The words tests/node-test-setup.mjs announces a second run with.
+const POOL_RETRY_NOTICE = 'Passed alone after failing beside other cases';
 
 function findFiles(directory, suffix) {
   const files = [];
@@ -104,21 +107,46 @@ function* formatCoverage(summary) {
 
 async function* reportTests(source) {
   const files = new Map();
+  const secondRuns = [];
   let coverage;
   async function* testEvents() {
     for await (const event of source) {
-      if (event.type === 'test:summary' && event.data.file) files.set(event.data.file, event.data.success);
+      if (event.type === 'test:summary' && event.data.file) files.set(event.data.file, event.data);
+      if (event.type === 'test:diagnostic' && String(event.data.message).startsWith(POOL_RETRY_NOTICE)) {
+        secondRuns.push(event.data.message);
+      }
       if (event.type === 'test:coverage') coverage = event.data.summary;
       else yield event;
     }
   }
   yield* Readable.from(testEvents()).pipe(spec());
-  const passed = [...files.values()].filter(Boolean).length;
+  const passed = [...files.values()].filter(({ success }) => success).length;
   yield `\nTest files: ${passed} passed, ${files.size - passed} failed, ${files.size} total\n`;
-  for (const [file, success] of files) {
-    yield `${success ? 'PASS' : 'FAIL'} ${path.relative(root, file).split(path.sep).join('/')}\n`;
+  for (const [file, { success, duration_ms: duration }] of files) {
+    // The time shows where a slow run went; the suites that own a browser dominate it.
+    const seconds = Number.isFinite(duration) ? ` (${(duration / 1000).toFixed(1)}s)` : '';
+    yield `${success ? 'PASS' : 'FAIL'} ${path.relative(root, file).split(path.sep).join('/')}${seconds}\n`;
   }
+  // Not failures, but a case listed here run after run has a race of its own.
+  yield `Second runs: ${secondRuns.length}\n`;
+  for (const notice of secondRuns) yield `  ${notice}\n`;
   if (coverage) yield* formatCoverage(coverage);
+}
+
+// How many test.concurrent cases a suite runs at once (tests/node-test-setup.mjs).
+// Each of those cases owns a headless browser, which is several busy processes,
+// and the browser journeys carry deadlines of a few seconds that a starved
+// machine misses. So: half the cores, at most 4. Test files themselves still
+// run one at a time: a trial that ran two side by side timed out a browser
+// journey in one suite while another suite's browser was busy.
+// NETWORK_PLUS_TEST_POOL=1 restores the fully serial run.
+function concurrentCasePool() {
+  const requested = process.env.NETWORK_PLUS_TEST_POOL;
+  if (requested === undefined) return Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
+  if (!/^[1-9]\d*$/.test(requested)) {
+    throw new Error(`NETWORK_PLUS_TEST_POOL must be a positive integer, not ${JSON.stringify(requested)}`);
+  }
+  return Number(requested);
 }
 
 function main() {
@@ -132,6 +160,7 @@ function main() {
   const selected = args.filter((arg) => arg !== '--no-coverage');
   const invalid = selected.find((file) => !suites.includes(file));
   if (invalid) throw new Error(`Unknown test suite or option: ${invalid}`);
+  const pool = concurrentCasePool();
   const coverage = useCoverage
     ? ['--experimental-test-coverage', ...coverageFiles().map((file) => `--test-coverage-include=${file}`)]
     : [];
@@ -148,7 +177,7 @@ function main() {
       '--',
       ...(selected.length ? [...new Set(selected)] : suites),
     ],
-    { cwd: root, stdio: 'inherit' },
+    { cwd: root, env: { ...process.env, NETWORK_PLUS_TEST_POOL: String(pool) }, stdio: 'inherit' },
   );
   if (result.error) throw result.error;
   if (result.signal) throw new Error(`Test runner terminated by ${result.signal}`);

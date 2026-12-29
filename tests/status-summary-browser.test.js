@@ -74,7 +74,7 @@ const runningInCi =
 if (!browserExecutable && runningInCi) {
   throw new Error(BROWSER_REQUIRED_IN_CI_MESSAGE);
 }
-const browserTest = browserExecutable ? test : test.skip;
+const browserTest = browserExecutable ? test.concurrent : test.skip;
 
 // The browser sometimes dies before it writes DevToolsActivePort — observed as
 // a SIGKILL with no exit code, and it took a run of this suite down. The shared
