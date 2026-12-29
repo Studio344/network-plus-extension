@@ -1544,6 +1544,56 @@ const _NetworkPlus = (function () {
     return normalizeServedFrom(row.servedFrom) ? 0 : row.size || 0;
   }
 
+  // A capture repeats a few origins over thousands of URLs, and parsing each
+  // URL costs more than the rest of its row. The host of an http(s) URL comes
+  // from its origin alone, so URL parses each origin once. The rest is used as
+  // written only when URL would keep every character of it: no dot segment to
+  // fold, no escape and nothing to escape in the path, and a query without a
+  // character URL encodes. Every other URL is parsed as before. An origin with
+  // credentials is never remembered, and an emptied list forgets the rest.
+  // A host name has at most 253 characters, so a longer origin is not worth
+  // remembering.
+  // eslint-disable-next-line no-control-regex
+  const PLAIN_URL_ORIGIN = /^https?:\/\/[^/?#@\\\s\u0000-\u001f]+$/;
+  const PLAIN_URL_REST = /^[A-Za-z0-9\-._~/]*(?:\?[A-Za-z0-9\-._~/?=&%+,:;@!$()*]*)?$/;
+  const PLAIN_URL_ORIGIN_CACHE_MAX = 2048;
+  const PLAIN_URL_ORIGIN_MAX_CHARS = 300;
+  /** @type {Map<string, string>} */
+  const plainUrlOriginHosts = new Map();
+
+  /**
+   * @param {unknown} url
+   * @returns {{ domain: string, path: string } | null} null when URL has to parse it.
+   */
+  function extractPlainUrlParts(url) {
+    if (typeof url !== 'string' || !url.startsWith('http')) return null;
+    const pathStart = url.indexOf('/', url.charCodeAt(4) === 115 ? 8 : 7);
+    if (pathStart === -1) return null;
+    const rest = url.slice(pathStart);
+    if (!PLAIN_URL_REST.test(rest) || rest.includes('/.')) return null;
+    const origin = url.slice(0, pathStart);
+    let host = plainUrlOriginHosts.get(origin);
+    if (host === undefined) {
+      if (origin.length > PLAIN_URL_ORIGIN_MAX_CHARS || !PLAIN_URL_ORIGIN.test(origin)) return null;
+      try {
+        host = new URL(origin + '/').host;
+      } catch (_e) {
+        return null;
+      }
+      if (!host) return null;
+      if (plainUrlOriginHosts.size >= PLAIN_URL_ORIGIN_CACHE_MAX) plainUrlOriginHosts.clear();
+      // A copy: a part cut from the URL can keep the whole URL in memory.
+      plainUrlOriginHosts.set(Array.from(origin).join(''), host);
+    }
+    // URL reports an empty query as no query.
+    return { domain: host, path: rest.indexOf('?') === rest.length - 1 ? rest.slice(0, -1) : rest };
+  }
+
+  /** @returns {void} */
+  function forgetPlainUrlOrigins() {
+    plainUrlOriginHosts.clear();
+  }
+
   // Opaque schemes — data:, blob:, about: — parse cleanly but carry no host,
   // and their whole payload lands in pathname with the scheme dropped. Split
   // naively, a local blob renders as a request to the origin embedded in it
@@ -1556,6 +1606,8 @@ const _NetworkPlus = (function () {
    * @returns {{ domain: string, path: string }}
    */
   function extractUrlParts(url) {
+    const plain = extractPlainUrlParts(url);
+    if (plain) return plain;
     try {
       const u = new URL(url);
       const path = u.pathname + (u.search || '');
@@ -6561,6 +6613,7 @@ const _NetworkPlus = (function () {
    * @param {AsyncIterable<Uint8Array> | Iterable<Uint8Array>} byteStream
    * @param {NetworkPlus.HarEntryHandler} onEntry
    * @param {number | ((entryIndex: number) => number)} [responseTextLimit] Characters; a longer text is left out.
+   *   A function may be asked more than once about the same entry and has to answer the same.
    * @param {NetworkPlus.ByteIndex | null} [byteIndex] Asks for the entries' positions, and is marked unusable when
    *   they turn out wrong.
    * @returns {Promise<number>} The number of entries.
@@ -6689,6 +6742,136 @@ const _NetworkPlus = (function () {
         count += 1;
       }
       parent.state = parent.kind === 'root' ? 'done' : 'commaOrEnd';
+    };
+    // 1 for an object and 0 for an array, by depth inside the entry.
+    const wholeEntryKinds = new Uint8Array(HAR_MAX_PARSE_DEPTH + 2);
+    /**
+     * @param {number} from The opening quote of a key.
+     * @param {number} to Its closing quote.
+     * @param {string} name
+     * @returns {boolean | null} null when the key is escaped and has to be decoded.
+     */
+    const wholeEntryKeyIs = (from, to, name) => {
+      // The state machine does not keep a key of more than 44 characters either.
+      if (to - from + 1 > 44) return false;
+      const key = text.slice(from + 1, to);
+      return key.includes('\\') ? null : key === name;
+    };
+    // Most entries arrive whole inside one chunk. This finds the end of such an
+    // entry by its brackets and strings alone and leaves the grammar to
+    // JSON.parse, instead of reading every character twice. It rejects nothing:
+    // when the chunk cuts the entry, when the entry is not valid JSON or when it
+    // comes near a limit, this returns false with nothing changed, and the
+    // state machine reads the entry from its first character.
+    /** @returns {boolean} */
+    const readWholeEntry = () => {
+      const start = index;
+      const length = text.length;
+      // The state machine refuses to open a container on a full stack.
+      const maxDepth = HAR_MAX_PARSE_DEPTH - stack.length + 1;
+      if (maxDepth < 1) return false;
+      let position = start + 1;
+      let depth = 1;
+      let nodes = 1;
+      let keyNext = true;
+      let emptyArray = false;
+      let inResponse = false;
+      let inContent = false;
+      let keyIsResponse = false;
+      let keyIsContent = false;
+      let keyIsText = false;
+      let textChars = 0;
+      let end = -1;
+      wholeEntryKinds[1] = 1;
+      while (position < length) {
+        const code = text.charCodeAt(position);
+        if (code === 32 || code === 10 || code === 13 || code === 9) {
+          position += 1;
+          continue;
+        }
+        if (emptyArray) {
+          // The first value of an array; each comma counts one more.
+          emptyArray = false;
+          if (code !== 93) nodes += 1;
+        }
+        if (code === 34) {
+          let close = text.indexOf('"', position + 1);
+          while (close !== -1) {
+            let before = close - 1;
+            while (text.charCodeAt(before) === 92) before -= 1;
+            if ((close - before) % 2 === 1) break;
+            close = text.indexOf('"', close + 1);
+          }
+          if (close === -1) return false;
+          if (keyNext) {
+            if (depth === 1 || (depth === 2 && inResponse) || (depth === 3 && inContent)) {
+              const matches = wholeEntryKeyIs(position, close, depth === 1 ? 'response' : depth === 2 ? 'content' : 'text');
+              if (matches === null) return false;
+              if (depth === 1) keyIsResponse = matches;
+              else if (depth === 2) keyIsContent = matches;
+              else keyIsText = matches;
+            }
+          } else if (depth === 3 && inContent && keyIsText) {
+            textChars = close - position + 1;
+            const limit = typeof responseTextLimit === 'function' ? responseTextLimit(count) : responseTextLimit;
+            // The state machine leaves this text out and says so.
+            if (textChars > limit) return false;
+          }
+          position = close + 1;
+          continue;
+        }
+        if (code === 123 || code === 91) {
+          if (depth >= maxDepth) return false;
+          if (code === 123) {
+            if (depth === 1 && keyIsResponse) {
+              inResponse = true;
+              keyIsContent = false;
+              textChars = 0;
+            } else if (depth === 2 && inResponse && keyIsContent) {
+              inContent = true;
+              keyIsText = false;
+              textChars = 0;
+            }
+          }
+          depth += 1;
+          wholeEntryKinds[depth] = code === 123 ? 1 : 0;
+          keyNext = code === 123;
+          emptyArray = code === 91;
+        } else if (code === 125 || code === 93) {
+          depth -= 1;
+          keyNext = false;
+          if (depth === 2) inContent = false;
+          else if (depth === 1) inResponse = false;
+          else if (depth === 0) {
+            end = position + 1;
+            break;
+          }
+        } else if (code === 58) {
+          nodes += 1;
+          keyNext = false;
+        } else if (code === 44) {
+          if (wholeEntryKinds[depth] === 1) keyNext = true;
+          else nodes += 1;
+        }
+        position += 1;
+      }
+      if (end === -1 || nodes > HAR_MAX_ENTRY_NODES || end - start > HAR_MAX_ENTRY_CHARS) return false;
+      let entry;
+      try {
+        entry = /** @type {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} */ (JSON.parse(text.slice(start, end)));
+      } catch (_error) {
+        return false;
+      }
+      if (!isRecord(entry) || !isRecord(entry.request) || !isRecord(entry.response)) return false;
+      const byteStart = offsetAt(start);
+      const byteEnd = offsetAt(end);
+      /** @type {NetworkPlus.ByteRange | null} */
+      const byteRange = byteStart == null || byteEnd == null ? null : [byteStart, byteEnd];
+      index = end;
+      stack[stack.length - 1].state = 'commaOrEnd';
+      onEntry(/** @type {NetworkPlus.HarEntrySource} */ (entry), end - start - textChars, nodes, byteRange);
+      count += 1;
+      return true;
     };
     /** @param {string} char */
     const startValue = (char) => {
@@ -6872,7 +7055,7 @@ const _NetworkPlus = (function () {
             index += 1;
             stack.pop();
             completeValue();
-          } else startValue(char);
+          } else if (char !== '{' || parent.role !== 'entries' || !readWholeEntry()) startValue(char);
         } else if (parent.state === 'commaOrEnd') {
           if (char === ',') {
             parent.state = parent.kind === 'object' ? 'key' : 'value';
@@ -9911,6 +10094,7 @@ const _NetworkPlus = (function () {
     const sampleCaptureWasActive = state.sampleCaptureActive;
     const evictedRows = state.rows.filter((row) => removedSet.has(row));
     state.rows = state.rows.filter((row) => !removedSet.has(row));
+    if (state.rows.length === 0) forgetPlainUrlOrigins();
     cleanupEvictedRowReferences(evictedRows, countRetention);
     if (state.sampleCaptureActive && state.rows.length === 0 && exitSampleCaptureMode()) {
       setStatus(
@@ -10138,6 +10322,7 @@ const _NetworkPlus = (function () {
     cancelAutomaticResponsePrefetchRows(state.rows, true);
     for (const row of state.rows) state.activeRows.delete(row);
     state.rows = [];
+    forgetPlainUrlOrigins();
     state.filteredRows = [];
     state.requestScopeRows = null;
     state.visibleBytes = 0;
@@ -34183,6 +34368,7 @@ const _NetworkPlus = (function () {
     isClearNetworkLogShortcut,
     isPopoutShortcut,
     extractUrlParts,
+    forgetPlainUrlOrigins,
     splitUrlForTitle,
     planTitlePathText,
     longestFittingLength,
