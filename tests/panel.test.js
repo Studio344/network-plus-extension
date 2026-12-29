@@ -485,6 +485,149 @@ describe('incremental HAR reader', () => {
     expect(received).toBe(4096);
     expect(bytesRead).toBeGreaterThan(542000000);
   }, 30000);
+
+  // An entry that arrives whole in one chunk is delimited without the state
+  // machine; an entry cut by a chunk is read by the state machine. Both must
+  // report the same entries, sizes, value counts, byte spans and errors.
+  describe('entries read whole and entries read in pieces agree', () => {
+    const wrap = (...entries) => '{"log":{"version":"1.2","entries":[' + entries.join(',') + '],"pages":[]}}';
+    const read = async (value, chunkBytes, limit) => {
+      const calls = [];
+      const byteIndex = { usable: true };
+      try {
+        const count = await np.readHarEntries(
+          chunks(value, chunkBytes),
+          (row, metadataChars, nodes, range) => calls.push({ row, metadataChars, nodes, range }),
+          limit,
+          byteIndex,
+        );
+        return { count, calls, usable: byteIndex.usable };
+      } catch (error) {
+        return { error: error.name + ': ' + error.message, calls };
+      }
+    };
+    const expectAgreement = async (value, limit, pieces = 1) => {
+      const whole = await read(value, encoder.encode(value).length + 1, limit);
+      const cut = await read(value, pieces, limit);
+      expect(whole).toEqual(cut);
+      return whole;
+    };
+    const plain = '{"request":{"url":"https://a.test/"},"response":{"content":{"text":"body"}}}';
+
+    test.each([
+      ['a plain entry', plain],
+      ['several entries with whitespace between them', plain + ' \r\n\t' + ',' + plain + ' , ' + plain],
+      ['an indented entry', JSON.stringify(JSON.parse(plain), null, 2)],
+      ['empty and nested containers',
+        '{"request":{"headers":[],"cookies":[ ],"queryString":[{}],"a":[[],[[]],{"b":[1,[2,[3]]]}]},"response":{}}'],
+      ['every scalar', '{"request":{"n":[0,-0,1.5,-2e+3,1E-2,true,false,null,""]},"response":{"status":200}}'],
+      ['quotes and backslashes at the end of strings',
+        '{"request":{"a":"\\\\","b":"\\"","c":"\\\\\\"","d":"x\\\\\\\\","e\\\\":"}{][,:"},"response":{"content":{"text":"\\"}]\\\\"}}}'],
+      ['text beyond ASCII', '{"request":{"url":"https://例.test/雪🌍"},"response":{"content":{"text":"日本語 🚀 \\ud83d\\ude00"}}}'],
+      ['escaped structural keys',
+        '{"request":{},"resp\\u006fnse":{"c\\u006fntent":{"t\\u0065xt":"escaped keys","size":12}}}'],
+      ['an escaped key that is not structural', '{"req\\u0075est":1,"request":{},"response":{"content":{"te\\u0078t":"x","text":"y"}}}'],
+      ['a key of more than 44 characters', '{"request":{},"response":{},"' + 'k'.repeat(60) + '":{"content":{"text":"z"}}}'],
+      ['repeated response and content objects',
+        '{"request":{},"response":{"content":{"text":"first"}},"response":{"content":{"text":"second one"},"content":{}}}'],
+      ['a response text that is not a string', '{"request":{},"response":{"content":{"text":42,"other":"text"}}}'],
+      ['a text below the content object', '{"request":{},"response":{"content":{"x":{"text":"deep"},"y":["text","t"]}}}'],
+      ['a text beside the content object', '{"request":{"text":"r"},"response":{"text":"s","content":[{"text":"t"}]},"text":"u"}'],
+      ['a response that is an array', '{"request":{},"response":[{"content":{"text":"x"}}]}'],
+      ['a response that is null', '{"request":{},"response":null}'],
+      ['an entry that is not an object', '[]'],
+      ['a trailing comma', '{"request":{},"response":{},}'],
+      ['a missing colon', '{"request":{},"response" {}}'],
+      ['mismatched brackets', '{"request":{},"response":{"a":[}]}'],
+      ['a raw control character', '{"request":{},"response":{"a":"line\nbreak"}}'],
+      ['a bad escape', '{"request":{},"response":{"a":"\\x41"}}'],
+      ['a bad literal', '{"request":{},"response":{"a":nul}}'],
+      ['a bad number', '{"request":{},"response":{"a":01}}'],
+      ['a key that is not a string', '{"request":{},"response":{1:2}}'],
+      ['a missing comma between values', '{"request":{},"response":{"a":[1 2]}}'],
+      ['a second value after the entry', plain + plain],
+      ['an unterminated string', '{"request":{},"response":{"a":"open}}'],
+    ])('%s', async (_name, entryText) => {
+      await expectAgreement(wrap(entryText));
+      await expectAgreement(wrap(plain, entryText, plain));
+    });
+
+    test('a valid entry reports the same values whichever way it was read', async () => {
+      const result = await expectAgreement(wrap(plain, JSON.stringify(entry)));
+      expect(result.count).toBe(2);
+      expect(result.calls[1].row).toEqual(entry);
+      // The entry, request, url, response, content and text.
+      expect(result.calls[0]).toMatchObject({ nodes: 6, metadataChars: plain.length - '"body"'.length });
+      expect(result.calls[0].range).toEqual([wrap().indexOf(']'), wrap().indexOf(']') + plain.length]);
+    });
+
+    test('a response text over the limit is left out the same way', async () => {
+      const long = '{"request":{},"response":{"content":{"size":1,"text":"' + 'A'.repeat(40) + '"}}}';
+      for (const limit of [0, 6, 41, 42, 43, (index) => (index === 1 ? 100 : 0)]) {
+        const result = await expectAgreement(wrap(plain, long, plain), limit);
+        expect(result.count).toBe(3);
+      }
+      const kept = await expectAgreement(wrap(long), 42);
+      expect(kept.calls[0].row.response.content.text).toBe('A'.repeat(40));
+      const omitted = await expectAgreement(wrap(long), 41);
+      expect(omitted.calls[0].row.response.content).toEqual({ size: 1, _networkPlus: { status: 'omitted', reason: expect.any(String) } });
+    });
+
+    test('the limits on depth, values and size hold for an entry read whole', async () => {
+      // 128 levels are read: the document, log, entries array, entry and response leave 123.
+      const nested = (depth) => '{"request":{},"response":{"a":' + '['.repeat(depth) + ']'.repeat(depth) + '}}';
+      const deepest = await expectAgreement(wrap(nested(123)), undefined, 97);
+      expect(deepest.count).toBe(1);
+      expect((await expectAgreement(wrap(nested(124)), undefined, 97)).error).toContain('nested too deeply');
+      // The entry, request, headers, response and 65532 header objects.
+      const many = (headers) => '{"request":{"headers":[' + '{},'.repeat(headers - 1) + '{}]},"response":{}}';
+      const most = await expectAgreement(wrap(many(65532)), undefined, 65536);
+      expect(most.calls[0].nodes).toBe(65536);
+      expect((await expectAgreement(wrap(many(65533)), undefined, 65536)).error).toContain('too many JSON values');
+      const huge = '{"request":{"url":"' + 'A'.repeat(16 * 1024 * 1024) + '"},"response":{}}';
+      expect((await expectAgreement(wrap(huge), undefined, 1024 * 1024)).error).toContain('per-entry parsing budget');
+    }, 30000);
+
+    test('every chunk size reports what a byte-by-byte read reports, with and without a byte index', async () => {
+      const documents = [
+        wrap(),
+        '\ufeff' + wrap(plain, JSON.stringify(entry), plain),
+        wrap(plain, '{"request":{},"response":{"content":{"text":"' + 'A'.repeat(40) + '"}}}', plain),
+        wrap(plain, '{"request":{},"response":{"a":[1,]}}', plain),
+        wrap(plain).slice(0, -3),
+      ];
+      for (const value of documents) {
+        const bytes = encoder.encode(value);
+        for (const limit of [undefined, 20]) {
+          const reference = await read(value, 1, limit);
+          for (let size = 2; size <= bytes.length + 1; size += 1) {
+            expect({ size, ...(await read(value, size, limit)) }).toEqual({ size, ...reference });
+          }
+          const plainRead = async (size) => {
+            const calls = [];
+            try {
+              return { count: await np.readHarEntries(chunks(value, size), (...args) => calls.push(args), limit), calls };
+            } catch (error) {
+              return { error: error.message, calls };
+            }
+          };
+          expect(await plainRead(bytes.length)).toEqual(await plainRead(1));
+        }
+      }
+    }, 30000);
+
+    test('a callback failure and the entries before it are the same', async () => {
+      const failure = new Error('stop at the second entry');
+      for (const chunkBytes of [1, 4096]) {
+        const seen = [];
+        await expect(np.readHarEntries(chunks(wrap(plain, plain, plain), chunkBytes), (row) => {
+          seen.push(row);
+          if (seen.length === 2) throw failure;
+        })).rejects.toBe(failure);
+        expect(seen).toHaveLength(2);
+      }
+    });
+  });
 });
 
 // Every uiTextFormat() call site in panel.js whose slot is filled from the
@@ -1285,6 +1428,113 @@ describe('extractUrlParts', () => {
     expect(np.extractUrlParts('about:blank').domain).toBe('about:');
     // A real host still wins, including one that only differs by scheme.
     expect(np.extractUrlParts('https://cdn.example.test/a').domain).toBe('cdn.example.test');
+  });
+
+  // Plain http(s) URLs are split without parsing each one. What URL itself
+  // reports stays the reference for every URL, plain or not.
+  describe('agrees with URL', () => {
+    const viaUrl = (url) => {
+      let u;
+      try {
+        u = new URL(url);
+      } catch (error) {
+        expect(error).toBeInstanceOf(TypeError);
+        return { domain: '', path: url };
+      }
+      const path = u.pathname + (u.search || '');
+      return u.host ? { domain: u.host, path } : { domain: u.protocol, path };
+    };
+    const origins = [
+      'https://example.test', 'http://example.test', 'https://EXAMPLE.Test', 'HTTPS://example.test', 'https://example.test:443',
+      'http://example.test:80', 'https://example.test:8443', 'http://example.test:0080', 'https://example.test:99999',
+      'https://user:secret@example.test', 'https://user@example.test:444', 'https://[::1]:3000', 'https://[2001:DB8::1]',
+      'https://127.1', 'https://0x7f.1', 'https://1.2.3.4.5', 'https://例え.test', 'https://xn--r8jz45g.test', 'https://xn--.test',
+      'https://ex%61mple.test', 'https://example.test.', 'https://a b.test', 'https://exa\tmple.test', 'https://a\\b.test',
+      'https://', 'https:/example.test', 'https:example.test', 'http:///example.test', 'httpx://example.test', 'ftp://example.test',
+      'ws://example.test', ' https://example.test', 'https://exam\u0001ple.test', 'https://example.test:port', 'https://a..b',
+      'https://-a-.test', 'https://a_b.test', 'https://my--site.test',
+    ];
+    const rests = [
+      '', '/', '/a', '/a/b.json', '/a//b', '//double/slash', '/a/', '/~user/file-name_1.v2', '/A/B/C', '/a?', '/a??', '/a?x=1',
+      '/?x=1&y=%20z+w', '?x=1', '/a?x=/./b', '/a/./b', '/a/../b', '/a/.', '/a/..', '/.well-known/x', '/a/.hidden', '/a/...',
+      '/a/%2e/b', '/a/%2E%2e/b', '/a%20b', '/a b', '/a"b', '/a<b>', '/a`b', '/a{b}', "/a'b", "/a?q='x'", '/a?q="x"', '/a?q=<x>',
+      '/a?q=x y', '/a#frag', '/a?x=1#frag', '/a\\b', '/a\tb', '/a\nb', '/日本語', '/a?q=日本', '/a;p=1', '/a:b@c', '/a!$&()*+,=',
+      '/a?x=!$()*,:;@', '/a?x=[1]', '/a?x={1}|^', '/a|b', '/a^b', '/a[b]', '/%', '/a?%', '/a?%zz',
+    ];
+
+    test('for every pairing of origin and path, including the ones URL rewrites or rejects', () => {
+      for (const origin of origins) {
+        for (const rest of rests) {
+          const url = origin + rest;
+          expect({ url, ...np.extractUrlParts(url) }).toEqual({ url, ...viaUrl(url) });
+        }
+      }
+    });
+
+    test('for generated URLs and for values that are not URLs', () => {
+      const pieces = ['/', '/', 'a', 'B', '0', '-', '.', '..', '_', '~', '%', '%2e', '%41', '?', '&', '=', '+', ':', '@', ';', ',',
+        '!', '$', '(', ')', '*', "'", '"', ' ', '#', '\\', '<', '{', '[', 'é', 'items', 'v1'];
+      let seed = 20261229;
+      // The high bits: the low bits of this generator repeat after a few steps.
+      const next = (bound) => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return Math.floor((seed / 2147483648) * bound);
+      };
+      for (let round = 0; round < 4000; round += 1) {
+        let url = origins[next(8)];
+        for (let length = next(10); length > 0; length -= 1) url += pieces[next(pieces.length)];
+        expect({ url, ...np.extractUrlParts(url) }).toEqual({ url, ...viaUrl(url) });
+      }
+      for (const value of ['', 'http', 'https', 'http:', 'https://', 'httpabc', null, undefined, 0, 42, {}, []]) {
+        expect(np.extractUrlParts(value)).toEqual(viaUrl(value));
+      }
+    });
+
+    test('parses a plain origin once and an origin with credentials every time', () => {
+      const OriginalURL = global.URL;
+      const parsed = [];
+      global.URL = class CountedURL extends OriginalURL {
+        constructor(value) {
+          super(value);
+          parsed.push(value);
+        }
+      };
+      try {
+        expect(np.extractUrlParts('https://once.example.test/a')).toEqual({ domain: 'once.example.test', path: '/a' });
+        expect(np.extractUrlParts('https://once.example.test/b?x=1')).toEqual({ domain: 'once.example.test', path: '/b?x=1' });
+        expect(parsed).toEqual(['https://once.example.test/']);
+        parsed.length = 0;
+        const secret = 'https://user:secret@once.example.test/a';
+        expect(np.extractUrlParts(secret)).toEqual({ domain: 'once.example.test', path: '/a' });
+        expect(np.extractUrlParts(secret)).toEqual({ domain: 'once.example.test', path: '/a' });
+        expect(parsed).toEqual([secret, secret]);
+        // Longer than a host name can be: parsed whole, every time.
+        const long = 'https://' + 'a'.repeat(300) + '.example.test/a';
+        np.extractUrlParts(long);
+        np.extractUrlParts(long);
+        expect(parsed.slice(2)).toEqual([long, long]);
+        // An emptied list forgets the origins, on Clear as well as on removal.
+        parsed.length = 0;
+        np.forgetPlainUrlOrigins();
+        expect(np.extractUrlParts('https://once.example.test/c')).toEqual({ domain: 'once.example.test', path: '/c' });
+        expect(parsed).toEqual(['https://once.example.test/']);
+        for (const name of ['removeRowsFromState', 'detachStoredRowsForClearUndo']) {
+          const start = PANEL_SOURCE.indexOf('\n  function ' + name + '(');
+          expect(start).toBeGreaterThan(0);
+          expect(PANEL_SOURCE.slice(start, PANEL_SOURCE.indexOf('\n  }\n', start))).toContain('forgetPlainUrlOrigins();');
+        }
+      } finally {
+        global.URL = OriginalURL;
+      }
+    });
+
+    test('with more origins than are remembered', () => {
+      for (let index = 0; index < 5000; index += 1) {
+        const url = 'https://Host' + index + '.example.test:443/items/' + index + '?page=' + (index % 7);
+        expect(np.extractUrlParts(url)).toEqual({ domain: 'host' + index + '.example.test', path: '/items/' + index + '?page=' + (index % 7) });
+      }
+      expect(np.extractUrlParts('https://Host1.example.test:443/again')).toEqual({ domain: 'host1.example.test', path: '/again' });
+    });
   });
 });
 
