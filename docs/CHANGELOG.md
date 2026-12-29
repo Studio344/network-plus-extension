@@ -9,6 +9,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 ## v1.24.0 - 2026-12-29
 
 - ⚡ **Large HAR import** — Importing a large HAR is up to a third faster: an entry that arrives whole is read once instead of twice, and plain URLs are split without parsing each one.
+- ⚡ **Search in a large import** — Search across a very large imported HAR finishes about a third sooner: bodies left in the file are read on several threads while the list is searched.
 - 🐛 **Sign-in handshakes** — A proxy 407 or a Basic or Digest 401 that the same request then gets past is no longer named as a cause, as with Windows sign-in.
 - 🐛 **Sign-out redirects** — A redirect to the sign-out page of an identity provider is no longer read as an expired session.
 - 🐛 **Unanswered requests** — A long wait is named as a slow server only when an answer arrived.

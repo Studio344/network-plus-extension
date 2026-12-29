@@ -13113,6 +13113,18 @@ describe('fast paths of the list search', () => {
     expect(np.planArchiveSearchBatches([])).toEqual([]);
   });
 
+  test('archive batches are read by up to four workers, one per batch, leaving a core to the panel', () => {
+    expect(np.planArchiveSearchReaders(240, 8)).toBe(4);
+    expect(np.planArchiveSearchReaders(240, 4)).toBe(3);
+    expect(np.planArchiveSearchReaders(240, 2)).toBe(1);
+    expect(np.planArchiveSearchReaders(2, 16)).toBe(2);
+    expect(np.planArchiveSearchReaders(1, 16)).toBe(1);
+    // Without a core count, or without batches, one reader is planned.
+    for (const cores of [undefined, 0, 1, NaN]) expect(np.planArchiveSearchReaders(240, cores)).toBe(1);
+    expect(np.planArchiveSearchReaders(0, 8)).toBe(1);
+    expect(np.planArchiveSearchReaders(240, 4.5)).toBe(3);
+  });
+
   test('the worker answers per entry and hands encoded, absent and broken bodies back', async () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'payload-search.js'), 'utf8');
     const { Blob: NodeBlob } = require('node:buffer'); // tests/setup.js mocks the global one
