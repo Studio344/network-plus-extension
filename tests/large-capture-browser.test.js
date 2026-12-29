@@ -420,10 +420,15 @@ browserTest(
       return filler + index;
     };
     const initScript = `
+      Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { get: () => 8 });
       window.__batches = 0;
+      window.__readers = new Set();
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (message, ...rest) {
-        if (message?.file) window.__batches += 1;
+        if (message?.file) {
+          window.__batches += 1;
+          window.__readers.add(this);
+        }
         return post.call(this, message, ...rest);
       };`;
     await withCapture({ entries: 1500, textOf: bodies, initScript }, async (inPage, page) => {
@@ -444,10 +449,83 @@ browserTest(
         );
       };
       expect(await search('needle')).toEqual(['2 matches', '']);
+      // The batches of one search are shared between workers. A worker that
+      // timed out is replaced, so there can be more of them than readers.
+      const { batches, readers } = await inPage('return { batches: window.__batches, readers: window.__readers.size }');
+      expect(batches).toBeGreaterThan(1);
+      expect(readers).toBeGreaterThanOrEqual(Math.min(4, batches));
       expect(await search('\u{1f44b} "needle" \\ done')).toEqual(['1 match', '']);
       expect(await search('absent-everywhere')).toEqual(['No matches', '']);
       expect(await inPage('return window.__batches')).toBeGreaterThan(0);
     });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+// A keyword typed and deleted again leaves the same search, but a reader that
+// got its answer in between has dropped a batch. The reader that was still
+// waiting must not finish the file as if every batch had been read.
+browserTest(
+  'archived bodies skipped while the keyword was briefly different are searched again',
+  async () => {
+    const filler = 'x'.repeat(30000);
+    const initScript = `
+      Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { get: () => 8 });
+      window.__held = [];
+      window.__answers = 0;
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        if (!message?.file || window.__held === null) return post.call(this, message, ...rest);
+        // The first batch of each reader waits for the test.
+        this.addEventListener('message', () => { window.__answers += 1; }, { once: true });
+        window.__held.push(() => post.call(this, message, ...rest));
+        return undefined;
+      };`;
+    // 90 MiB of bodies leave more batches in the file than there are readers.
+    await withCapture(
+      { entries: 3000, textOf: (index) => filler + ' needle ' + index, initScript },
+      async (inPage, page) => {
+        await inPage(`
+        document.getElementById('searchToggleBtn').click();
+        const input = document.querySelector('.search-keyword-input');
+        input.value = 'needle';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      `);
+        await waitFor(page, 'window.__held.length === 4');
+        const answered = await inPage(`
+        const input = document.querySelector('.search-keyword-input');
+        const type = (value) => {
+          input.value = value;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const held = window.__held;
+        window.__held = null;
+        type('needles');
+        for (const release of held.slice(1)) release();
+        // Typing again keeps the debounced search from starting meanwhile.
+        const deadline = performance.now() + 2000;
+        while (window.__answers < 3 && performance.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          type('needles');
+        }
+        const answers = window.__answers;
+        type('needle');
+        held[0]();
+        return answers;
+      `);
+        expect(answered).toBe(3);
+        await delay(600);
+        await waitFor(
+          page,
+          `!document.getElementById('searchPanelNotice').textContent.includes('Searching') && document.getElementById('searchCount').textContent !== '\u2026'`,
+        );
+        expect(
+          await inPage(
+            `return [document.getElementById('searchCount').textContent, document.getElementById('searchPanelNotice').textContent]`,
+          ),
+        ).toEqual(['3000 matches', '']);
+      },
+    );
   },
   TEST_TIMEOUT_MS,
 );

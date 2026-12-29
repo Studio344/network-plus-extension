@@ -5896,6 +5896,20 @@ const _NetworkPlus = (function () {
     return batches;
   }
 
+  const ARCHIVE_SEARCH_MAX_READERS = 4;
+
+  // How many workers read the batches of one archive at a time: never more
+  // than there are batches, and one core is left to the panel.
+  /**
+   * @param {number} batchCount
+   * @param {number | undefined} cores
+   * @returns {number}
+   */
+  function planArchiveSearchReaders(batchCount, cores) {
+    const spare = typeof cores === 'number' && cores > 1 ? Math.floor(cores) - 1 : 1;
+    return Math.max(1, Math.min(ARCHIVE_SEARCH_MAX_READERS, batchCount, spare));
+  }
+
   /**
    * @param {unknown} hit
    * @returns {hit is NetworkPlus.PayloadSearchHit}
@@ -22950,17 +22964,20 @@ const _NetworkPlus = (function () {
     if (!rows.length) return;
     const options = { ...srch.options };
     const rules = queries.filter(Boolean).map(query => compileSearchQuery(query, options).regex);
+    const optionsKey = JSON.stringify(options);
     const current = () => srch.fullResponses === job && !job.controller.signal.aborted &&
       srch.scope.resBody && srch.keywords.every((kw, i) =>
         (isApplicableSearchKeyword(kw, srch.options) ? kw.query : '') === queries[i]) &&
-      srch.keywords.length === queries.length && JSON.stringify(srch.options) === JSON.stringify(options);
+      srch.keywords.length === queries.length && JSON.stringify(srch.options) === optionsKey;
     job.running = true;
     // Batch archive lookups by File. Re-reading from byte zero per request is
     // quadratic for large captures, especially when the body cache has evicted rows.
     const run = async () => {
       const search = createPayloadSearcher(job.controller.signal);
-      const applyResult = (row, result, reason) => {
-        if (!current() || row._retentionDisposed) return;
+      const searchers = [search];
+      // Only for a row of a search that current() has just confirmed.
+      const recordResult = (row, result, reason) => {
+        if (row._retentionDisposed) return;
         job.attempted.add(row);
         if (!result) {
           job.reasons.set(row, reason || 'missing');
@@ -22968,13 +22985,18 @@ const _NetworkPlus = (function () {
         }
         job.searched.add(row);
         let index = 0;
-        const matches = new Set();
+        let matches = null;
         for (let i = 0; i < queries.length; i++) {
-          if (queries[i] && result[index++]) matches.add(i);
+          if (!queries[i] || !result[index++]) continue;
+          if (!matches) matches = new Set();
+          matches.add(i);
         }
-        if (matches.size) job.matches.set(row, matches);
+        if (matches) job.matches.set(row, matches);
       };
-      const scan = async (row, payload) => {
+      const applyResult = (row, result, reason) => {
+        if (current()) recordResult(row, result, reason);
+      };
+      const scan = async (row, payload, searcher = search) => {
         if (!current() || row._retentionDisposed) return;
         try {
           if (row._mirrorSearchResponse && !row._responseSearchSource && !payload) {
@@ -22988,7 +23010,7 @@ const _NetworkPlus = (function () {
             applyResult(row, null, reason);
             return;
           }
-          const result = await search.scanWithStatus(text, rules);
+          const result = await searcher.scanWithStatus(text, rules);
           applyResult(row, result.results, result.reason);
         } catch (_error) {
           applyResult(row, null, 'failed');
@@ -23018,22 +23040,50 @@ const _NetworkPlus = (function () {
                 await scan(row, { content: entry.response.content?.text, encoding: entry.response.content?.encoding });
               }
             } else if (group.every((row) => isHarByteRange(row._responseSearchSource.byteRange?.(), file.size))) {
-              for (const batch of planArchiveSearchBatches(group)) {
-                if (!current()) return;
-                const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
-                const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
-                  ? await search.scanArchive(file, batch.map((item) => item.range), rules)
-                  : null;
-                for (let i = 0; i < batch.length; i++) {
-                  if (!current()) return;
-                  const { row } = batch[i];
-                  const answer = answers?.[i];
-                  if (Array.isArray(answer)) applyResult(row, answer);
-                  // An encoded body needs the row's charset, so it comes back
-                  // to be decoded here. Without an answer the row is read alone.
-                  else await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined);
+              // Each reader takes the next batch on its own worker, so the
+              // file is read on several threads while this one applies the
+              // answers. A row's answer does not depend on the order.
+              const batches = planArchiveSearchBatches(group);
+              let next = 0;
+              let failure = null;
+              // A keyword typed and deleted again leaves this search current,
+              // but a reader that looked in between has dropped its batch.
+              // Once one has, every reader stops and the rows are read again.
+              let stale = false;
+              const isLive = () => {
+                if (!stale && !current()) stale = true;
+                return !stale;
+              };
+              const readBatches = (searcher) => (async () => {
+                while (!failure && next < batches.length && isLive()) {
+                  const batch = batches[next++];
+                  const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
+                  const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
+                    ? await searcher.scanArchive(file, batch.map((item) => item.range), rules)
+                    : null;
+                  // The search can only change while this waits.
+                  let live = isLive();
+                  for (let i = 0; live && i < batch.length; i++) {
+                    const { row } = batch[i];
+                    const answer = answers?.[i];
+                    if (Array.isArray(answer)) recordResult(row, answer);
+                    else {
+                      // An encoded body needs the row's charset, so it comes back
+                      // to be decoded here. Without an answer the row is read alone.
+                      await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined, searcher);
+                      live = isLive();
+                    }
+                  }
                 }
-              }
+              })().catch((error) => {
+                // The other readers stop at their next batch.
+                failure = failure || { error };
+              });
+              const readerCount = planArchiveSearchReaders(batches.length, globalThis.navigator?.hardwareConcurrency);
+              while (searchers.length < readerCount) searchers.push(createPayloadSearcher(job.controller.signal));
+              await Promise.all(searchers.slice(0, readerCount).map(readBatches));
+              if (failure) throw failure.error;
+              if (stale || !current()) return;
             } else {
               const wanted = new Map(group.map(row => [row._responseSearchSource.index, row]));
               const queued = [];
@@ -23069,7 +23119,7 @@ const _NetworkPlus = (function () {
           for (const row of group) job.attempted.add(row);
         }
       } finally {
-        search.close();
+        for (const searcher of searchers) searcher.close();
         job.running = false;
         if (current()) refreshSearchForChangedRows(rows);
       }
@@ -23078,7 +23128,7 @@ const _NetworkPlus = (function () {
   }
 
   const SEARCH_SLICE_MIN_ROWS = 20000;
-  const SEARCH_SLICE_MS = 24;
+  const SEARCH_SLICE_MS = 8;
 
   function needsSlicedSearch() {
     return state.rows.length > SEARCH_SLICE_MIN_ROWS &&
@@ -23091,6 +23141,9 @@ const _NetworkPlus = (function () {
   // changed since. Returns false when a later search replaced this one.
   async function prepareSearchAnswers(isCurrent) {
     const srch = state.search;
+    // The bodies kept in the archive are read off this thread, so that read
+    // starts now and runs beside the slices instead of after them.
+    syncFullResponseSearch(srch);
     const queries = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options)).map((kw) => kw.query);
     const matcher = createSearchMatcher(srch.matchMemo, { ...srch.scope }, { ...srch.options }, queries);
     const rows = state.rows;
@@ -24534,18 +24587,20 @@ const _NetworkPlus = (function () {
     // Every painted match is out of date once the search gives up.
     if (!hadFailed && hasSearchFailed()) return -1;
     const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
-    const candidates = new Set([...changedRows, ...search.repaintCandidates]);
-    search.repaintCandidates.clear();
     const restricted = search.matchesOnly && hasActiveSearchKeywords(search.keywords, search.options);
     const listed = restricted ? new Set(state.filteredRows) : null;
-    const isShown = (row) => !!document.getElementById('request-row-' + row.id);
-    const windowedRows = listed && gridWindow && candidates.size > 0 ? new Set(gridWindow.rows) : null;
-    // Only a painted row can be out of date, and a windowed list paints few.
-    if (gridWindow && !listed) {
-      for (const row of Array.from(candidates)) {
-        if (!gridWindow.elements.has(row)) candidates.delete(row);
+    // Only a painted row can be out of date, and a windowed list paints few:
+    // the rest are left out here, since a full body search names every row.
+    const paintedRows = gridWindow && !listed ? gridWindow.elements : null;
+    const candidates = new Set();
+    for (const rows of [changedRows, search.repaintCandidates]) {
+      for (const row of rows) {
+        if (!paintedRows || paintedRows.has(row)) candidates.add(row);
       }
     }
+    search.repaintCandidates.clear();
+    const isShown = (row) => !!document.getElementById('request-row-' + row.id);
+    const windowedRows = listed && gridWindow && candidates.size > 0 ? new Set(gridWindow.rows) : null;
     const repaint = new Set();
     for (const row of candidates) {
       const painted = isShown(row);
@@ -34438,6 +34493,7 @@ const _NetworkPlus = (function () {
     getGridScroll,
     planGridWindow,
     planArchiveSearchBatches,
+    planArchiveSearchReaders,
     createImportPool,
     estimateImportedRowBytes,
     getImportMemoryBudget,
