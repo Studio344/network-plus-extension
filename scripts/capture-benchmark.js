@@ -6,11 +6,17 @@
 //   node scripts/capture-benchmark.js [--entries <n>] [--entry-bytes <n>]
 //                                     [--panel <dir>] [--work <dir>]
 //                                     [--timeout <seconds>] [--json]
+//                                     [--profile <step>]
 //
 // The capture is generated from the entry index alone, holds no real traffic
 // and is written to --work (artifacts/capture-benchmark, which Git ignores).
 // A file with the same shape is reused, so two panels are compared on the same
 // bytes: point --panel at another checkout to measure it.
+//
+// --profile samples the CPU during one step (import, scroll, select, search or
+// sort), lists the functions with the most time of their own and writes the
+// profile beside the capture, for the Performance panel. Sampling slows the
+// step down: compare timings from runs without it.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -21,6 +27,8 @@ const DEFAULTS = { entries: 100000, 'entry-bytes': 1000, timeout: 120 };
 const NEEDLE = 'bench-needle';
 const NEEDLE_EVERY = 1000;
 const SCROLL_STEPS = 60;
+const PROFILE_TOP = 15;
+const PROFILE_STEPS = ['import', 'scroll', 'select', 'search', 'sort'];
 const START_EPOCH = Date.parse('2026-01-15T12:00:00.000Z');
 const WRITE_BATCH_CHARS = 4 * 1024 * 1024;
 
@@ -193,6 +201,34 @@ const PAGE_STEPS = {
   })`,
 };
 
+// Time each function spent in its own code, summed over the places it was
+// called from. Samples are attributed to the node they were taken in.
+function summarizeProfile(profile, top = PROFILE_TOP) {
+  const names = new Map();
+  for (const node of profile.nodes) {
+    const { functionName, url, lineNumber } = node.callFrame;
+    const file = url ? url.slice(url.lastIndexOf('/') + 1) : '';
+    names.set(
+      node.id,
+      file ? `${functionName || '(anonymous)'} ${file}:${lineNumber + 1}` : functionName || '(native)',
+    );
+  }
+  const selfMs = new Map();
+  let totalMs = 0;
+  profile.samples.forEach((id, index) => {
+    const name = names.get(id);
+    const ms = Math.max(0, profile.timeDeltas[index] || 0) / 1000;
+    if (name === '(idle)' || name === '(program)' || name === '(root)') return;
+    selfMs.set(name, (selfMs.get(name) || 0) + ms);
+    totalMs += ms;
+  });
+  const functions = [...selfMs]
+    .map(([name, ms]) => ({ name, selfMs: ms }))
+    .sort((a, b) => b.selfMs - a.selfMs || a.name.localeCompare(b.name))
+    .slice(0, top);
+  return { totalMs, functions };
+}
+
 async function runBenchmark(options) {
   const harness = require('../tests/helpers/browser-harness.js');
   const executable = harness.findBrowserExecutable();
@@ -244,7 +280,18 @@ async function runBenchmark(options) {
     await send('DOM.setFileInputFiles', { nodeId, files: [file] });
     result.heapBeforeBytes = await measureHeap();
     for (const step of ['import', 'dom', 'scroll', 'select', 'search', 'sort']) {
+      const profiled = step === options.profile;
+      if (profiled) {
+        await send('Profiler.enable');
+        await send('Profiler.start');
+      }
       result.steps[step] = await evaluate(PAGE_STEPS[step]);
+      if (profiled) {
+        const { profile } = await send('Profiler.stop');
+        const profileFile = file.replace(/\.har$/, `-${step}.cpuprofile`);
+        fs.writeFileSync(profileFile, JSON.stringify(profile));
+        result.profile = { step, file: path.relative(process.cwd(), profileFile), ...summarizeProfile(profile) };
+      }
       if (step !== 'import') continue;
       if (!result.steps.import.status.startsWith('Imported')) {
         result.failed = 'import: ' + result.steps.import.status;
@@ -285,6 +332,10 @@ function formatReport(result) {
   lines.push(
     `Heap:    start ${mib(result.heapBeforeBytes)}  after import ${mib(result.heapAfterImportBytes)}  after search ${mib(result.heapAfterSearchBytes)}`,
   );
+  if (result.profile) {
+    lines.push(`Profile: ${result.profile.step}, ${ms(result.profile.totalMs)} of script (${result.profile.file})`);
+    for (const { name, selfMs } of result.profile.functions) lines.push(`  ${ms(selfMs).padStart(8)}  ${name}`);
+  }
   if (result.failed) lines.push('FAILED:  ' + result.failed);
   return lines.join('\n');
 }
@@ -295,6 +346,7 @@ function parseArguments(argv) {
     panel: ROOT,
     work: path.join(ROOT, 'artifacts', 'capture-benchmark'),
     json: false,
+    profile: '',
   };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -306,12 +358,15 @@ function parseArguments(argv) {
     const value = argv[index + 1];
     if (!flag.startsWith('--') || value === undefined || !Object.hasOwn(options, name)) {
       throw new Error(
-        'Usage: capture-benchmark.js [--entries <n>] [--entry-bytes <n>] [--panel <dir>] [--work <dir>] [--timeout <seconds>] [--json]',
+        'Usage: capture-benchmark.js [--entries <n>] [--entry-bytes <n>] [--panel <dir>] [--work <dir>] [--timeout <seconds>] [--json] [--profile <step>]',
       );
     }
     index += 1;
     if (name === 'panel' || name === 'work') options[name] = path.resolve(value);
-    else {
+    else if (name === 'profile') {
+      if (!PROFILE_STEPS.includes(value)) throw new Error('--profile needs one of: ' + PROFILE_STEPS.join(', ') + '.');
+      options.profile = value;
+    } else {
       const number = Number(value);
       if (!Number.isInteger(number) || number <= 0) throw new Error(flag + ' needs a positive integer.');
       options[name] = number;
@@ -331,5 +386,5 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 } else {
-  module.exports = { buildEntry, formatReport, parseArguments, NEEDLE, NEEDLE_EVERY };
+  module.exports = { buildEntry, formatReport, parseArguments, summarizeProfile, NEEDLE, NEEDLE_EVERY };
 }

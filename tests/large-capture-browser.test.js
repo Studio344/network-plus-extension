@@ -74,12 +74,13 @@ function buildEntry(index, text) {
   };
 }
 
-function captureFile(directory, count, textOf = (index) => 'body ' + index, postOf = () => null) {
+function captureFile(directory, count, textOf = (index) => 'body ' + index, postOf = () => null, urlOf = null) {
   const file = path.join(directory, 'capture.har');
   const entries = Array.from({ length: count }, (_, index) => {
     const entry = buildEntry(index, textOf(index));
     const text = postOf(index);
     if (text) entry.request.postData = { mimeType: 'text/plain', text };
+    if (urlOf) entry.request.url = urlOf(index);
     return entry;
   });
   fs.writeFileSync(file, JSON.stringify({ log: { version: '1.2', entries } }));
@@ -114,7 +115,7 @@ async function withCapture(options, run) {
   try {
     const file = options.live
       ? null
-      : captureFile(directory, options.entries || ENTRIES, options.textOf, options.postOf);
+      : captureFile(directory, options.entries || ENTRIES, options.textOf, options.postOf, options.urlOf);
     page = await launchPanelPage({
       executable: browserExecutable,
       query: options.live ? '' : '?view=offline',
@@ -634,6 +635,88 @@ browserTest(
         return visited;
       `);
       expect(new Set(visited).size).toBe(11);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+// Plain http(s) URLs are split into Domain and Path without parsing each one.
+// The browser's own URL stays the reference, for those and for every URL that
+// it rewrites or rejects.
+browserTest(
+  'imported rows show the domain and path that URL reports',
+  async () => {
+    const origins = [
+      'https://plain.example.test',
+      'http://plain.example.test',
+      'https://UPPER.Example.Test',
+      'https://default.example.test:443',
+      'http://default.example.test:80',
+      'https://port.example.test:8443',
+      'https://user:secret@login.example.test',
+      'https://[::1]:3000',
+      'https://127.1',
+      'https://xn--r8jz45g.example.test',
+      'https://\u4f8b\u3048.example.test',
+      'https://ex%61mple.test',
+      'https://dotted.example.test.',
+      'https://under_score.example.test',
+    ];
+    const rests = [
+      '/',
+      '/items/42',
+      '/a/b.json?x=1&y=two',
+      '/a//b',
+      '/~user/file-name_1.v2',
+      '/a?',
+      '/a??',
+      '/?q=%20a+b%2F',
+      '/a/./b',
+      '/a/../b',
+      '/.well-known/x',
+      '/a/%2e/b',
+      '/a/%2E%2E/b',
+      '/a%20b',
+      '/%41%7e%7E',
+      '/a b',
+      "/a'b",
+      "/a?q='x'",
+      '/a?q="x"',
+      '/a?q=<x>',
+      '/a#frag',
+      '/a\\b',
+      '/\u65e5\u672c?q=\u96ea',
+      '/a;p=1',
+      '/a:b@c',
+      '/a!$&()*+,=',
+      '/a?x=!$()*,:;@',
+      '/a?x=[1]{2}|^`',
+      '/a|b^c[d]{e}`f',
+      '/%',
+      '/a?%zz',
+      '',
+      '?x=1',
+    ];
+    const urls = ['not a url', 'data:text/plain,hello', 'blob:https://plain.example.test/5d76341a', 'about:blank'];
+    for (const origin of origins) for (const rest of rests) urls.push(origin + rest);
+    await withCapture({ entries: urls.length, urlOf: (index) => urls[index] }, async (inPage) => {
+      const rows = await inPage(`
+        const urls = ${JSON.stringify(urls)};
+        const cell = (row, column) => row.querySelector('td[data-col-id="' + column + '"]').textContent;
+        return __t.rows().map((row) => {
+          const url = urls[Number(row.dataset.rowId) - 1];
+          let expected;
+          try {
+            const parsed = new URL(url);
+            expected = { domain: parsed.host || parsed.protocol, path: parsed.pathname + parsed.search };
+          } catch (_error) {
+            expected = { domain: '', path: url };
+          }
+          return { url, shown: { domain: cell(row, 'domain'), path: cell(row, 'path') }, expected };
+        });
+      `);
+      expect(rows).toHaveLength(urls.length);
+      for (const row of rows) expect({ url: row.url, ...row.shown }).toEqual({ url: row.url, ...row.expected });
     });
   },
   TEST_TIMEOUT_MS,

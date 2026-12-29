@@ -5,7 +5,7 @@ const { findBrowserExecutable, launchPanelPage, evaluate, delay } = require('./h
 const browserExecutable = findBrowserExecutable();
 const runningInCi = process.env.GITHUB_ACTIONS === 'true' || Boolean(process.env.CI && process.env.CI.toLowerCase() !== 'false');
 if (!browserExecutable && runningInCi) throw new Error('Import localization browser tests require Chrome or Edge in CI.');
-const browserTest = browserExecutable ? test : test.skip;
+const browserTest = browserExecutable ? test.concurrent : test.skip;
 
 async function waitFor(page, expression) {
   const deadline = Date.now() + 5000;

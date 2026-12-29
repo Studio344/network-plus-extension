@@ -23,7 +23,7 @@ const EXPECTED_SUPPORT_URL = 'https://github.com/Studio344/network-plus-extensio
 const EXPECTED_PRIVACY_URL = 'https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md';
 const EXPECTED_REPOSITORY_URL = 'git+https://github.com/Studio344/network-plus-extension.git';
 const EXPECTED_CSP = "script-src 'self'; object-src 'self'";
-const EXPECTED_RELEASE_SHA256 = '34f23f4ae745ec20b6daf496d078f8ee7d5449677559d109dcdb9b317de50580';
+const EXPECTED_RELEASE_SHA256 = '4199bd27b203f9c8212280df8ebf300fa14af6386733ffdc5b8669a4ddbaec5d';
 const EXPECTED_PERMISSION_JUSTIFICATION =
   'Stores the user-selected System, Dark, or Light theme, the language for explanatory text (System, English, or Japanese), and boolean search preferences (scope checkboxes, case / whole-word / regular-expression options, and the Matches only state) in `chrome.storage.local` so these settings persist between DevTools sessions. This permission is not used to store search keyword text, captured URLs, headers, request bodies, response bodies, cookies, or request records.';
 const EXPECTED_SEARCH_TERMS = Object.freeze([
