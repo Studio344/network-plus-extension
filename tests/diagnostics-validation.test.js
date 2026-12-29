@@ -106,6 +106,9 @@ const UNEXPLAINED_FAILURES = [
   'missed: failure on an origin the server allows',
   'missed: failure on a server that allows every origin',
 ];
+// The price of leaving the steps of a sign-in unnamed: a rejected password
+// that the next try corrects looks like one more step.
+const WRONG_PASSWORD = 'missed: wrong Basic password, then the right one';
 // The page redirect of a first visit and of an expired session look the same.
 const FIRST_VISIT = 'wrong-possible: first visit of a signed-out user -> auth-redirect';
 const NO_ANSWER = [
@@ -119,9 +122,10 @@ const KNOWN_MISTAKES = {
     'missed: wildcard answer to a request with cookies',
     'missed: request whose preflight failed',
     ...UNEXPLAINED_FAILURES,
+    WRONG_PASSWORD,
     ...NO_ANSWER,
   ],
-  saz: [FIRST_VISIT],
+  saz: [WRONG_PASSWORD, FIRST_VISIT],
   // Sanitizing removes origins, challenge schemes, request headers that are
   // no settings, server names and the reason after an error code, and with
   // them the evidence of some rules.
@@ -137,7 +141,7 @@ const KNOWN_MISTAKES = {
     ...UNEXPLAINED_FAILURES,
     'wrong-possible: block page of a filtering proxy -> access-denied',
     'missed: API call with an expired token, retried after a refresh',
-    'missed: wrong Basic password, then the right one',
+    WRONG_PASSWORD,
     'wrong-possible: expired session of a script call in a HAR without resource types -> auth-redirect',
     ...NO_ANSWER,
   ],

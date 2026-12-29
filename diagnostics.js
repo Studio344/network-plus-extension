@@ -101,11 +101,9 @@
   const SIGN_IN_PATH_PATTERN = /\/(?:login|log-in|logon|signin|sign-in|sso|saml2?|adfs|oauth2?|authorize|auth)(?:[/.]|$)/i;
   const SIGN_OUT_PATH_PATTERN = /\/(?:logout|log-out|logoff|signout|sign-out|signoff)(?:[/.]|$)/i;
   const LONG_POLL_PATTERN = /long-?poll|\/(?:poll|polling|comet|signalr|subscribe|events)(?:[/.?]|$)/i;
-  // Schemes a browser answers by itself after a 401 or 407 asked for them.
-  // Windows authentication may ask twice, and a redacted challenge may be one
-  // of its steps. Basic and Digest ask once.
-  const TWO_STEP_SCHEME_PATTERN = /\b(?:negotiate|ntlm|redacted)\b/i;
-  const ONE_STEP_SCHEME_PATTERN = /(?:^|,\s*)(?:basic|digest)\b/i;
+  // Schemes a browser answers by itself after a 401 or 407 asked for them. A
+  // redacted challenge may be one, so it counts.
+  const HANDSHAKE_SCHEME_PATTERN = /(?:^|,\s*)(?:basic|digest)\b|\b(?:negotiate|ntlm|redacted)\b/i;
 
   const SLOW_DNS_MS = 1000;
   const SLOW_CONNECT_MS = 3000;
@@ -244,17 +242,15 @@
   // Basic and Digest once: the client learns from the challenge what to send.
   // A proxy asks the same way with 407, and has let the request through once
   // any other answer follows. A missing or other challenge is no handshake.
+  // A wrong password that the next try corrects looks the same and stays
+  // unnamed: requests that run side by side each get a challenge of their own.
   function isAuthenticationHandshake(row, status, context) {
     const proxy = status === 407;
     const challenges = getHeaders(row.responseHeaders, proxy ? 'proxy-authenticate' : 'www-authenticate');
-    const twoSteps = challenges.some((value) => TWO_STEP_SCHEME_PATTERN.test(value));
-    if (!twoSteps && !challenges.some((value) => ONE_STEP_SCHEME_PATTERN.test(value))) return false;
-    const rows = context.getEndpointRows(row).filter((other) => other !== row);
-    // A second Basic or Digest challenge rejects what the first one was sent.
-    if (!twoSteps && rows.some((other) => getStatus(other) === status && isSoonAfter(other, row))) return false;
-    return rows.some((other) => {
+    if (!challenges.some((value) => HANDSHAKE_SCHEME_PATTERN.test(value))) return false;
+    return context.getEndpointRows(row).some((other) => {
       const answer = getStatus(other);
-      return (proxy ? answer && answer !== 407 : answer >= 200 && answer < 400) && isSoonAfter(row, other);
+      return other !== row && (proxy ? answer && answer !== 407 : answer >= 200 && answer < 400) && isSoonAfter(row, other);
     });
   }
 

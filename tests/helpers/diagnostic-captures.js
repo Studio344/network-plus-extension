@@ -195,14 +195,6 @@ const POSITIVE_CAPTURES = [
     // The scheme is redacted, so this may be a Windows authentication step.
     expectedSanitized: [[], []],
   },
-  {
-    name: 'wrong Basic password, then the right one',
-    entries: [0, 3000].map((offset) => entry({ at: offset, status: 401, responseHeaders: { 'WWW-Authenticate': 'Basic realm="site"' } }))
-      .concat(entry({ at: 6000 })),
-    expected: [[], ['auth-required'], []],
-    // The scheme is redacted, so the second challenge may be a Windows authentication step.
-    expectedSanitized: [[], [], []],
-  },
   one(
     'API sign-in redirect known only from its headers',
     entry({ status: 302, requestHeaders: { 'Sec-Fetch-Dest': 'empty' }, responseHeaders: { Location: '/account/login?next=%2Fapi' } }),
@@ -332,6 +324,12 @@ const NEGATIVE_CAPTURES = [
     name: 'Basic listed after another scheme',
     entries: [entry({ at: 0, status: 401, responseHeaders: { 'WWW-Authenticate': 'Bearer realm="api", Basic realm="site"' } }), entry({ at: 60 })],
     expected: [[], []],
+  },
+  {
+    name: 'Basic sign-ins side by side and one after another',
+    entries: [0, 3, 5000].map((offset) => entry({ at: offset, status: 401, responseHeaders: { 'WWW-Authenticate': 'Basic realm="site"' } }))
+      .concat([60, 70, 5060].map((offset) => entry({ at: offset }))),
+    expected: [[], [], [], [], [], []],
   },
   {
     name: 'Digest sign-in',
