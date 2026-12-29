@@ -105,6 +105,19 @@ const POSITIVE_CAPTURES = [
     ),
     expectedSanitized: [[]],
   },
+  {
+    ...one(
+      'CORS block for an origin written with a trailing slash',
+      failed('net::ERR_FAILED', {
+        status: 200,
+        url: API_URL,
+        requestHeaders: { Origin: ORIGIN },
+        responseHeaders: { 'Access-Control-Allow-Origin': ORIGIN + '/' },
+      }),
+      'cors-blocked',
+    ),
+    expectedSanitized: [[]],
+  },
   one(
     'server error that the browser reports as a CORS block',
     failed('net::ERR_FAILED', { status: 500, type: 'fetch', requestHeaders: { Origin: ORIGIN } }),
@@ -129,6 +142,8 @@ const POSITIVE_CAPTURES = [
   one('closed port', failed('net::ERR_CONNECTION_REFUSED'), 'connection-refused'),
   one('reset connection', failed('net::ERR_CONNECTION_RESET'), 'connection-dropped'),
   one('empty response', failed('net::ERR_EMPTY_RESPONSE'), 'connection-dropped'),
+  one('chunked body that never ended', failed('net::ERR_INCOMPLETE_CHUNKED_ENCODING', { status: 200 }), 'connection-dropped'),
+  one('body shorter than its Content-Length', failed('net::ERR_CONTENT_LENGTH_MISMATCH', { status: 200 }), 'connection-dropped'),
   one('Fiddler receive failure', entry({ status: 504, statusText: 'Fiddler - Receive Failure' }), 'connection-dropped'),
   one('Fiddler send failure', entry({ status: 504, statusText: 'Fiddler - Send Failure' }), 'connection-dropped'),
   one('Fiddler upstream proxy failure', entry({ status: 502, statusText: 'Fiddler - Gateway Connection Failed' }), 'proxy-connection'),
@@ -272,6 +287,65 @@ const NEGATIVE_CAPTURES = [
     ],
     expected: [[], [], []],
   },
+  {
+    name: 'proxy sign-in that succeeds',
+    entries: [
+      entry({ at: 0, status: 407, responseHeaders: { 'Proxy-Authenticate': 'Negotiate' } }),
+      entry({ at: 90, status: 407, responseHeaders: { 'Proxy-Authenticate': 'Negotiate' } }),
+      entry({ at: 200, status: 200 }),
+    ],
+    expected: [[], [], []],
+  },
+  {
+    name: 'proxy sign-in that succeeds for a tunnel',
+    entries: [
+      entry({ at: 0, method: 'CONNECT', url: 'api.example.test:443', status: 407, responseHeaders: { 'Proxy-Authenticate': 'NTLM' } }),
+      entry({ at: 90, method: 'CONNECT', url: 'api.example.test:443', status: 200 }),
+    ],
+    expected: [[], []],
+  },
+  {
+    name: 'preflight that the proxy first asked to sign in',
+    entries: [0, 90].map((offset) => entry({
+      at: offset,
+      method: 'OPTIONS',
+      status: offset ? 204 : 407,
+      requestHeaders: { Origin: ORIGIN, 'Access-Control-Request-Method': 'PUT' },
+      responseHeaders: offset ? {} : { 'Proxy-Authenticate': 'Negotiate' },
+    })),
+    expected: [[], []],
+  },
+  {
+    name: 'answer of the same millisecond that came first is no sign-in that succeeded',
+    entries: [entry({ at: 0, status: 200 }), entry({ at: 0, status: 407, responseHeaders: { 'Proxy-Authenticate': 'Basic realm="proxy"' } })],
+    expected: [[], ['proxy-authentication']],
+  },
+  {
+    name: 'Basic listed after another scheme',
+    entries: [entry({ at: 0, status: 401, responseHeaders: { 'WWW-Authenticate': 'Bearer realm="api", Basic realm="site"' } }), entry({ at: 60 })],
+    expected: [[], []],
+  },
+  {
+    name: 'Basic sign-ins side by side and one after another',
+    entries: [0, 3, 5000].map((offset) => entry({ at: offset, status: 401, responseHeaders: { 'WWW-Authenticate': 'Basic realm="site"' } }))
+      .concat([60, 70, 5060].map((offset) => entry({ at: offset }))),
+    expected: [[], [], [], [], [], []],
+  },
+  {
+    name: 'Digest sign-in',
+    entries: [entry({ at: 0, status: 401, responseHeaders: { 'WWW-Authenticate': 'Digest realm="site", nonce="sample"' } }), entry({ at: 60 })],
+    expected: [[], []],
+  },
+  {
+    name: 'Basic sign-in',
+    entries: [entry({ at: 0, status: 401, responseHeaders: { 'WWW-Authenticate': 'Basic realm="site"' } }), entry({ at: 60 })],
+    expected: [[], []],
+  },
+  one(
+    'sign-out sent on to the identity provider',
+    entry({ url: ORIGIN + '/api/session/end', status: 302, type: 'fetch', redirectURL: 'https://login.microsoftonline.com/common/oauth2/v2.0/logout' }),
+  ),
+  one('long wait of a request that got no answer', entry({ status: 0, time: 8000, timings: { wait: 7900 } })),
   {
     name: 'API polled three times after the session ended is no loop',
     entries: [0, 2000, 4000].map((offset) => entry({ at: offset, status: 302, type: 'fetch', redirectURL: SIGN_IN })),
