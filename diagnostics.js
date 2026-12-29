@@ -101,9 +101,11 @@
   const SIGN_IN_PATH_PATTERN = /\/(?:login|log-in|logon|signin|sign-in|sso|saml2?|adfs|oauth2?|authorize|auth)(?:[/.]|$)/i;
   const SIGN_OUT_PATH_PATTERN = /\/(?:logout|log-out|logoff|signout|sign-out|signoff)(?:[/.]|$)/i;
   const LONG_POLL_PATTERN = /long-?poll|\/(?:poll|polling|comet|signalr|subscribe|events)(?:[/.?]|$)/i;
-  // Schemes a browser answers by itself after the first 401 or 407 asked for
-  // them. A redacted challenge may be one, so it counts.
-  const HANDSHAKE_SCHEME_PATTERN = /^(?:basic|digest)\b|\b(?:negotiate|ntlm|redacted)\b/i;
+  // Schemes a browser answers by itself after a 401 or 407 asked for them.
+  // Windows authentication may ask twice, and a redacted challenge may be one
+  // of its steps. Basic and Digest ask once.
+  const TWO_STEP_SCHEME_PATTERN = /\b(?:negotiate|ntlm|redacted)\b/i;
+  const ONE_STEP_SCHEME_PATTERN = /(?:^|,\s*)(?:basic|digest)\b/i;
 
   const SLOW_DNS_MS = 1000;
   const SLOW_CONNECT_MS = 3000;
@@ -231,6 +233,13 @@
     return from._overviewUnknownStart || to._overviewUnknownStart ? NaN : to.clientStartEpoch - from.clientStartEpoch;
   }
 
+  // Whether one request came soon after another. Requests of the same
+  // millisecond, and sessions without timers, are told apart by their order.
+  function isSoonAfter(from, to) {
+    const delay = getDelay(from, to);
+    return Number.isNaN(delay) || delay === 0 ? to.id > from.id : delay > 0 && delay <= HANDSHAKE_WINDOW_MS;
+  }
+
   // Windows authentication answers 401 once or twice before it succeeds, and
   // Basic and Digest once: the client learns from the challenge what to send.
   // A proxy asks the same way with 407, and has let the request through once
@@ -238,12 +247,14 @@
   function isAuthenticationHandshake(row, status, context) {
     const proxy = status === 407;
     const challenges = getHeaders(row.responseHeaders, proxy ? 'proxy-authenticate' : 'www-authenticate');
-    if (!challenges.some((value) => HANDSHAKE_SCHEME_PATTERN.test(value))) return false;
-    return context.getEndpointRows(row).some((other) => {
+    const twoSteps = challenges.some((value) => TWO_STEP_SCHEME_PATTERN.test(value));
+    if (!twoSteps && !challenges.some((value) => ONE_STEP_SCHEME_PATTERN.test(value))) return false;
+    const rows = context.getEndpointRows(row).filter((other) => other !== row);
+    // A second Basic or Digest challenge rejects what the first one was sent.
+    if (!twoSteps && rows.some((other) => getStatus(other) === status && isSoonAfter(other, row))) return false;
+    return rows.some((other) => {
       const answer = getStatus(other);
-      if (other === row || (proxy ? !answer || answer === 407 : answer < 200 || answer >= 400)) return false;
-      const delay = getDelay(row, other);
-      return Number.isNaN(delay) ? other.id > row.id : delay >= 0 && delay <= HANDSHAKE_WINDOW_MS;
+      return (proxy ? answer && answer !== 407 : answer >= 200 && answer < 400) && isSoonAfter(row, other);
     });
   }
 
@@ -308,7 +319,9 @@
 
   function diagnoseStatus(row, status, context) {
     const intermediary = diagnoseIntermediary(row, status, context);
-    if (intermediary) return intermediary;
+    // A 407 says nothing about the server, so no later rule reads it: a
+    // preflight that the proxy first asked to sign in is no CORS failure.
+    if (intermediary || status === 407) return intermediary;
     // Browsers refuse a redirected preflight and one without a 2xx status.
     if (isPreflight(row) && (status >= 400 || REDIRECT_STATUSES.has(status))) {
       return finding('cors-preflight', 'cors', LIKELY, { status });

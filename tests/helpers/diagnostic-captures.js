@@ -195,6 +195,14 @@ const POSITIVE_CAPTURES = [
     // The scheme is redacted, so this may be a Windows authentication step.
     expectedSanitized: [[], []],
   },
+  {
+    name: 'wrong Basic password, then the right one',
+    entries: [0, 3000].map((offset) => entry({ at: offset, status: 401, responseHeaders: { 'WWW-Authenticate': 'Basic realm="site"' } }))
+      .concat(entry({ at: 6000 })),
+    expected: [[], ['auth-required'], []],
+    // The scheme is redacted, so the second challenge may be a Windows authentication step.
+    expectedSanitized: [[], [], []],
+  },
   one(
     'API sign-in redirect known only from its headers',
     entry({ status: 302, requestHeaders: { 'Sec-Fetch-Dest': 'empty' }, responseHeaders: { Location: '/account/login?next=%2Fapi' } }),
@@ -302,6 +310,27 @@ const NEGATIVE_CAPTURES = [
       entry({ at: 0, method: 'CONNECT', url: 'api.example.test:443', status: 407, responseHeaders: { 'Proxy-Authenticate': 'NTLM' } }),
       entry({ at: 90, method: 'CONNECT', url: 'api.example.test:443', status: 200 }),
     ],
+    expected: [[], []],
+  },
+  {
+    name: 'preflight that the proxy first asked to sign in',
+    entries: [0, 90].map((offset) => entry({
+      at: offset,
+      method: 'OPTIONS',
+      status: offset ? 204 : 407,
+      requestHeaders: { Origin: ORIGIN, 'Access-Control-Request-Method': 'PUT' },
+      responseHeaders: offset ? {} : { 'Proxy-Authenticate': 'Negotiate' },
+    })),
+    expected: [[], []],
+  },
+  {
+    name: 'answer of the same millisecond that came first is no sign-in that succeeded',
+    entries: [entry({ at: 0, status: 200 }), entry({ at: 0, status: 407, responseHeaders: { 'Proxy-Authenticate': 'Basic realm="proxy"' } })],
+    expected: [[], ['proxy-authentication']],
+  },
+  {
+    name: 'Basic listed after another scheme',
+    entries: [entry({ at: 0, status: 401, responseHeaders: { 'WWW-Authenticate': 'Bearer realm="api", Basic realm="site"' } }), entry({ at: 60 })],
     expected: [[], []],
   },
   {

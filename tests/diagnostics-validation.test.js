@@ -86,27 +86,45 @@ function report(title, { judged, result }) {
 
 // Every request the rules do not get right, by path. A rule change that moves
 // a request in or out of these lists has to change them here, in the open.
+//
+// The rules of 1.23.0 scored on this set, before they were corrected against
+// it (accuracy, false assertions): HAR 87.1%, 6.1%; SAZ 100.0%, 9.1%;
+// sanitized HAR 81.1%, 4.5%.
 const OUTSIDE_THE_RULES = [
   'missed: blocked by the content security policy of the page',
   'missed: response that could not be decoded',
   'missed: response that is not HTTP',
   'missed: unsafe port',
   'missed: error text of another browser',
+  'missed: failure with no code and no status',
+  'missed: free text in place of an error code',
+];
+// A failure the browser reports as net::ERR_FAILED, with nothing in the
+// headers that shows why.
+const UNEXPLAINED_FAILURES = [
+  'missed: failed same-origin POST',
+  'missed: failure on an origin the server allows',
+  'missed: failure on a server that allows every origin',
 ];
 // The page redirect of a first visit and of an expired session look the same.
 const FIRST_VISIT = 'wrong-possible: first visit of a signed-out user -> auth-redirect';
-const NO_ANSWER = 'missed: request that never got an answer and has no error';
+const NO_ANSWER = [
+  'missed: failed request in a HAR without error codes',
+  FIRST_VISIT,
+  'missed: request that never got an answer and has no error',
+];
 const KNOWN_MISTAKES = {
   har: [
     ...OUTSIDE_THE_RULES,
     'missed: wildcard answer to a request with cookies',
     'missed: request whose preflight failed',
-    FIRST_VISIT,
-    NO_ANSWER,
+    ...UNEXPLAINED_FAILURES,
+    ...NO_ANSWER,
   ],
   saz: [FIRST_VISIT],
-  // Sanitizing removes origins, challenge schemes, server names and the reason
-  // after an error code, and with them the evidence of some rules.
+  // Sanitizing removes origins, challenge schemes, request headers that are
+  // no settings, server names and the reason after an error code, and with
+  // them the evidence of some rules.
   sanitized: [
     'missed: cross-origin resource policy with its reason',
     ...OUTSIDE_THE_RULES,
@@ -116,10 +134,12 @@ const KNOWN_MISTAKES = {
     'missed: request from a sandboxed frame',
     'missed: wildcard answer to a request with cookies',
     'missed: request whose preflight failed',
+    ...UNEXPLAINED_FAILURES,
     'wrong-possible: block page of a filtering proxy -> access-denied',
     'missed: API call with an expired token, retried after a refresh',
-    FIRST_VISIT,
-    NO_ANSWER,
+    'missed: wrong Basic password, then the right one',
+    'wrong-possible: expired session of a script call in a HAR without resource types -> auth-redirect',
+    ...NO_ANSWER,
   ],
 };
 // The targets of the diagnosis engine. Each path has to meet both.

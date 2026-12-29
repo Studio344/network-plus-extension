@@ -11,6 +11,9 @@
  *   - 'other:<what>': the request has a cause that no rule can name, so the
  *     right answer is silence and silence still counts as a miss;
  *   - null: nothing is wrong with the request.
+ * A request that failed always has a cause, known or not, so it is never null
+ * unless the page or the user ended it on purpose. `also` lists a second cause
+ * that is as true as the first, for a request that is slow in two phases.
  * Requests without a `cause` key only set the scene and are not scored.
  */
 
@@ -106,8 +109,8 @@ const CASES = [
   confusing('error-code', 'navigation canceled by the next one', failed('net::ERR_ABORTED', null, { type: 'document', time: 120 })),
   confusing('error-code', 'download handed to the download manager', failed('net::ERR_ABORTED', null, { status: 200, type: 'document', time: 300 })),
   confusing('error-code', 'video range request that the player dropped', failed('net::ERR_ABORTED', null, { type: 'media', time: 15000, timings: { wait: 14900 } })),
-  confusing('error-code', 'failure with no code and no status', failed('net::ERR_FAILED', null)),
-  confusing('error-code', 'free text in place of an error code', failed('Request failed: see ERR_NAME_NOT_RESOLVED', null)),
+  confusing('error-code', 'failure with no code and no status', failed('net::ERR_FAILED', 'other:unknown')),
+  confusing('error-code', 'free text in place of an error code', failed('Request failed: see ERR_NAME_NOT_RESOLVED', 'other:unknown')),
   confusing('error-code', 'missing page that the browser reports as a failure', failed('net::ERR_HTTP_RESPONSE_CODE_FAILURE', null, { status: 404, type: 'document' })),
   problem('server-error', 'server error that the browser reports as a failure', failed('net::ERR_FAILED', 'server-error', { ...corsRequest, status: 500 })),
   problem('server-bad-gateway', 'empty error page of a gateway', failed('net::ERR_HTTP_RESPONSE_CODE_FAILURE', 'server-bad-gateway', { status: 502, type: 'document' })),
@@ -135,11 +138,11 @@ const CASES = [
   normal('cors-blocked', 'cross-origin call that the server allows',
     { ...corsRequest, cause: null, responseHeaders: { 'Access-Control-Allow-Origin': APP } }),
   confusing('cors-blocked', 'failed same-origin POST',
-    failed('net::ERR_FAILED', null, { method: 'POST', url: APP + '/api/items', type: 'fetch', status: 200, requestHeaders: { Origin: APP } })),
+    failed('net::ERR_FAILED', 'other:unknown', { method: 'POST', url: APP + '/api/items', type: 'fetch', status: 200, requestHeaders: { Origin: APP } })),
   confusing('cors-blocked', 'failure on an origin the server allows',
-    failed('net::ERR_FAILED', null, { ...corsRequest, status: 200, responseHeaders: { 'Access-Control-Allow-Origin': APP } })),
+    failed('net::ERR_FAILED', 'other:unknown', { ...corsRequest, status: 200, responseHeaders: { 'Access-Control-Allow-Origin': APP } })),
   confusing('cors-blocked', 'failure on a server that allows every origin',
-    failed('net::ERR_FAILED', null, { ...corsRequest, status: 200, responseHeaders: { 'Access-Control-Allow-Origin': '*' } })),
+    failed('net::ERR_FAILED', 'other:unknown', { ...corsRequest, status: 200, responseHeaders: { 'Access-Control-Allow-Origin': '*' } })),
   confusing('cors-preflight', 'OPTIONS probe that is no preflight', { method: 'OPTIONS', url: API + '/dav/', status: 405, cause: null }),
 
   // --- Proxies and other intermediaries. ---
@@ -165,6 +168,13 @@ const CASES = [
   confusing('proxy-authentication', 'proxy sign-in that succeeds for a tunnel',
     challenge(407, 'Negotiate', { method: 'CONNECT', url: 'api.example.test:443', at: 0, cause: null }),
     { method: 'CONNECT', url: 'api.example.test:443', status: 200, statusText: 'Connection Established', at: 70 }),
+  confusing('proxy-authentication', 'Basic proxy sign-in that succeeds',
+    challenge(407, 'Basic realm="proxy"', { at: 0, cause: null }), { at: 3000 }),
+  confusing('proxy-authentication', 'preflight that the proxy first asked to sign in',
+    preflight(407, { at: 0, cause: null, responseHeaders: { 'Proxy-Authenticate': 'Negotiate' } }), preflight(204, { at: 90, cause: null })),
+  // The proxy let the request through, and the answer after it has the cause.
+  problem('server-bad-gateway', 'bad gateway behind a proxy sign-in',
+    challenge(407, 'Negotiate', { at: 0, cause: null }), { status: 502, at: 90, cause: 'server-bad-gateway' }),
   confusing('proxy-response', 'success served through a caching proxy',
     { responseHeaders: { Via: '1.1 proxy.example.test (squid/5.7)', 'X-Cache': 'HIT from proxy.example.test' }, cause: null }),
   confusing('proxy-response', 'missing page served through a caching proxy',
@@ -194,7 +204,16 @@ const CASES = [
     challenge(401, 'Negotiate', { at: 0, cause: 'auth-required' }), challenge(401, 'Negotiate', { at: 90, cause: 'auth-required' })),
   problem('auth-required', 'rejected password',
     challenge(401, 'Basic realm="site"', { at: 0, cause: 'auth-required' }), challenge(401, 'Basic realm="site"', { at: 6000, cause: 'auth-required' })),
+  // The first 401 asks for the password; the second one rejects a wrong one.
+  problem('auth-required', 'wrong Basic password, then the right one',
+    challenge(401, 'Basic realm="site"', { at: 0, cause: null }), challenge(401, 'Basic realm="site"', { at: 3000, cause: 'auth-required' }), { at: 6000 }),
   problem('access-denied', 'missing permission', { status: 403, cause: 'access-denied' }),
+  problem('access-denied', 'request refused by a web application firewall', { method: 'POST', status: 403, responseHeaders: { Server: 'cloudflare' }, cause: 'access-denied' }),
+  confusing('rate-limited', 'success that carries rate-limit headers', { responseHeaders: { 'Retry-After': '0', 'X-RateLimit-Remaining': '1' }, cause: null }),
+  // A HAR of another tool: no resource type and no error code.
+  problem('auth-redirect-api', 'expired session of a script call in a HAR without resource types',
+    { status: 302, location: SIGN_IN, requestHeaders: { 'X-Requested-With': 'XMLHttpRequest' }, cause: 'auth-redirect-api' }),
+  problem('error-code', 'failed request in a HAR without error codes', { status: 0, cause: 'other:unknown', only: 'har' }),
   normal('status', 'success', { cause: null }),
   normal('status', 'created', { method: 'POST', status: 201, cause: null }),
   normal('status', 'no content', { method: 'DELETE', status: 204, cause: null }),
@@ -245,6 +264,8 @@ const CASES = [
       { url: APP + '/home', status: 302, type: 'document', location: SIGN_IN, at, cause: 'auth-redirect-loop' },
       { url: SIGN_IN, status: 302, type: 'document', location: APP + '/home', at: at + 500 },
     ])),
+  problem('auth-redirect', 'session that expires every half hour is no loop',
+    ...[0, 1800000, 3600000].map((at) => ({ url: APP + '/reports', status: 302, type: 'document', location: SIGN_IN, at, cause: 'auth-redirect' }))),
   // The same redirect as an expired session, and the rules cannot tell them apart.
   confusing('auth-redirect', 'first visit of a signed-out user', { url: APP + '/', status: 302, type: 'document', location: SIGN_IN, cause: null }),
   confusing('auth-redirect', 'return from the sign-in host', { url: SIGN_IN, status: 302, type: 'document', location: APP + '/signin-oidc', cause: null }),
@@ -266,7 +287,13 @@ const CASES = [
   problem('slow-server', 'slow server', { time: 9000, timings: { wait: 8800 }, cause: 'slow-server' }),
   problem('slow-server', 'report that takes a minute', { type: 'fetch', time: 60000, timings: { wait: 59500 }, cause: 'slow-server' }),
   problem('slow-server', 'slow answer that is not modified', { status: 304, time: 7000, timings: { wait: 6900 }, cause: 'slow-server' }),
-  problem('slow-dns', 'slow lookup and slow server', { time: 9000, timings: { dns: 1200, wait: 7000 }, cause: 'slow-dns' }),
+  problem('slow-server', 'slow lookup and slow server', { time: 9000, timings: { dns: 1200, wait: 7000 }, cause: 'slow-server', also: ['slow-dns'] }),
+  problem('slow-dns', 'lookup of exactly one second', { time: 1100, timings: { dns: 1000 }, cause: 'slow-dns' }),
+  problem('slow-connect', 'connection of exactly three seconds', { time: 3100, timings: { connect: 3000, ssl: 1500 }, cause: 'slow-connect' }),
+  problem('slow-server', 'wait of exactly five seconds', { time: 6000, timings: { wait: 5000 }, cause: 'slow-server' }),
+  confusing('slow-server', 'request that queued in the browser', { time: 9500, timings: { blocked: 9000, wait: 300 }, cause: null, only: 'har' }),
+  confusing('slow-server', 'WebSocket that stayed open',
+    { status: 101, type: 'websocket', url: 'wss://app.example.test/live', time: 120000, timings: { wait: 119000 }, cause: null, only: 'har' }),
   normal('slow-server', 'quick answer', { time: 120, timings: { wait: 100 }, cause: null }),
   confusing('slow-server', 'event stream', { type: 'eventsource', mimeType: 'text/event-stream', time: 90000, timings: { wait: 80000 }, cause: null }),
   confusing('slow-server', 'long poll', { type: 'xhr', url: APP + '/signalr/poll?transport=longPolling', time: 30000, timings: { wait: 29900 }, cause: null }),
@@ -392,7 +419,7 @@ function judge(testCase, findingsPerRequest) {
     const top = findingsPerRequest[index][0] || null;
     let verdict;
     if (!top) verdict = request.cause === null ? 'silent' : 'missed';
-    else if (top.id === request.cause) verdict = 'correct';
+    else if (top.id === request.cause || (request.also || []).includes(top.id)) verdict = 'correct';
     else verdict = top.confidence === 'likely' ? 'wrong-likely' : 'wrong-possible';
     return [{ name: testCase.name, rule: testCase.rule, kind: testCase.kind, cause: request.cause, top: top && top.id, verdict }];
   });
