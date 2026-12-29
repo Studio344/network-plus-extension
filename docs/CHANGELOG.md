@@ -13,6 +13,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - 🐛 **Sign-out redirects** — A redirect to the sign-out page of an identity provider is no longer read as an expired session.
 - 🐛 **Unanswered requests** — A long wait is named as a slow server only when an answer arrived.
 - 🐛 **Cut-off bodies and CORS** — A body that ended early is named as a dropped connection, and an allowed origin with a trailing slash as a CORS block.
+- 🔒 **Tokens under plain fields** — Sanitized output now redacts more one-case random tokens that fill a neutral JSON field or URL path segment, and all of a base64 secret split by + or /.
 
 ## v1.23.0 - 2026-12-28
 

@@ -3006,6 +3006,12 @@ const _NetworkPlus = (function () {
   ];
   const MIN_RARE_PAIRS = 3;
   const MIN_RARE_PAIR_RATE = 0.1;
+  // A token that is the whole of a value (see looksRandomToken): two rare
+  // pairs, or one beside another signal, settle it up to this length. A
+  // longer one shows two signals of its own, and words run together that
+  // long come by a second rare pair too easily.
+  const MIN_STANDALONE_RARE_PAIRS = 2;
+  const MAX_STANDALONE_TOKEN_LENGTH = 32;
 
   /**
    * @param {string} digits
@@ -3054,12 +3060,20 @@ const _NetworkPlus = (function () {
   // letters that words hardly pair and puts capitals where no word starts;
   // ResourceNotFound, rg-prod-12 or x-ms-request-id do none of that. Two
   // signals are required, so a single odd word stays readable.
+  //
+  // Where the text stands also counts. A status code, a name or a word in a
+  // sentence is written by someone, so the two signals are asked of it. The
+  // whole of a value that nothing calls a label (a field named data or ref,
+  // a segment of a URL path) is `standalone`: there, letters of one case
+  // that pair twice as words hardly do, or once beside another signal, are
+  // a generated token. Written words run together seldom show a rare pair.
   /**
    * @param {unknown} value
    * @param {boolean} [joined] The caller took separators out of `value`.
+   * @param {boolean} [standalone] `value` is the whole of a value that no key names as a label.
    * @returns {boolean}
    */
-  function looksRandomToken(value, joined) {
+  function looksRandomToken(value, joined, standalone) {
     const text = String(value == null ? '' : value);
     const length = text.length;
     if (length < MIN_RANDOM_SEGMENT_LENGTH || !/^[A-Za-z0-9]+$/.test(text)) return false;
@@ -3165,6 +3179,10 @@ const _NetworkPlus = (function () {
       const wordJoin = longestConsonantRun >= 5 && consonantRunsOfFour < 2;
       if (!wordJoin && usesLettersEvenly(text, letters)) signals += 1;
     }
+    if (signals < 2 && standalone && !joined && length <= MAX_STANDALONE_TOKEN_LENGTH &&
+        (lowers === 0 || lowers === letters)) {
+      return rarePairs >= MIN_STANDALONE_RARE_PAIRS || (signals === 1 && rarePairs >= 1);
+    }
     return signals >= 2;
   }
 
@@ -3193,11 +3211,13 @@ const _NetworkPlus = (function () {
   // text rarely carries a separator, a slug carries one every few letters.
   /**
    * @param {string} value
+   * @param {boolean} [standalone] See looksRandomToken. Only an unbroken token is judged that way.
    * @returns {boolean}
    */
-  function looksRandomUrlSafeToken(value) {
+  function looksRandomUrlSafeToken(value, standalone) {
     if (UUID_PATTERN.test(value)) return false;
     const pieces = value.split(/[-_]+/).filter(Boolean);
+    if (standalone && pieces.length === 1 && pieces[0] === value) return looksRandomToken(value, false, true);
     if (pieces.some((piece) => piece.length >= MIN_RANDOM_SEGMENT_LENGTH && looksRandomToken(piece))) return true;
     const joined = pieces.join('');
     if (joined.length < MIN_RANDOM_TOKEN_LENGTH || pieces.length < 2) return false;
@@ -3215,20 +3235,29 @@ const _NetworkPlus = (function () {
   function looksRandomBase64Token(value) {
     const body = value.replace(/=+$/, '');
     if (!/[+/]/.test(body)) return false;
-    return looksRandomToken(body.replace(/[+/]/g, ''), true);
+    if (looksRandomToken(body.replace(/[+/]/g, ''), true)) return true;
+    // One piece is a random token by itself and no piece is a written word
+    // (a route is api/v1/users/<token>): the pieces beside it are the rest of
+    // the same secret, and would stay readable if only that piece were taken.
+    const pieces = body.split(/[+/]+/).filter(Boolean);
+    return !pieces.some(isLabelWord) &&
+      pieces.some((piece) => piece.length >= MIN_RANDOM_TOKEN_LENGTH && looksRandomToken(piece));
   }
 
   // Replaces every secret-shaped span of `value` with the redaction marker.
   // 'strict' keeps to shapes that are unmistakable (a vendor prefix, a JWT, a
   // card number, an e-mail address) and is for values that are otherwise
   // meant to be kept, such as a request ID. 'standard' adds name=value pairs
-  // with a credential name and tokens that only look random.
+  // with a credential name and tokens that only look random. `standalone`
+  // says the caller holds the whole of a value that no key names as a label;
+  // a token that fills it is judged as looksRandomToken describes.
   /**
    * @param {unknown} value
    * @param {NetworkPlus.RedactionLevel} level
+   * @param {boolean} [standalone]
    * @returns {NetworkPlus.Redaction}
    */
-  function redactSecretText(value, level) {
+  function redactSecretText(value, level, standalone) {
     let text = String(value == null ? '' : value);
     let count = 0;
     if (text.length < 6) return /** @type {NetworkPlus.Redaction} */ ({ text, count });
@@ -3278,7 +3307,7 @@ const _NetworkPlus = (function () {
           if (DIAGNOSTIC_LABEL_PATTERN.test(before)) return match;
           if (REVISION_HASH_PATTERN.test(match) && REVISION_LABEL_PATTERN.test(before)) return match;
           if (POD_LABEL_PATTERN.test(before) && isPodName(match)) return match;
-          return looksRandomUrlSafeToken(match) ? mark() : match;
+          return looksRandomUrlSafeToken(match, standalone === true && match.length === whole.length) ? mark() : match;
         });
     }
     return /** @type {NetworkPlus.Redaction} */ ({ text, count });
@@ -3613,7 +3642,7 @@ const _NetworkPlus = (function () {
     }
     const identifier = HASHED_ASSET_SEGMENT_PATTERN.test(segment) ||
       isIdentifierPathSegment(segment, ancestors.map((word) => word.toLowerCase()));
-    const result = redactSecretText(segment, identifier ? 'strict' : 'standard');
+    const result = redactSecretText(segment, identifier ? 'strict' : 'standard', true);
     if (result.count === 0) return /** @type {NetworkPlus.SanitizedPath} */ ({ value: rawSegment, redacted: 0 });
     try {
       return /** @type {NetworkPlus.SanitizedPath} */ ({
@@ -4149,6 +4178,12 @@ const _NetworkPlus = (function () {
     'granttype',
   ]);
   const ERROR_PARENT_KEY_PATTERN = /^(?:error|errors|fault|problem|details|innererror|extensions|failure|failures)$/;
+  // Keys whose value is a label someone wrote: a status, a kind, a tag. A
+  // token under any other key is the whole of an unnamed value and is judged
+  // as `standalone` (see looksRandomToken). A key that ends in name is
+  // personal data and redacted before this is asked.
+  const LABEL_VALUE_KEY_PATTERN =
+    /(?:code|status|state|type|kind|reason|errors?|event|action|operation|method|mode|phase|stage|level|category|class|role|scope|feature|permission|severity|result|outcome|labels?|tags?)$/;
 
   // A MongoDB ObjectId under an id key: 24 hex digits that open with the
   // second it was created. A record identifier, kept like a UUID is.
@@ -4285,7 +4320,7 @@ const _NetworkPlus = (function () {
           isNamedIdentifierValue(normalizedKey, value)
         ? 'strict'
         : 'standard';
-      const result = redactSecretText(value, level);
+      const result = redactSecretText(value, level, !LABEL_VALUE_KEY_PATTERN.test(normalizedKey));
       redactedCount += result.count;
       return result.text;
     };
