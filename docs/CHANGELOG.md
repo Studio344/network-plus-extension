@@ -4,7 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- ⚡ **Test run time** — Run the real-browser test cases several at a time, cutting a full local `npm test` from about 7 minutes to about 3; nothing that ships has changed.
+- No changes have been recorded since v1.23.0.
 
 ## v1.23.0 - 2026-12-28
 
