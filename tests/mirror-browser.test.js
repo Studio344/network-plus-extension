@@ -22,7 +22,7 @@ if (!browserExecutable && runningInCi) {
       'Set EDGE_BIN or CHROME_BIN to an executable browser path.',
   );
 }
-const browserTest = browserExecutable ? test : test.skip;
+const browserTest = browserExecutable ? test.concurrent : test.skip;
 
 const MINI_HAR = JSON.stringify({
   log: {
