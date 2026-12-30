@@ -5902,13 +5902,16 @@ const _NetworkPlus = (function () {
     };
     // One answer per HAR entry range, or null when the batch has to be read
     // row by row: see scanArchive in payload-search.js.
-    const scanArchive = async (file, ranges, regexes) =>
-      (await ask({ file, ranges, rules: describeRules(regexes) })).results;
+    const scanArchive = async (file, ranges, rules, bodies = null) =>
+      (await ask({ file, ranges, rules, bodies })).results;
     const scan = async (...args) => (await scanWithStatus(...args)).results;
     return { scan, scanWithStatus, scanArchive, close };
   }
 
-  const ARCHIVE_SEARCH_BATCH_BYTES = 4 * 1024 * 1024;
+  // Each answer waits for a slice of the list search to end before the next
+  // batch is sent, so fewer and larger reads let the file be finished before
+  // the list is, and the list is then rendered once instead of twice.
+  const ARCHIVE_SEARCH_BATCH_BYTES = 8 * 1024 * 1024;
   const ARCHIVE_SEARCH_MAX_GAP_BYTES = 64 * 1024;
 
   // Groups rows whose HAR entries lie close together, so each group is read
@@ -5929,6 +5932,67 @@ const _NetworkPlus = (function () {
       batch.push(item);
     }
     return batches;
+  }
+
+  // What the worker is told about each keyword of an archive search. A query
+  // that is searched as written, in printable ASCII without a quote or a
+  // backslash, is also given as the needle to look for in the bytes of the
+  // file; it is exact when finding it is the whole rule.
+  /**
+   * @param {string[]} queries
+   * @param {Partial<NetworkPlus.SearchOptions>} options
+   * @returns {NetworkPlus.ArchiveSearchRule[]}
+   */
+  function planArchiveSearchRules(queries, options) {
+    return queries.map((query) => {
+      const { source, flags } = /** @type {RegExp} */ (compileSearchQuery(query, options).regex);
+      if (options.regex || !/^[\x20-\x7e]+$/.test(query) || /["\\]/.test(query)) return { source, flags };
+      return { source, flags, needle: query, exact: !options.wholeWord };
+    });
+  }
+
+  // The bodies the import located, for the worker: three numbers per row.
+  /**
+   * @param {NetworkPlus.ArchiveSearchItem[]} batch
+   * @returns {Uint32Array | null} null when the import located none of them.
+   */
+  function describeArchiveSearchBodies(batch) {
+    let bodies = null;
+    for (let i = 0; i < batch.length; i++) {
+      // A row evicted since the batches were planned has no source left.
+      const source = batch[i].row._responseSearchSource;
+      if (!source || !source.bodyKind) continue;
+      if (!bodies) bodies = new Uint32Array(batch.length * 3);
+      bodies[i * 3] = source.bodyOffset;
+      bodies[i * 3 + 1] = source.bodyLength;
+      bodies[i * 3 + 2] = source.bodyKind;
+    }
+    return bodies;
+  }
+
+  // The rows one search of the uncached response bodies has dealt with. A row
+  // of an imported archive carries the mark on its own source, which costs a
+  // field where a set costs an entry for each of a million rows; any other
+  // row is kept in a set.
+  /**
+   * @param {'attemptedBy' | 'searchedBy'} field
+   * @returns {NetworkPlus.RowMarks}
+   */
+  function createResponseSearchMarks(field) {
+    const mark = {};
+    /** @type {WeakSet<NetworkPlus.RequestRow>} */
+    const others = new WeakSet();
+    return {
+      has(row) {
+        const source = row._responseSearchSource;
+        return source ? source[field] === mark : others.has(row);
+      },
+      add(row) {
+        const source = row._responseSearchSource;
+        if (source) source[field] = mark;
+        else others.add(row);
+      },
+    };
   }
 
   const ARCHIVE_SEARCH_MAX_READERS = 4;
@@ -6658,6 +6722,25 @@ const _NetworkPlus = (function () {
     return data.log.entries;
   }
 
+  const HAR_BODY_VERBATIM = 1;
+  const HAR_BODY_ESCAPED = 2;
+
+  // Says how a response text can be searched in the bytes of its file, from
+  // what lies between the quotes of its JSON string: it is the text itself,
+  // or it holds only the escapes JSON.stringify writes, so that every other
+  // character still stands for itself. A \u escape or an escaped slash can
+  // spell any character, so that text is found by parsing its entry (0), and
+  // so is one the string does not account for, as with a repeated key.
+  /**
+   * @param {string} literal
+   * @param {string} parsed The text JSON.parse read for the same entry.
+   * @returns {0 | 1 | 2}
+   */
+  function classifyHarBodyLiteral(literal, parsed) {
+    if (!literal.includes('\\')) return literal.length === parsed.length ? HAR_BODY_VERBATIM : 0;
+    return literal.includes('\\u') || literal.includes('\\/') ? 0 : HAR_BODY_ESCAPED;
+  }
+
   /**
    * @param {AsyncIterable<Uint8Array> | Iterable<Uint8Array>} byteStream
    * @param {NetworkPlus.HarEntryHandler} onEntry
@@ -6785,8 +6868,9 @@ const _NetworkPlus = (function () {
         const byteEnd = offsetAt(index);
         /** @type {NetworkPlus.ByteRange | null} */
         const byteRange = entryByteStart == null || byteEnd == null ? null : [entryByteStart, byteEnd];
+        // Only an entry read whole says where its response text is.
         onEntry(
-          /** @type {NetworkPlus.HarEntrySource} */ (entry), entryChars - responseTextChars, entryNodes, byteRange
+          /** @type {NetworkPlus.HarEntrySource} */ (entry), entryChars - responseTextChars, entryNodes, byteRange, null
         );
         count += 1;
       }
@@ -6830,6 +6914,8 @@ const _NetworkPlus = (function () {
       let keyIsContent = false;
       let keyIsText = false;
       let textChars = 0;
+      // The opening quote of the response text, for the search (byteIndex).
+      let textStart = -1;
       let end = -1;
       wholeEntryKinds[1] = 1;
       while (position < length) {
@@ -6862,6 +6948,7 @@ const _NetworkPlus = (function () {
             }
           } else if (depth === 3 && inContent && keyIsText) {
             textChars = close - position + 1;
+            textStart = position;
             const limit = typeof responseTextLimit === 'function' ? responseTextLimit(count) : responseTextLimit;
             // The state machine leaves this text out and says so.
             if (textChars > limit) return false;
@@ -6876,10 +6963,12 @@ const _NetworkPlus = (function () {
               inResponse = true;
               keyIsContent = false;
               textChars = 0;
+              textStart = -1;
             } else if (depth === 2 && inResponse && keyIsContent) {
               inContent = true;
               keyIsText = false;
               textChars = 0;
+              textStart = -1;
             }
           }
           depth += 1;
@@ -6916,9 +7005,23 @@ const _NetworkPlus = (function () {
       const byteEnd = offsetAt(end);
       /** @type {NetworkPlus.ByteRange | null} */
       const byteRange = byteStart == null || byteEnd == null ? null : [byteStart, byteEnd];
+      /** @type {NetworkPlus.BodyByteRange | null} */
+      let bodyRange = null;
+      const content = entry.response.content;
+      if (byteRange && textStart !== -1 && isRecord(content) && typeof content.text === 'string' &&
+          content.encoding !== 'base64') {
+        const kind = classifyHarBodyLiteral(text.slice(textStart + 1, textStart + textChars - 1), content.text);
+        if (kind) {
+          // In an entry of ASCII alone a character is a byte.
+          const ascii = byteRange[1] - byteRange[0] === end - start;
+          const bodyStart = byteRange[0] + (ascii ? textStart - start : getUtf8ByteLength(text.slice(start, textStart)));
+          const bodyBytes = ascii ? textChars : getUtf8ByteLength(text.slice(textStart, textStart + textChars));
+          bodyRange = [bodyStart, bodyStart + bodyBytes, kind];
+        }
+      }
       index = end;
       stack[stack.length - 1].state = 'commaOrEnd';
-      onEntry(/** @type {NetworkPlus.HarEntrySource} */ (entry), end - start - textChars, nodes, byteRange);
+      onEntry(/** @type {NetworkPlus.HarEntrySource} */ (entry), end - start - textChars, nodes, byteRange, bodyRange);
       count += 1;
       return true;
     };
@@ -7223,11 +7326,23 @@ const _NetworkPlus = (function () {
    * @param {number} index
    * @param {NetworkPlus.ByteRange | null} byteRange
    * @param {NetworkPlus.ByteIndex | null} byteIndex
+   * @param {NetworkPlus.BodyByteRange | null} [bodyRange] Where the reader found the response text.
    */
-  function attachImportedHarSource(row, file, index, byteRange, byteIndex) {
+  function attachImportedHarSource(row, file, index, byteRange, byteIndex, bodyRange) {
     const range = () => byteIndex?.usable ? byteRange : null;
     row._readImportedHarEntry = (isCurrent) => readImportedHarEntry(file, index, isCurrent, range());
-    if (row._originalHarHasBody) row._responseSearchSource = { file, index, byteRange: range };
+    if (!row._originalHarHasBody) return;
+    // Kept as small numbers beside the entry's own range: the offset of the
+    // text in the entry, its length with the quotes, and its kind.
+    const located = byteRange && bodyRange;
+    row._responseSearchSource = {
+      file, index, byteRange: range,
+      bodyOffset: located ? bodyRange[0] - byteRange[0] : 0,
+      bodyLength: located ? bodyRange[1] - bodyRange[0] : 0,
+      bodyKind: located ? bodyRange[2] : 0,
+      attemptedBy: null,
+      searchedBy: null,
+    };
   }
 
   /**
@@ -8476,10 +8591,12 @@ const _NetworkPlus = (function () {
     };
     const rows = new Map();
     const changedRows = [];
+    // Set by resume: an entry of this memo is then checked against its row.
+    let recheck = false;
     const entryFor = (row) => {
       let entry = rows.get(row);
-      if (entry) return entry;
-      entry = reusable && reusable.get(row);
+      if (entry && (!recheck || hasSameSearchedRowFields(entry.fields, row))) return entry;
+      if (!entry) entry = reusable && reusable.get(row);
       if (entry && hasSameSearchedRowFields(entry.fields, row)) {
         if (!sameQueries) entry = carryAnswers(entry);
       } else {
@@ -8492,6 +8609,17 @@ const _NetworkPlus = (function () {
     return {
       memo: { contextKey, queries: wanted, rows },
       changedRows,
+      // Lets the refresh that follows a sliced search at once go on with its
+      // answers instead of copying every entry into a new memo. From then on
+      // an answer counts only while its row still holds the searched values,
+      // as it would in a new matcher. False when that refresh searches for
+      // something else, and it then starts a matcher of its own.
+      resume(nextScope, nextOptions, nextQueries) {
+        if (JSON.stringify([nextScope, nextOptions]) !== contextKey || nextQueries.length !== queries.length ||
+            nextQueries.some((query, index) => query !== queries[index])) return false;
+        recheck = true;
+        return true;
+      },
       matches(row, query) {
         const bit = wanted.indexOf(query);
         if (bit < 0) return deepSearchMatch(row, query, scope, options);
@@ -9447,6 +9575,8 @@ const _NetworkPlus = (function () {
       perKeyword: new Map(),
       // The last refresh's per-row answers (createSearchMatcher).
       matchMemo: null,
+      // The matcher of a sliced search, until the refresh that follows it.
+      preparedMatcher: null,
       // True while prepareSearchAnswers works on an edited search, and the
       // number that tells its run from later ones.
       preparing: false,
@@ -23051,7 +23181,8 @@ const _NetworkPlus = (function () {
     if (srch.fullResponses?.key !== key) {
       srch.fullResponses?.controller.abort();
       srch.fullResponses = key ? {
-        key, controller: new AbortController(), attempted: new WeakSet(), searched: new WeakSet(), matches: new WeakMap(),
+        key, controller: new AbortController(), attempted: createResponseSearchMarks('attemptedBy'),
+        searched: createResponseSearchMarks('searchedBy'), matches: new WeakMap(),
         reasons: new WeakMap(),
         running: false,
       } : null;
@@ -23063,6 +23194,7 @@ const _NetworkPlus = (function () {
     if (!rows.length) return;
     const options = { ...srch.options };
     const rules = queries.filter(Boolean).map(query => compileSearchQuery(query, options).regex);
+    const archiveRules = planArchiveSearchRules(queries.filter(Boolean), options);
     const optionsKey = JSON.stringify(options);
     const current = () => srch.fullResponses === job && !job.controller.signal.aborted &&
       srch.scope.resBody && srch.keywords.every((kw, i) =>
@@ -23071,6 +23203,7 @@ const _NetworkPlus = (function () {
     job.running = true;
     // Batch archive lookups by File. Re-reading from byte zero per request is
     // quadratic for large captures, especially when the body cache has evicted rows.
+    const NO_ARCHIVE_SEARCH_HITS = [];
     const run = async () => {
       const search = createPayloadSearcher(job.controller.signal);
       const searchers = [search];
@@ -23118,12 +23251,13 @@ const _NetworkPlus = (function () {
       const archives = new Map();
       try {
         for (const row of rows) {
-          if (!current()) return;
           const source = row._responseSearchSource;
           if (source) {
             if (!archives.has(source.file)) archives.set(source.file, []);
             archives.get(source.file).push(row);
           } else {
+            // The search can only change while a scan waits.
+            if (!current()) return;
             await scan(row);
           }
         }
@@ -23158,14 +23292,17 @@ const _NetworkPlus = (function () {
                   const batch = batches[next++];
                   const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
                   const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
-                    ? await searcher.scanArchive(file, batch.map((item) => item.range), rules)
+                    ? await searcher.scanArchive(
+                      file, batch.map((item) => item.range), archiveRules, describeArchiveSearchBodies(batch))
                     : null;
                   // The search can only change while this waits.
                   let live = isLive();
                   for (let i = 0; live && i < batch.length; i++) {
                     const { row } = batch[i];
                     const answer = answers?.[i];
-                    if (Array.isArray(answer)) recordResult(row, answer);
+                    // Zero is a body that was searched and matched no keyword.
+                    if (answer === 0) recordResult(row, NO_ARCHIVE_SEARCH_HITS);
+                    else if (Array.isArray(answer)) recordResult(row, answer);
                     else {
                       // An encoded body needs the row's charset, so it comes back
                       // to be decoded here. Without an answer the row is read alone.
@@ -23215,7 +23352,10 @@ const _NetworkPlus = (function () {
               if (!job.attempted.has(row)) applyResult(row, null, 'failed');
             }
           }
-          for (const row of group) job.attempted.add(row);
+          // A mark lies on the row itself, where a later search has put its own.
+          if (current()) {
+            for (const row of group) job.attempted.add(row);
+          }
         }
       } finally {
         for (const searcher of searchers) searcher.close();
@@ -23257,6 +23397,7 @@ const _NetworkPlus = (function () {
     }
     for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
     srch.matchMemo = matcher.memo;
+    srch.preparedMatcher = matcher;
     return true;
   }
 
@@ -23295,6 +23436,7 @@ const _NetworkPlus = (function () {
       srch.currentIndex = -1;
       srch.perKeyword.clear();
       srch.matchMemo = null;
+      srch.preparedMatcher = null;
       srch.repaintCandidates.clear();
       syncDetailsKeywordHits();
       return;
@@ -23302,7 +23444,13 @@ const _NetworkPlus = (function () {
     srch.rowColors.clear();
     srch.rowKeywords.clear();
     const sorted = getSortedRows(state.rows);
-    const matcher = createSearchMatcher(srch.matchMemo, srch.scope, srch.options, activeKws.map((kw) => kw.query));
+    const queries = activeKws.map((kw) => kw.query);
+    // The sliced search that ended just before this refresh has the answers.
+    const prepared = srch.preparedMatcher;
+    srch.preparedMatcher = null;
+    const matcher = prepared && prepared.memo === srch.matchMemo && prepared.resume(srch.scope, srch.options, queries)
+      ? prepared
+      : createSearchMatcher(srch.matchMemo, srch.scope, srch.options, queries);
     const matchSet = new Set();
     // Build per-keyword match lists while retaining each navigated row when it still matches.
     for (let ki = 0; ki < srch.keywords.length; ki++) {
@@ -23336,7 +23484,12 @@ const _NetworkPlus = (function () {
     }
     srch.matchMemo = matcher.memo;
     for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
-    srch.matches = sorted.filter((row) => matchSet.has(row));
+    // A keyword that matched every matching row already lists them in order.
+    let allMatches = null;
+    for (const { matches } of srch.perKeyword.values()) {
+      if (matches.length === matchSet.size) allMatches = matches;
+    }
+    srch.matches = allMatches ? allMatches.slice() : sorted.filter((row) => matchSet.has(row));
     srch.currentIndex = preserveMatchingRowIndex(previousMatches, previousIndex, srch.matches);
     // The selected request's highlights follow an edited keyword or option.
     syncDetailsKeywordHits();
@@ -31701,7 +31854,7 @@ const _NetworkPlus = (function () {
           row.responseContentReason = reason;
         };
         let index = 0;
-        const totalCount = await readHarEntries(readFileInSlices(file), (rawEntry, metadataChars, metadataNodes, byteRange) => {
+        const totalCount = await readHarEntries(readFileInSlices(file), (rawEntry, metadataChars, metadataNodes, byteRange, bodyRange) => {
           const entry = normalizeHarEntry(rawEntry, pool);
           const row = buildRowFromRequest(entry, 0);
           row._reqObj = null;
@@ -31711,7 +31864,7 @@ const _NetworkPlus = (function () {
             row._originalHarHasBody = typeof entry.response.content.text === 'string' ||
               entry.response.content._networkPlus?.reason === HAR_OVERSIZED_BODY_REASON;
             if (row._originalHarHasBody || Array.isArray(rawEntry._webSocketMessages)) {
-              if (retainSource) attachImportedHarSource(row, file, index, byteRange, byteIndex);
+              if (retainSource) attachImportedHarSource(row, file, index, byteRange, byteIndex, bodyRange);
               else row._mirrorHarSource = { token: sourceToken, index, size: file.size, range: byteRange, byteIndex };
             }
           }
@@ -34593,6 +34746,10 @@ const _NetworkPlus = (function () {
     planGridWindow,
     planArchiveSearchBatches,
     planArchiveSearchReaders,
+    planArchiveSearchRules,
+    createResponseSearchMarks,
+    describeArchiveSearchBodies,
+    classifyHarBodyLiteral,
     createImportPool,
     estimateImportedRowBytes,
     getImportMemoryBudget,
@@ -34632,6 +34789,7 @@ const _NetworkPlus = (function () {
     normalizeHarHeaders,
     validateHarDocument,
     readHarEntries,
+    attachImportedHarSource,
     readImportedHarEntry,
     scheduleCaptureRender,
     normalizeHarEntry,

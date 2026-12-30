@@ -4,6 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- ⚡ **Search in a large import** — Search across a very large imported HAR finishes about 30% sooner: the import notes where each body lies, so the search reads those bytes directly.
 - ✨ **Sign-in flow causes** — The diagnosis names a sign-in or token request that the identity provider refused (OAuth, OpenID Connect, SAML), a missing scope, and a request for a stronger sign-in.
 - ✨ **More named causes** — A request too large for the server (413, 414, 431), Firefox error codes in an imported HAR, and two more CORS blocks now get a likely cause.
 - 🐛 **Sign-in loop** — Repeated redirects to a sign-in page are called a loop only when a request also comes back from it.

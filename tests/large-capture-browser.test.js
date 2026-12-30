@@ -530,6 +530,100 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+// The import notes where each response text lies in the file, and the search
+// reads those bytes without parsing the entries. Whatever a body holds, the
+// matches are the rows a search of the texts themselves finds, in list order.
+browserTest(
+  'archived bodies found by their place in the file match a search of the texts themselves',
+  async () => {
+    const COUNT = 21000;
+    const filler = 'x'.repeat(2200);
+    const endings = [
+      (index) => 'plain needle ' + index,
+      (index) => 'line one\n"Needle" on line two ' + index,
+      (index) => 'x\name is a line break, then ame ' + index,
+      (index) => 'tab\tname ' + index,
+      (index) => 'caf\u00e9 \u{1f44b} needles ' + index,
+      (index) => 'back\\slash and back\\needle ' + index,
+      (index) => 'nothing to find ' + index,
+    ];
+    const textOf = (index) => filler + endings[index % endings.length](index);
+    const expectedIds = (query, wholeWord) => {
+      const source = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(wholeWord ? '\\b(?:' + source + ')\\b' : source, 'i');
+      return Array.from({ length: COUNT }, (_, index) => index).filter((index) => regex.test(textOf(index)));
+    };
+    const initScript = `
+      Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { get: () => 8 });
+      window.__bodies = { located: 0, parsed: 0 };
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        for (let entry = 0; message?.file && entry < message.ranges.length; entry += 1) {
+          window.__bodies[message.bodies?.[entry * 3 + 2] ? 'located' : 'parsed'] += 1;
+        }
+        return post.call(this, message, ...rest);
+      };`;
+    // 46 MiB of bodies evict most of the 32 MiB cache, and 21,000 rows are searched in slices.
+    await withCapture({ entries: COUNT, textOf, initScript }, async (inPage, page) => {
+      const search = async (query, wholeWord = false) => {
+        await inPage(`
+          if (!document.querySelector('.search-keyword-input')?.getClientRects().length) document.getElementById('searchToggleBtn').click();
+          const word = document.getElementById('searchOptWordBtn');
+          if ((word.getAttribute('aria-pressed') === 'true') !== ${wholeWord}) word.click();
+          const input = document.querySelector('.search-keyword-input');
+          input.value = ${JSON.stringify(query)};
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        `);
+        await delay(600);
+        await waitFor(
+          page,
+          `!document.getElementById('searchPanelNotice').textContent.includes('Searching') && document.getElementById('searchCount').textContent !== '\u2026'`,
+        );
+        return inPage(`
+          const visited = [];
+          for (let i = 0; i < 3; i += 1) {
+            document.querySelector('[aria-label="Next match for search keyword 1"]').click();
+            await __t.settle();
+            visited.push(__t.selectedId() - 1);
+          }
+          return {
+            count: document.getElementById('searchCount').textContent,
+            notice: document.getElementById('searchPanelNotice').textContent,
+            visited,
+          };
+        `);
+      };
+      for (const [query, wholeWord] of [
+        ['needle', false],
+        ['name', false],
+        ['needle', true],
+        ['caf\u00e9', false],
+        ['"needle"', false],
+        ['back\\needle', false],
+      ]) {
+        const expected = expectedIds(query, wholeWord);
+        const found = await search(query, wholeWord);
+        expect({ query, wholeWord, count: found.count, notice: found.notice }).toEqual({
+          query,
+          wholeWord,
+          count: expected.length + ' matches',
+          notice: '',
+        });
+        // Next match walks the matches in the order of the list.
+        const from = expected.indexOf(found.visited[0]);
+        expect(from).toBeGreaterThan(-1);
+        expect(found.visited).toEqual(expected.slice(from, from + 3));
+      }
+      expect(expectedIds('name', false)).toHaveLength(COUNT / endings.length);
+      const bodies = await inPage('return window.__bodies');
+      // Only an entry that a chunk of the file cut in two is parsed again.
+      expect(bodies.located).toBeGreaterThan(bodies.parsed * 10);
+      expect(bodies.parsed).toBeGreaterThan(0);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
 browserTest(
   'a short list that grows into a window keeps the rows in view',
   async () => {

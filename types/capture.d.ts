@@ -258,11 +258,24 @@ declare namespace NetworkPlus {
   /** Bytes of a file: from the first to before the second. */
   type ByteRange = [start: number, end: number];
 
+  /**
+   * The JSON string of a response text in its file, quotes included. Kind 1: the bytes between
+   * the quotes are the text. Kind 2: they hold only the escapes JSON.stringify writes.
+   */
+  type BodyByteRange = [start: number, end: number, kind: 1 | 2];
+
   interface HarBodyLocation {
     file: File;
     index: number;
     /** Where the entry is, once the whole file has been indexed. */
     byteRange: () => ByteRange | null;
+    /** The response text inside the entry: see BodyByteRange. All zero when it was not located. */
+    bodyOffset: number;
+    bodyLength: number;
+    bodyKind: number;
+    /** The search that last asked for this body, and the one that last searched it. */
+    attemptedBy: object | null;
+    searchedBy: object | null;
     id?: undefined;
   }
 
@@ -272,6 +285,11 @@ declare namespace NetworkPlus {
     id: string;
     index?: undefined;
     byteRange?: undefined;
+    bodyOffset?: undefined;
+    bodyLength?: undefined;
+    bodyKind?: undefined;
+    attemptedBy?: object | null;
+    searchedBy?: object | null;
   }
 
   /** An entry of an imported HAR, for a pop-out tab that has the same file. */
