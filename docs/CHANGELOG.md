@@ -4,7 +4,9 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.25.0.
+- ✨ **Sign-in flow causes** — The diagnosis names a sign-in or token request that the identity provider refused (OAuth, OpenID Connect, SAML), a missing scope, and a request for a stronger sign-in.
+- ✨ **More named causes** — A request too large for the server (413, 414, 431), Firefox error codes in an imported HAR, and two more CORS blocks now get a likely cause.
+- 🐛 **Sign-in loop** — Repeated redirects to a sign-in page are called a loop only when a request also comes back from it.
 
 ## v1.25.0 - 2026-12-30
 

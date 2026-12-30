@@ -30,6 +30,7 @@ function entry(options = {}) {
       cookies: [],
       headersSize: -1,
       bodySize: 0,
+      ...(options.postData ? { postData: { mimeType: 'application/x-www-form-urlencoded', text: options.postData } } : {}),
     },
     response: {
       status,
@@ -363,4 +364,199 @@ const NEGATIVE_CAPTURES = [
   },
 ];
 
-module.exports = { ORIGIN, SIGN_IN, POSITIVE_CAPTURES, NEGATIVE_CAPTURES, at, entry, failed };
+const TOKEN_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/token';
+const CALLBACK = ORIGIN + '/signin-oidc';
+const IDP = 'https://login.microsoftonline.com';
+const ALLOWED = { 'Access-Control-Allow-Origin': ORIGIN };
+const preflightHeaders = (method) => ({ Origin: ORIGIN, 'Access-Control-Request-Method': method });
+const bearer = (error) => ({ 'WWW-Authenticate': 'Bearer realm="api", error="' + error + '"' });
+
+// The form an identity provider posts to the app, with the status it reports.
+function samlPost(status, nested) {
+  const code = (value, inner = '') => '<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:' + value + '">' + inner + '</samlp:StatusCode>';
+  const xml = '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_sample" Version="2.0">' +
+    '<samlp:Status>' + code(status, nested ? code(nested) : '') + '</samlp:Status></samlp:Response>';
+  return 'SAMLResponse=' + encodeURIComponent(Buffer.from(xml).toString('base64')) + '&RelayState=sample';
+}
+const samlEntry = (status, more) => entry({ method: 'POST', url: ORIGIN + '/saml/acs', type: 'document', postData: samlPost(status), ...more });
+const tokenRequest = (grant, more) => entry({ method: 'POST', url: TOKEN_URL, status: 400, type: 'fetch', postData: 'grant_type=' + encodeURIComponent(grant) + '&client_id=sample', ...more });
+const corsFailure = (more) => failed('net::ERR_FAILED', { status: 200, type: 'fetch', url: API_URL, ...more });
+// Sanitizing redacts query values, challenges, origins and request bodies, and
+// keeps an error only when it is a net::ERR_* code.
+const lost = (capture, ...left) => ({ ...capture, expectedSanitized: [left] });
+
+// The rules of stage 3: sign-in flows, oversized requests, Firefox error
+// codes, and two CORS blocks that the headers of a capture prove.
+POSITIVE_CAPTURES.push(
+  lost(one('sign-in refused by the identity provider',
+    entry({ url: SIGN_IN, status: 302, type: 'document', redirectURL: CALLBACK + '?error=access_denied&error_description=sample&state=sample' }),
+    'auth-flow-denied')),
+  lost(one('authorization error in the fragment of the redirect',
+    entry({ url: SIGN_IN, status: 302, type: 'document', responseHeaders: { Location: ORIGIN + '/#error=invalid_scope&state=sample' } }),
+    'auth-flow-error')),
+  {
+    name: 'callback that arrives with the error of the sign-in page',
+    entries: [
+      entry({ at: 0, url: SIGN_IN, status: 302, type: 'document', redirectURL: CALLBACK + '?error=unauthorized_client&state=sample' }),
+      entry({ at: 50, url: CALLBACK + '?error=unauthorized_client&state=sample', type: 'document' }),
+    ],
+    expected: [['auth-flow-error'], ['auth-flow-error']],
+    expectedSanitized: [[], []],
+  },
+  {
+    name: 'callback with an error that the app answers with 500',
+    entries: [
+      entry({ at: 0, url: SIGN_IN, status: 302, type: 'document', redirectURL: CALLBACK + '?state=sample&error=access_denied' }),
+      entry({ at: 50, url: CALLBACK + '?state=sample&error=access_denied', status: 500, type: 'document' }),
+    ],
+    expected: [['auth-flow-denied'], ['auth-flow-denied']],
+    expectedSanitized: [[], ['server-error']],
+  },
+  lost(one('SAML response that reports a failure', samlEntry('Responder', { status: 302, redirectURL: ORIGIN + '/error' }), 'auth-saml-failed')),
+  lost(one('SAML failure that the app answers with 403', samlEntry('Requester', { status: 403 }), 'auth-saml-failed'), 'access-denied'),
+  lost(one('error that the identity provider posts to the app',
+    entry({ method: 'POST', url: CALLBACK, status: 302, type: 'document', redirectURL: ORIGIN + '/error', postData: 'error=access_denied&error_description=sample&state=sample',
+      requestHeaders: { Origin: IDP } }),
+    'auth-flow-denied')),
+  lost(one('refused token request', tokenRequest('refresh_token'), 'auth-token-refused')),
+  lost(one('token request of a client that failed to authenticate',
+    tokenRequest('client_credentials', { url: 'https://sample.auth0.com/oauth/token', status: 401 }), 'auth-token-refused'), 'auth-required'),
+  lost(one('refused token exchange of another provider',
+    tokenRequest('urn:ietf:params:oauth:grant-type:jwt-bearer', { url: 'https://oauth2.googleapis.com/token' }), 'auth-token-refused')),
+  one('API call sent to an authorization request on an unknown host',
+    entry({ status: 302, type: 'fetch', redirectURL: 'https://id.example.test/as/start?response_type=code&client_id=sample&redirect_uri=sample' }),
+    'auth-redirect-api'),
+  lost(one('claims challenge', entry({ status: 401, type: 'fetch', responseHeaders: bearer('insufficient_claims') }), 'auth-step-up'), 'auth-required'),
+  lost(one('step-up challenge', entry({ status: 401, responseHeaders: bearer('insufficient_user_authentication') }), 'auth-step-up'), 'auth-required'),
+  lost(one('token without the scope', entry({ status: 403, type: 'fetch', responseHeaders: bearer('insufficient_scope') }), 'auth-insufficient-scope'),
+    'access-denied'),
+  one('body too large', entry({ method: 'POST', status: 413 }), 'payload-too-large'),
+  one('headers too large', entry({ status: 431, type: 'document' }), 'headers-too-large'),
+  one('URL too long', entry({ status: 414 }), 'headers-too-large'),
+  lost(one('unknown host in Firefox', failed('NS_ERROR_UNKNOWN_HOST'), 'dns-lookup')),
+  lost(one('reset connection in Firefox', failed('NS_ERROR_NET_RESET'), 'connection-dropped')),
+  lost(one('refused connection in Firefox', failed('NS_ERROR_CONNECTION_REFUSED'), 'connection-refused')),
+  lost(one('timeout in Firefox', failed('NS_ERROR_NET_TIMEOUT'), 'timeout-connection')),
+  lost(one('unreachable proxy in Firefox', failed('NS_ERROR_PROXY_CONNECTION_REFUSED'), 'proxy-connection')),
+  lost(one('offline in Firefox', failed('NS_ERROR_OFFLINE'), 'offline')),
+  lost(one('redirect limit of Firefox', failed('NS_ERROR_REDIRECT_LOOP'), 'redirect-loop')),
+  lost(one('wildcard answer to a request with cookies',
+    corsFailure({ requestHeaders: { Origin: ORIGIN, Cookie: 'sid=sample' }, responseHeaders: { 'Access-Control-Allow-Origin': '*' } }), 'cors-blocked')),
+  lost(one('request with cookies that the answer allows no credentials for',
+    corsFailure({ requestHeaders: { Origin: ORIGIN, Cookie: 'sid=sample' }, responseHeaders: ALLOWED }), 'cors-blocked')),
+  {
+    name: 'request whose preflight was refused',
+    entries: [
+      failed('net::ERR_FAILED', { at: 0, method: 'PUT', type: 'fetch', url: API_URL, requestHeaders: { Origin: ORIGIN } }),
+      entry({ at: 5, method: 'OPTIONS', url: API_URL, status: 403, requestHeaders: preflightHeaders('PUT') }),
+    ],
+    expected: [['cors-preflight'], ['cors-preflight']],
+  },
+  {
+    name: 'sign-in loop that comes back by a posted form',
+    entries: [0, 1500, 3000].flatMap((offset) => [
+      entry({ at: offset, url: ORIGIN + '/home', status: 302, redirectURL: SIGN_IN }),
+      entry({ at: offset + 500, method: 'POST', url: CALLBACK, status: 302, redirectURL: ORIGIN + '/home', requestHeaders: { Origin: IDP } }),
+    ]),
+    expected: [0, 1, 2].flatMap(() => [['auth-redirect-loop'], []]),
+    // The origin of the form is redacted, so the way back is not seen.
+    expectedSanitized: [0, 1, 2].flatMap(() => [['auth-redirect'], []]),
+  },
+);
+
+NEGATIVE_CAPTURES.push(
+  one('silent check that finds no session',
+    entry({ url: SIGN_IN + '&prompt=none', status: 302, type: 'document', redirectURL: CALLBACK + '?error=login_required&state=sample' })),
+  one('callback of a silent check', entry({ url: CALLBACK + '?error=interaction_required&state=sample', type: 'document' })),
+  one('callback with a code', entry({ url: CALLBACK + '?code=sample&state=sample', status: 302, type: 'document', redirectURL: ORIGIN + '/home' })),
+  one('page whose own query is named error', entry({ url: ORIGIN + '/search?error=access_denied', type: 'document' })),
+  one('error word that no authorization server sends', entry({ url: ORIGIN + '/report?error=not_found&state=open', type: 'document' })),
+  one('callback with an error that no sign-in page sent', entry({ url: CALLBACK + '?error=unauthorized_client&state=sample', type: 'document' })),
+  one('callback with an error and a code', entry({ url: SIGN_IN, status: 302, type: 'document', redirectURL: CALLBACK + '?error=access_denied&state=sample&code=sample' })),
+  one('page whose own query carries an error and a state', entry({ url: ORIGIN + '/jobs?error=server_error&state=open', type: 'document' })),
+  one('password reset that Azure AD B2C reports as a denial',
+    entry({ url: SIGN_IN, status: 302, type: 'document', redirectURL: CALLBACK + '?error=access_denied&error_description=AADB2C90118%3A+sample&state=sample' })),
+  one('form of the app itself with an error and a description',
+    entry({ method: 'POST', url: ORIGIN + '/feedback', type: 'document', postData: 'error=access_denied&error_description=sample', requestHeaders: { Origin: ORIGIN } })),
+  one('error form whose sender is not known',
+    entry({ method: 'POST', url: CALLBACK, type: 'document', postData: 'error=access_denied&error_description=sample&state=sample' })),
+  one('SAML logout that reports a failure',
+    entry({ method: 'POST', url: ORIGIN + '/saml/slo', type: 'document', postData: samlPost('Responder').replace('SAMLResponse=', 'SAMLResponse=' + encodeURIComponent(Buffer.from('<samlp:LogoutResponse xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"/></samlp:Status></samlp:LogoutResponse>').toString('base64')) + '&ignored=') })),
+  one('SAML response with a comment before its status',
+    entry({ method: 'POST', url: ORIGIN + '/saml/acs', type: 'document', postData: 'SAMLResponse=' + encodeURIComponent(Buffer.from('<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"><!-- <samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"/> --><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status></samlp:Response>').toString('base64')) })),
+  one('device sign-in that polls with the short grant name', tokenRequest('device_code')),
+  one('SAML response that reports success', samlEntry('Success', { status: 302, redirectURL: ORIGIN + '/home' })),
+  one('SAML response that cannot be read',
+    entry({ method: 'POST', url: ORIGIN + '/saml/acs', type: 'document', postData: 'SAMLResponse=%25%25not-base64&RelayState=sample' })),
+  one('form field that only mentions SAMLResponse', entry({ method: 'POST', postData: 'note=SAMLResponse%3D' })),
+  one('granted token request', tokenRequest('authorization_code', { status: 200 })),
+  one('device sign-in that polls before the user confirmed', tokenRequest('urn:ietf:params:oauth:grant-type:device_code')),
+  one('refused token request whose grant cannot be read', entry({ method: 'POST', url: TOKEN_URL, status: 400, type: 'fetch' })),
+  one('passive SAML check that finds no session',
+    entry({ method: 'POST', url: ORIGIN + '/saml/acs', status: 302, type: 'document', redirectURL: ORIGIN + '/', postData: samlPost('Responder', 'NoPassive') })),
+  one('form with an error field that no authorization server sends', entry({ method: 'POST', postData: 'error=access_denied&name=sample' })),
+  one('rejected form of an API that is no token endpoint', entry({ method: 'POST', url: ORIGIN + '/api/v1/token', status: 400 })),
+  one('page under a token path', entry({ url: TOKEN_URL, status: 400, type: 'document' })),
+  one('expired token asks for no step up', entry({ status: 401, type: 'fetch', responseHeaders: bearer('invalid_token') }), 'auth-required'),
+  one('scope error of another scheme',
+    entry({ status: 403, responseHeaders: { 'WWW-Authenticate': 'Custom error="insufficient_scope"' } }), 'access-denied'),
+  one('held answer that the client asked for',
+    entry({ type: 'fetch', url: ORIGIN + '/api/changes', time: 30000, timings: { wait: 29900 }, requestHeaders: { Prefer: 'respond-async, wait=30' } })),
+  {
+    name: 'calls without a resource type that never come back from the sign-in page are no loop',
+    entries: [0, 2000, 4000].map((offset) => entry({ at: offset, status: 302, redirectURL: SIGN_IN })),
+    expected: [['auth-redirect'], ['auth-redirect'], ['auth-redirect']],
+  },
+  {
+    name: 'redirects to a sign-in page of the app itself beside another redirect are no loop',
+    entries: [0, 2000, 4000].flatMap((offset) => [
+      entry({ at: offset, status: 302, redirectURL: ORIGIN + '/login?returnUrl=sample' }),
+      entry({ at: offset + 500, url: ORIGIN + '/auth/session', status: 302, redirectURL: ORIGIN + '/home' }),
+    ]),
+    expected: [0, 1, 2].flatMap(() => [['auth-redirect'], []]),
+  },
+  one('aborted load in Firefox', failed('NS_BINDING_ABORTED')),
+  one('unknown Firefox error', failed('NS_ERROR_FAILURE')),
+  one('navigation with cookies that failed on a wildcard answer',
+    corsFailure({ type: 'document', requestHeaders: { Origin: ORIGIN, Cookie: 'sid=sample', 'Sec-Fetch-Mode': 'navigate' }, responseHeaders: { 'Access-Control-Allow-Origin': '*' } })),
+  one('no-cors request with cookies that the answer allows no credentials for',
+    corsFailure({ requestHeaders: { Origin: ORIGIN, Cookie: 'sid=sample', 'Sec-Fetch-Mode': 'no-cors' }, responseHeaders: ALLOWED })),
+  {
+    name: 'failure after a preflight that the proxy stopped',
+    entries: [
+      entry({ at: 0, method: 'OPTIONS', url: API_URL, status: 407, requestHeaders: preflightHeaders('PUT') }),
+      failed('net::ERR_FAILED', { at: 5, method: 'PUT', url: API_URL, requestHeaders: { Origin: ORIGIN } }),
+    ],
+    expected: [['proxy-authentication'], []],
+  },
+  one('failure on a wildcard answer to a request with a token alone',
+    corsFailure({ requestHeaders: { Origin: ORIGIN, Authorization: 'Bearer sample' }, responseHeaders: { 'Access-Control-Allow-Origin': '*' } })),
+  one('failure of a request with cookies that the answer allows credentials for',
+    corsFailure({ requestHeaders: { Origin: ORIGIN, Cookie: 'sid=sample' }, responseHeaders: { ...ALLOWED, 'Access-Control-Allow-Credentials': 'true' } })),
+  {
+    name: 'failure after a preflight that was accepted',
+    entries: [
+      entry({ at: 0, method: 'OPTIONS', url: API_URL, status: 204, requestHeaders: preflightHeaders('PUT') }),
+      failed('net::ERR_FAILED', { at: 5, method: 'PUT', url: API_URL, requestHeaders: { Origin: ORIGIN } }),
+    ],
+    expected: [[], []],
+  },
+  {
+    name: 'failure beside a refused preflight for another method',
+    entries: [
+      entry({ at: 0, method: 'OPTIONS', url: API_URL, status: 403, requestHeaders: preflightHeaders('DELETE') }),
+      failed('net::ERR_FAILED', { at: 5, method: 'PUT', url: API_URL, requestHeaders: { Origin: ORIGIN } }),
+    ],
+    expected: [['cors-preflight'], []],
+  },
+  {
+    name: 'failure long after a refused preflight',
+    entries: [
+      entry({ at: 0, method: 'OPTIONS', url: API_URL, status: 403, requestHeaders: preflightHeaders('PUT') }),
+      failed('net::ERR_FAILED', { at: 60000, method: 'PUT', url: API_URL, requestHeaders: { Origin: ORIGIN } }),
+    ],
+    expected: [['cors-preflight'], []],
+  },
+);
+
+module.exports = { ORIGIN, SIGN_IN, POSITIVE_CAPTURES, NEGATIVE_CAPTURES, at, entry, failed, samlPost };
