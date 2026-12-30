@@ -8,7 +8,7 @@
 
 </div>
 
-**Try it now:** [Latest release ZIP](https://github.com/Studio344/network-plus-extension/releases/latest) · [Chrome Web Store](https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo) · [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal)
+**Try it now:** [Latest release ZIP](https://github.com/Studio344/network-plus-extension/releases/latest) · [Chrome Web Store](https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo) · [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal) · [Open a HAR or SAZ in the browser, no install](https://studio344.github.io/network-plus-extension/)
 
 ## See Network+ in action
 

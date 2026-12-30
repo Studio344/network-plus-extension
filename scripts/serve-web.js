@@ -13,6 +13,7 @@ const CONTENT_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.png': 'image/png',
+  '.xml': 'application/xml; charset=utf-8',
 });
 
 // Serves only the files the build wrote. The request path is used as a lookup

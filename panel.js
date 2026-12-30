@@ -13655,6 +13655,70 @@ const _NetworkPlus = (function () {
       en: 'Send fewer requests, and wait as long as Retry-After says when it is present.',
       ja: 'リクエストの頻度を下げ、Retry-After があればその時間だけ待ってください。',
     },
+    diagnosisPayloadTooLarge: {
+      en: 'a request body larger than the server accepts',
+      ja: 'サーバーの上限を超えるリクエスト本文',
+    },
+    diagnosisPayloadTooLargeHint: {
+      en: 'Send a smaller body, or raise the limit of the server or of the proxy in front of it.',
+      ja: '本文を小さくするか、サーバーまたは手前のプロキシの上限を引き上げてください。',
+    },
+    diagnosisHeadersTooLarge: {
+      en: 'a URL or request headers larger than the server accepts',
+      ja: 'サーバーの上限を超える URL またはリクエストヘッダー',
+    },
+    diagnosisHeadersTooLargeHint: {
+      en: 'Shorten the URL, or clear the cookies of this site: many or large cookies are a common reason.',
+      ja: 'URL を短くするか、このサイトの Cookie を削除してください。Cookie の数や大きさが原因のことがよくあります。',
+    },
+    diagnosisAuthFlowDenied: {
+      en: 'the sign-in or the consent was refused at the identity provider (access_denied)',
+      ja: 'ID プロバイダーでのサインインまたは同意の拒否 (access_denied)',
+    },
+    diagnosisAuthFlowDeniedHint: {
+      en: 'A user who cancels causes this too. Otherwise check that the account is assigned to the app and that consent was given; error_description says more.',
+      ja: '利用者がキャンセルした場合にも起こります。それ以外では、アカウントがアプリに割り当てられているかと、同意が済んでいるかを確認してください。error_description に詳細があります。',
+    },
+    diagnosisAuthFlowError: {
+      en: 'the identity provider returned an error in place of a sign-in result',
+      ja: 'ID プロバイダーがサインイン結果の代わりにエラーを返したこと',
+    },
+    diagnosisAuthFlowErrorHint: {
+      en: 'Read the error and error_description parameters of the redirect, and check the client ID, redirect URI and scopes of the app registration.',
+      ja: 'リダイレクト先 URL の error と error_description パラメーターを確認し、アプリ登録のクライアント ID、リダイレクト URI、スコープを見直してください。',
+    },
+    diagnosisAuthSamlFailed: {
+      en: 'the identity provider reported a failed sign-in in its SAML response',
+      ja: 'ID プロバイダーが SAML 応答でサインインの失敗を伝えたこと',
+    },
+    diagnosisAuthSamlFailedHint: {
+      en: 'Decode the SAMLResponse of this request and read its StatusCode and StatusMessage. Check the user assignment and the SAML settings on both sides.',
+      ja: 'このリクエストの SAMLResponse をデコードし、StatusCode と StatusMessage を確認してください。ユーザーの割り当てと、双方の SAML 設定も確認してください。',
+    },
+    diagnosisAuthTokenRefused: {
+      en: 'the identity provider refused the token request',
+      ja: 'ID プロバイダーによるトークン要求の拒否',
+    },
+    diagnosisAuthTokenRefusedHint: {
+      en: 'The error field of the response body names the reason, such as an expired refresh token or code (invalid_grant) or wrong client credentials (invalid_client).',
+      ja: 'レスポンス本文の error に理由があります。更新トークンや認可コードの期限切れ (invalid_grant)、クライアント資格情報の誤り (invalid_client) などです。',
+    },
+    diagnosisAuthStepUp: {
+      en: 'the server asks for a stronger or more recent sign-in (claims challenge)',
+      ja: 'より強い、または新しいサインインをサーバーが求めていること (クレームチャレンジ)',
+    },
+    diagnosisAuthStepUpHint: {
+      en: 'Sign in again as the challenge asks, for example with multi-factor authentication. A conditional access policy or a revoked session can cause this.',
+      ja: '多要素認証など、チャレンジが求める方法でサインインし直してください。条件付きアクセスポリシーやセッションの失効が原因のことがあります。',
+    },
+    diagnosisAuthInsufficientScope: {
+      en: 'the access token lacks a scope or role that this request needs',
+      ja: 'アクセストークンに、このリクエストに必要なスコープやロールがないこと',
+    },
+    diagnosisAuthInsufficientScopeHint: {
+      en: 'Ask for the missing scope and get a new token. WWW-Authenticate may name the scope the API expects.',
+      ja: '不足しているスコープを要求し、トークンを取得し直してください。API が求めるスコープは WWW-Authenticate に示されることがあります。',
+    },
     diagnosisAuthRequired: {
       en: 'the request was not signed in, or its credentials were rejected',
       ja: '未認証、または資格情報の拒否',
