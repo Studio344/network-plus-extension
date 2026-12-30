@@ -7,7 +7,8 @@
 const fflate = require('../vendor/fflate');
 const np = require('../panel.js');
 const diagnostics = require('../diagnostics.js');
-const { listCases, toHarText, toSazSession, fitsSaz, judge, score } = require('./helpers/diagnostic-validation.js');
+const { CASES, listCases, toHarEntry, toHarText, toSazSession, fitsSaz, judge, score } = require('./helpers/diagnostic-validation.js');
+const { STAGE_3_CASES, PROFILES, buildVariant, categoryOf } = require('./helpers/diagnostic-hardening.js');
 
 const encode = (text) => new TextEncoder().encode(text);
 const IMPORT_TIME = '2026-12-01T00:00:00.000Z';
@@ -30,14 +31,14 @@ async function importHar(text) {
 }
 
 // As stageSazImport does: unzip within the limits, then one row per session.
-async function importSaz(requests) {
+async function importSaz(requests, timers = true) {
   const files = {};
   requests.forEach((request, index) => {
     const id = String(index + 1).padStart(3, '0');
     const session = toSazSession(request);
     files['raw/' + id + '_c.txt'] = encode(session.client);
     files['raw/' + id + '_s.txt'] = encode(session.server);
-    files['raw/' + id + '_m.xml'] = encode(session.metadata);
+    if (timers) files['raw/' + id + '_m.xml'] = encode(session.metadata);
   });
   const entries = await np.extractBoundedSazEntries(fflate, fflate.zipSync(files));
   return numberRows(np.listSazSessionIds(entries).map((id) => np.createSazRow(entries, id, IMPORT_TIME)));
@@ -56,9 +57,10 @@ const PATHS = {
   },
 };
 
-async function measure(path) {
+// `build` rewrites a case before it is written to a file; its label stays.
+async function measure(path, cases = listCases(), build = (testCase) => testCase) {
   const judged = [];
-  for (const testCase of listCases().filter(path.accepts)) {
+  for (const testCase of cases.filter(path.accepts).map(build)) {
     const rows = await path.toRows(testCase.requests);
     expect(rows).toHaveLength(testCase.requests.length);
     const context = diagnostics.createDiagnosticContext(rows);
@@ -72,15 +74,29 @@ const mistakesOf = (judged) => judged
   .filter((item) => item.verdict !== 'correct' && item.verdict !== 'silent')
   .map((item) => item.verdict + ': ' + item.name + (item.top ? ' -> ' + item.top : ''));
 
-function report(title, { judged, result }) {
+// Accuracy and false assertions for each family of rules a case tests.
+function byCategory(judged) {
+  const groups = new Map();
+  for (const item of judged) {
+    const key = categoryOf(item.rule);
+    groups.set(key, [...(groups.get(key) || []), item]);
+  }
+  return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([key, items]) => {
+    const result = score(items);
+    return key + ' ' + result.correct + '/' + result.withCause + ' (' + result.wrongLikely + ' false of ' + result.requests + ')';
+  });
+}
+
+function report(title, { judged, result }, listed = mistakesOf(judged)) {
   return [
     title + ': ' + result.requests + ' labelled requests (' + result.withCause + ' with a cause, ' +
       result.unnameable + ' of them outside the rules; ' + result.withoutCause + ' without)',
     '  accuracy of the first finding: ' + percent(result.accuracy) + ' (' + result.correct + '/' + result.withCause + ')',
     '  false assertions (wrong and "likely"): ' + percent(result.falseAssertionRate) + ' (' + result.wrongLikely + '/' + result.requests + ')',
     '  wrong but hedged ("possible"): ' + percent(result.hedgedWrongRate) + ' (' + result.wrongPossible + '/' + result.requests + ')',
-    '  missed: ' + result.missed + ', rightly silent: ' + result.silent,
-    ...mistakesOf(judged).map((line) => '    ' + line),
+    '  missed: ' + result.missed + ', true but coarser: ' + result.coarser + ', rightly silent: ' + result.silent,
+    '  by category, correct/with a cause: ' + byCategory(judged).join('; '),
+    ...listed.map((line) => '    ' + line),
   ].join('\n');
 }
 
@@ -95,7 +111,6 @@ const OUTSIDE_THE_RULES = [
   'missed: response that could not be decoded',
   'missed: response that is not HTTP',
   'missed: unsafe port',
-  'missed: error text of another browser',
   'missed: failure with no code and no status',
   'missed: free text in place of an error code',
 ];
@@ -119,8 +134,6 @@ const NO_ANSWER = [
 const KNOWN_MISTAKES = {
   har: [
     ...OUTSIDE_THE_RULES,
-    'missed: wildcard answer to a request with cookies',
-    'missed: request whose preflight failed',
     ...UNEXPLAINED_FAILURES,
     WRONG_PASSWORD,
     ...NO_ANSWER,
@@ -131,13 +144,15 @@ const KNOWN_MISTAKES = {
   // them the evidence of some rules.
   sanitized: [
     'missed: cross-origin resource policy with its reason',
-    ...OUTSIDE_THE_RULES,
+    ...OUTSIDE_THE_RULES.slice(0, 4),
+    // A sanitized HAR keeps an error only when it is a net::ERR_* code.
+    'missed: error text of another browser',
+    ...OUTSIDE_THE_RULES.slice(4),
     'missed: response without Access-Control-Allow-Origin',
     'missed: response that allows another origin',
     'missed: allowed origin written with a trailing slash',
     'missed: request from a sandboxed frame',
     'missed: wildcard answer to a request with cookies',
-    'missed: request whose preflight failed',
     ...UNEXPLAINED_FAILURES,
     'wrong-possible: block page of a filtering proxy -> access-denied',
     'missed: API call with an expired token, retried after a refresh',
@@ -150,14 +165,26 @@ const KNOWN_MISTAKES = {
 const MIN_ACCURACY = 0.5;
 const MAX_FALSE_ASSERTION_RATE = 0.02;
 
+const labelledOf = (cases) => cases.flatMap((testCase) => testCase.requests.filter((request) => 'cause' in request)
+  .map((request) => ({ ...testCase, cause: request.cause })));
+
 describe('the validation set', () => {
   const cases = listCases();
-  const labelled = cases.flatMap((testCase) => testCase.requests.filter((request) => 'cause' in request)
-    .map((request) => ({ ...testCase, cause: request.cause })));
+  const labelled = labelledOf(cases);
 
   test('names every rule as the cause of at least one request', () => {
-    const named = new Set(labelled.map((item) => item.cause));
+    const named = new Set(labelledOf(listCases([...CASES, ...STAGE_3_CASES])).map((item) => item.cause));
     expect(diagnostics.DIAGNOSIS_IDS.filter((id) => !named.has(id))).toEqual([]);
+  });
+
+  // The first set is the yardstick of earlier stages. A stage may add to the
+  // harder set below; it does not relabel or drop what is here.
+  test('keeps the first set as it was', () => {
+    expect(cases).toHaveLength(182);
+    expect(labelled).toHaveLength(198);
+    const causes = labelled.map((item) => String(item.cause)).sort();
+    const count = (test) => causes.filter(test).length;
+    expect([count((cause) => cause === 'null'), count((cause) => cause.startsWith('other:'))]).toEqual([66, 11]);
   });
 
   test('holds requests with a cause, without one, and ones that only look wrong', () => {
@@ -186,4 +213,174 @@ describe('measured on the validation set', () => {
       expect(measured.result.falseAssertionRate).toBeLessThan(MAX_FALSE_ASSERTION_RATE);
     }, 30000);
   }
+});
+
+// The cases of stage 3 were labelled before the rules ran on them. What the
+// rules get wrong stays here, with the reason, and the label stays as it is.
+//
+// False assertions. All come from rules older than stage 3, and none can be
+// told from its look-alike by what a capture holds:
+//   - a page asks who is signed in, and 401 is the answer it expects;
+//   - a server answers 413 to an upload and closes, and the browser reports
+//     the reset alone;
+//   - a long poll under an address and with headers that do not say so.
+const PROBE = 'session probe of a visitor who is not signed in -> auth-required';
+const CUT_UPLOAD = 'upload that the server cuts off -> connection-dropped';
+const PLAIN_POLL = 'long poll with a plain address -> slow-server';
+// An error in the query of a callback counts only when the capture also holds
+// the redirect of the sign-in page that sent it. This one stands alone, so the
+// status of the answer is all that is named.
+const LONE_CALLBACK = 'callback with an error that the app answers with a server error -> server-error';
+// Sanitizing redacts the error in the query and the posted SAML response, and
+// the status of the answer is then all that is left.
+const REDACTED_FLOW_ERRORS = [
+  'sign-in page that returns an error to a callback that then fails -> server-error',
+  'SAML failure that the app answers with a server error -> server-error',
+];
+const likely = (line) => 'wrong-likely: ' + line;
+// A posted error whose sender is not known is not read either.
+const STAGE_3_ALONE = ['missed: refused sign-in posted to the app as a form', likely(LONE_CALLBACK)];
+const STAGE_3_SHARED = [
+  'missed: error page that the identity provider shows itself',
+  'wrong-possible: SAML response that the app does not accept -> access-denied',
+  'missed: refused token request sent as JSON',
+  'coarser: missing scope that only the body of the answer names -> access-denied',
+  likely(PROBE),
+  'wrong-possible: probe for a feature the account does not have -> access-denied',
+  'missed: API call sent to a company sign-in page with a SAML request',
+  'wrong-possible: authorization request that the user started from the app -> auth-redirect',
+  'missed: oversized headers that the server only calls a bad request',
+];
+const STAGE_3_UNEXPLAINED = [
+  'missed: failure of a request with cookies that the answer allows',
+  'missed: failure after a preflight that was accepted',
+];
+const STAGE_3_MISTAKES = {
+  har: [...STAGE_3_ALONE, ...STAGE_3_SHARED, likely(CUT_UPLOAD), likely(PLAIN_POLL), ...STAGE_3_UNEXPLAINED],
+  saz: [...STAGE_3_ALONE, ...STAGE_3_SHARED, likely(PLAIN_POLL)],
+  // Query values, posted forms, challenges, cookies and origins are redacted,
+  // and with them the evidence of every sign-in flow rule of stage 3.
+  sanitized: [
+    'missed: consent refused at the identity provider',
+    'missed: consent refused at the identity provider',
+    'missed: refused sign-in posted to the app as a form',
+    'missed: scope that the authorization server does not know',
+    'missed: authorization server that is not available',
+    'missed: error returned in the fragment of the redirect',
+    likely(LONE_CALLBACK),
+    STAGE_3_SHARED[0],
+    'missed: sign-in page that returns an error to a callback that then fails',
+    likely(REDACTED_FLOW_ERRORS[0]),
+    'missed: refused sign-in that the sign-in page posts to the app',
+    'missed: SAML sign-in that the identity provider refused',
+    'missed: SAML request that the identity provider could not accept',
+    likely(REDACTED_FLOW_ERRORS[1]),
+    STAGE_3_SHARED[1],
+    'missed: refresh token that expired',
+    'missed: authorization code that was used twice',
+    'coarser: client with a wrong secret -> auth-required',
+    STAGE_3_SHARED[2],
+    'coarser: conditional access that asks for a new sign-in -> auth-required',
+    'coarser: API that asks for a stronger sign-in -> auth-required',
+    'coarser: token without the scope the API needs -> access-denied',
+    ...STAGE_3_SHARED.slice(3),
+    likely(CUT_UPLOAD),
+    likely(PLAIN_POLL),
+    'missed: answer that names the origin and allows no credentials',
+    ...STAGE_3_UNEXPLAINED,
+    'missed: expired token whose renewal is refused',
+    'coarser: claims challenge whose new token is refused -> auth-required',
+    'missed: claims challenge whose new token is refused',
+  ],
+};
+
+describe('measured on the cases of stage 3', () => {
+  const cases = listCases(STAGE_3_CASES);
+
+  test('holds causes, requests without one and ones that only look wrong', () => {
+    const labelled = labelledOf(cases);
+    expect(new Set([...CASES, ...STAGE_3_CASES].map((testCase) => testCase.name)).size).toBe(CASES.length + STAGE_3_CASES.length);
+    expect(labelled.filter((item) => item.cause === null).length).toBeGreaterThanOrEqual(20);
+    expect(cases.filter((testCase) => testCase.kind === 'confusing').length).toBeGreaterThanOrEqual(12);
+    const unknown = labelled.map((item) => item.cause)
+      .filter((cause) => cause !== null && !cause.startsWith('other:') && !diagnostics.DIAGNOSIS_IDS.includes(cause));
+    expect(unknown).toEqual([]);
+  });
+
+  for (const [key, path] of Object.entries(PATHS)) {
+    test(path.title, async () => {
+      const measured = await measure(path, cases);
+      console.log(report('stage 3 cases, ' + path.title, measured));
+      expect(mistakesOf(measured.judged)).toEqual(STAGE_3_MISTAKES[key]);
+    }, 30000);
+  }
+});
+
+const harOf = (requests, tweak) => JSON.stringify({
+  log: { version: '1.2', creator: { name: 'synthetic', version: '1' }, pages: [], entries: requests.map((request) => tweak(toHarEntry(request), request)) },
+});
+const VARIANT_PATHS = {
+  har: { title: 'HAR import', accepts: () => true, toRows: (requests, profile) => importHar(harOf(requests, profile.entry)) },
+  sanitized: {
+    title: 'sanitized HAR, exported and imported again',
+    accepts: () => true,
+    toRows: async (requests, profile) =>
+      importHar(JSON.stringify(np.sanitizeHar(np.buildHarLogFromRows(await importHar(harOf(requests, profile.entry)))))),
+  },
+  saz: { title: 'SAZ import', accepts: fitsSaz, toRows: (requests) => importSaz(requests) },
+  // Without timers nothing is known about the time between two sessions.
+  untimed: { title: 'SAZ import without session timers', accepts: fitsSaz, toRows: (requests) => importSaz(requests, false) },
+};
+// Every case of both sets, written again by each profile. The numbers are
+// [labelled requests, correct, missed, true but coarser, wrong and hedged], then every false
+// assertion by name. A rule change that moves one has to change it here.
+//
+// The download is a case of the first set: a request that Chromium marks as
+// canceled, after a wait of nearly twelve seconds. A writer without error
+// codes leaves a slow answer, and the label says that nothing is wrong.
+const UNMARKED_DOWNLOAD = 'long download stopped after the server had answered -> slow-server';
+const VARIANTS = [
+  ['chromium', 'har', [281, 163, 19, 1, 4], [LONE_CALLBACK, PROBE, CUT_UPLOAD, PLAIN_POLL]],
+  ['chromium', 'sanitized', [281, 132, 41, 6, 6], [LONE_CALLBACK, ...REDACTED_FLOW_ERRORS, PROBE, CUT_UPLOAD, PLAIN_POLL]],
+  ['chromium', 'saz', [194, 101, 6, 1, 4], [LONE_CALLBACK, PROBE, PLAIN_POLL]],
+  // No duration is known, so no wait is called slow.
+  ['chromium', 'untimed', [194, 79, 22, 1, 10], [LONE_CALLBACK, PROBE]],
+  ['firefox', 'har', [280, 105, 78, 1, 4], [UNMARKED_DOWNLOAD, LONE_CALLBACK, PROBE, PLAIN_POLL]],
+  ['playwright', 'har', [280, 115, 67, 1, 4], [UNMARKED_DOWNLOAD, LONE_CALLBACK, PROBE, CUT_UPLOAD, PLAIN_POLL]],
+  ['plain', 'har', [280, 96, 78, 1, 13], [UNMARKED_DOWNLOAD, LONE_CALLBACK, PROBE, PLAIN_POLL]],
+  ['plain', 'sanitized', [280, 73, 92, 6, 15], [UNMARKED_DOWNLOAD, LONE_CALLBACK, ...REDACTED_FLOW_ERRORS, PROBE, PLAIN_POLL]],
+];
+// The first set alone met 0% on every path. On the harder set the share of
+// false assertions has to stay under this for all variants together.
+const MAX_VARIANT_FALSE_ASSERTION_RATE = 0.02;
+
+describe('measured on variants of every case', () => {
+  const cases = listCases([...CASES, ...STAGE_3_CASES]);
+  const totals = [];
+
+  for (const [profileKey, pathKey, numbers, falseAssertions] of VARIANTS) {
+    const profile = PROFILES[profileKey];
+    const path = VARIANT_PATHS[pathKey];
+    test(profile.title + ': ' + path.title, async () => {
+      const measured = await measure(
+        { accepts: (testCase) => profile.accepts(testCase) && path.accepts(testCase), toRows: (requests) => path.toRows(requests, profile) },
+        cases,
+        (testCase) => buildVariant(testCase, profileKey),
+      );
+      totals.push(...measured.judged);
+      const wrong = (verdict) => measured.judged.filter((item) => item.verdict === verdict).map((item) => item.name + ' -> ' + item.top);
+      console.log(report(profile.title + ', ' + path.title, measured,
+        [...wrong('wrong-likely').map((line) => 'wrong-likely: ' + line), ...wrong('wrong-possible').map((line) => 'wrong-possible: ' + line)]));
+      const { requests, correct, missed, coarser, wrongPossible } = measured.result;
+      expect(wrong('wrong-likely')).toEqual(falseAssertions.map((name) => name.replace(' ->', ' [' + profileKey + '] ->')));
+      expect([requests, correct, missed, coarser, wrongPossible]).toEqual(numbers);
+    }, 60000);
+  }
+
+  test('all variants together', () => {
+    expect(totals.length).toBeGreaterThan(0);
+    console.log(report('all variants', { judged: totals, result: score(totals) }, []));
+    expect(totals).toHaveLength(VARIANTS.reduce((sum, [, , [requests]]) => sum + requests, 0));
+    expect(score(totals).falseAssertionRate).toBeLessThan(MAX_VARIANT_FALSE_ASSERTION_RATE);
+  });
 });
