@@ -233,7 +233,7 @@ const _NetworkPlus = (function () {
    }),
   });
   const TIMING_EVIDENCE_LIMITATION = 'Browser-observed timing phases help locate reported delay. They do not prove packet loss, cabling or RF faults, or a definitive root cause on the server.';
-  const TEST_EXTENSION_VERSION_FALLBACK = '1.24.0';
+  const TEST_EXTENSION_VERSION_FALLBACK = '1.25.0';
   const SAFE_SUPPORT_UNKNOWN = 'unknown';
   const SAFE_SUPPORT_OTHER_OS = 'Other/unknown';
   const SAFE_SUPPORT_REVIEW_NOTICE = 'This summary intentionally excludes captured traffic. Review it before posting to a public issue.';
@@ -3006,6 +3006,12 @@ const _NetworkPlus = (function () {
   ];
   const MIN_RARE_PAIRS = 3;
   const MIN_RARE_PAIR_RATE = 0.1;
+  // A token that is the whole of a value (see looksRandomToken): two rare
+  // pairs, or one beside another signal, settle it up to this length. A
+  // longer one shows two signals of its own, and words run together that
+  // long come by a second rare pair too easily.
+  const MIN_STANDALONE_RARE_PAIRS = 2;
+  const MAX_STANDALONE_TOKEN_LENGTH = 32;
 
   /**
    * @param {string} digits
@@ -3054,12 +3060,20 @@ const _NetworkPlus = (function () {
   // letters that words hardly pair and puts capitals where no word starts;
   // ResourceNotFound, rg-prod-12 or x-ms-request-id do none of that. Two
   // signals are required, so a single odd word stays readable.
+  //
+  // Where the text stands also counts. A status code, a name or a word in a
+  // sentence is written by someone, so the two signals are asked of it. The
+  // whole of a value that nothing calls a label (a field named data or ref,
+  // a segment of a URL path) is `standalone`: there, letters of one case
+  // that pair twice as words hardly do, or once beside another signal, are
+  // a generated token. Written words run together seldom show a rare pair.
   /**
    * @param {unknown} value
    * @param {boolean} [joined] The caller took separators out of `value`.
+   * @param {boolean} [standalone] `value` is the whole of a value that no key names as a label.
    * @returns {boolean}
    */
-  function looksRandomToken(value, joined) {
+  function looksRandomToken(value, joined, standalone) {
     const text = String(value == null ? '' : value);
     const length = text.length;
     if (length < MIN_RANDOM_SEGMENT_LENGTH || !/^[A-Za-z0-9]+$/.test(text)) return false;
@@ -3165,6 +3179,10 @@ const _NetworkPlus = (function () {
       const wordJoin = longestConsonantRun >= 5 && consonantRunsOfFour < 2;
       if (!wordJoin && usesLettersEvenly(text, letters)) signals += 1;
     }
+    if (signals < 2 && standalone && !joined && length <= MAX_STANDALONE_TOKEN_LENGTH &&
+        (lowers === 0 || lowers === letters)) {
+      return rarePairs >= MIN_STANDALONE_RARE_PAIRS || (signals === 1 && rarePairs >= 1);
+    }
     return signals >= 2;
   }
 
@@ -3193,11 +3211,13 @@ const _NetworkPlus = (function () {
   // text rarely carries a separator, a slug carries one every few letters.
   /**
    * @param {string} value
+   * @param {boolean} [standalone] See looksRandomToken. Only an unbroken token is judged that way.
    * @returns {boolean}
    */
-  function looksRandomUrlSafeToken(value) {
+  function looksRandomUrlSafeToken(value, standalone) {
     if (UUID_PATTERN.test(value)) return false;
     const pieces = value.split(/[-_]+/).filter(Boolean);
+    if (standalone && pieces.length === 1 && pieces[0] === value) return looksRandomToken(value, false, true);
     if (pieces.some((piece) => piece.length >= MIN_RANDOM_SEGMENT_LENGTH && looksRandomToken(piece))) return true;
     const joined = pieces.join('');
     if (joined.length < MIN_RANDOM_TOKEN_LENGTH || pieces.length < 2) return false;
@@ -3215,20 +3235,29 @@ const _NetworkPlus = (function () {
   function looksRandomBase64Token(value) {
     const body = value.replace(/=+$/, '');
     if (!/[+/]/.test(body)) return false;
-    return looksRandomToken(body.replace(/[+/]/g, ''), true);
+    if (looksRandomToken(body.replace(/[+/]/g, ''), true)) return true;
+    // One piece is a random token by itself and no piece is a written word
+    // (a route is api/v1/users/<token>): the pieces beside it are the rest of
+    // the same secret, and would stay readable if only that piece were taken.
+    const pieces = body.split(/[+/]+/).filter(Boolean);
+    return !pieces.some(isLabelWord) &&
+      pieces.some((piece) => piece.length >= MIN_RANDOM_TOKEN_LENGTH && looksRandomToken(piece));
   }
 
   // Replaces every secret-shaped span of `value` with the redaction marker.
   // 'strict' keeps to shapes that are unmistakable (a vendor prefix, a JWT, a
   // card number, an e-mail address) and is for values that are otherwise
   // meant to be kept, such as a request ID. 'standard' adds name=value pairs
-  // with a credential name and tokens that only look random.
+  // with a credential name and tokens that only look random. `standalone`
+  // says the caller holds the whole of a value that no key names as a label;
+  // a token that fills it is judged as looksRandomToken describes.
   /**
    * @param {unknown} value
    * @param {NetworkPlus.RedactionLevel} level
+   * @param {boolean} [standalone]
    * @returns {NetworkPlus.Redaction}
    */
-  function redactSecretText(value, level) {
+  function redactSecretText(value, level, standalone) {
     let text = String(value == null ? '' : value);
     let count = 0;
     if (text.length < 6) return /** @type {NetworkPlus.Redaction} */ ({ text, count });
@@ -3278,7 +3307,7 @@ const _NetworkPlus = (function () {
           if (DIAGNOSTIC_LABEL_PATTERN.test(before)) return match;
           if (REVISION_HASH_PATTERN.test(match) && REVISION_LABEL_PATTERN.test(before)) return match;
           if (POD_LABEL_PATTERN.test(before) && isPodName(match)) return match;
-          return looksRandomUrlSafeToken(match) ? mark() : match;
+          return looksRandomUrlSafeToken(match, standalone === true && match.length === whole.length) ? mark() : match;
         });
     }
     return /** @type {NetworkPlus.Redaction} */ ({ text, count });
@@ -3613,7 +3642,7 @@ const _NetworkPlus = (function () {
     }
     const identifier = HASHED_ASSET_SEGMENT_PATTERN.test(segment) ||
       isIdentifierPathSegment(segment, ancestors.map((word) => word.toLowerCase()));
-    const result = redactSecretText(segment, identifier ? 'strict' : 'standard');
+    const result = redactSecretText(segment, identifier ? 'strict' : 'standard', true);
     if (result.count === 0) return /** @type {NetworkPlus.SanitizedPath} */ ({ value: rawSegment, redacted: 0 });
     try {
       return /** @type {NetworkPlus.SanitizedPath} */ ({
@@ -4149,6 +4178,12 @@ const _NetworkPlus = (function () {
     'granttype',
   ]);
   const ERROR_PARENT_KEY_PATTERN = /^(?:error|errors|fault|problem|details|innererror|extensions|failure|failures)$/;
+  // Keys whose value is a label someone wrote: a status, a kind, a tag. A
+  // token under any other key is the whole of an unnamed value and is judged
+  // as `standalone` (see looksRandomToken). A key that ends in name is
+  // personal data and redacted before this is asked.
+  const LABEL_VALUE_KEY_PATTERN =
+    /(?:code|status|state|type|kind|reason|errors?|event|action|operation|method|mode|phase|stage|level|category|class|role|scope|feature|permission|severity|result|outcome|labels?|tags?)$/;
 
   // A MongoDB ObjectId under an id key: 24 hex digits that open with the
   // second it was created. A record identifier, kept like a UUID is.
@@ -4285,7 +4320,7 @@ const _NetworkPlus = (function () {
           isNamedIdentifierValue(normalizedKey, value)
         ? 'strict'
         : 'standard';
-      const result = redactSecretText(value, level);
+      const result = redactSecretText(value, level, !LABEL_VALUE_KEY_PATTERN.test(normalizedKey));
       redactedCount += result.count;
       return result.text;
     };
@@ -5894,6 +5929,20 @@ const _NetworkPlus = (function () {
       batch.push(item);
     }
     return batches;
+  }
+
+  const ARCHIVE_SEARCH_MAX_READERS = 4;
+
+  // How many workers read the batches of one archive at a time: never more
+  // than there are batches, and one core is left to the panel.
+  /**
+   * @param {number} batchCount
+   * @param {number | undefined} cores
+   * @returns {number}
+   */
+  function planArchiveSearchReaders(batchCount, cores) {
+    const spare = typeof cores === 'number' && cores > 1 ? Math.floor(cores) - 1 : 1;
+    return Math.max(1, Math.min(ARCHIVE_SEARCH_MAX_READERS, batchCount, spare));
   }
 
   /**
@@ -22950,17 +22999,20 @@ const _NetworkPlus = (function () {
     if (!rows.length) return;
     const options = { ...srch.options };
     const rules = queries.filter(Boolean).map(query => compileSearchQuery(query, options).regex);
+    const optionsKey = JSON.stringify(options);
     const current = () => srch.fullResponses === job && !job.controller.signal.aborted &&
       srch.scope.resBody && srch.keywords.every((kw, i) =>
         (isApplicableSearchKeyword(kw, srch.options) ? kw.query : '') === queries[i]) &&
-      srch.keywords.length === queries.length && JSON.stringify(srch.options) === JSON.stringify(options);
+      srch.keywords.length === queries.length && JSON.stringify(srch.options) === optionsKey;
     job.running = true;
     // Batch archive lookups by File. Re-reading from byte zero per request is
     // quadratic for large captures, especially when the body cache has evicted rows.
     const run = async () => {
       const search = createPayloadSearcher(job.controller.signal);
-      const applyResult = (row, result, reason) => {
-        if (!current() || row._retentionDisposed) return;
+      const searchers = [search];
+      // Only for a row of a search that current() has just confirmed.
+      const recordResult = (row, result, reason) => {
+        if (row._retentionDisposed) return;
         job.attempted.add(row);
         if (!result) {
           job.reasons.set(row, reason || 'missing');
@@ -22968,13 +23020,18 @@ const _NetworkPlus = (function () {
         }
         job.searched.add(row);
         let index = 0;
-        const matches = new Set();
+        let matches = null;
         for (let i = 0; i < queries.length; i++) {
-          if (queries[i] && result[index++]) matches.add(i);
+          if (!queries[i] || !result[index++]) continue;
+          if (!matches) matches = new Set();
+          matches.add(i);
         }
-        if (matches.size) job.matches.set(row, matches);
+        if (matches) job.matches.set(row, matches);
       };
-      const scan = async (row, payload) => {
+      const applyResult = (row, result, reason) => {
+        if (current()) recordResult(row, result, reason);
+      };
+      const scan = async (row, payload, searcher = search) => {
         if (!current() || row._retentionDisposed) return;
         try {
           if (row._mirrorSearchResponse && !row._responseSearchSource && !payload) {
@@ -22988,7 +23045,7 @@ const _NetworkPlus = (function () {
             applyResult(row, null, reason);
             return;
           }
-          const result = await search.scanWithStatus(text, rules);
+          const result = await searcher.scanWithStatus(text, rules);
           applyResult(row, result.results, result.reason);
         } catch (_error) {
           applyResult(row, null, 'failed');
@@ -23018,22 +23075,50 @@ const _NetworkPlus = (function () {
                 await scan(row, { content: entry.response.content?.text, encoding: entry.response.content?.encoding });
               }
             } else if (group.every((row) => isHarByteRange(row._responseSearchSource.byteRange?.(), file.size))) {
-              for (const batch of planArchiveSearchBatches(group)) {
-                if (!current()) return;
-                const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
-                const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
-                  ? await search.scanArchive(file, batch.map((item) => item.range), rules)
-                  : null;
-                for (let i = 0; i < batch.length; i++) {
-                  if (!current()) return;
-                  const { row } = batch[i];
-                  const answer = answers?.[i];
-                  if (Array.isArray(answer)) applyResult(row, answer);
-                  // An encoded body needs the row's charset, so it comes back
-                  // to be decoded here. Without an answer the row is read alone.
-                  else await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined);
+              // Each reader takes the next batch on its own worker, so the
+              // file is read on several threads while this one applies the
+              // answers. A row's answer does not depend on the order.
+              const batches = planArchiveSearchBatches(group);
+              let next = 0;
+              let failure = null;
+              // A keyword typed and deleted again leaves this search current,
+              // but a reader that looked in between has dropped its batch.
+              // Once one has, every reader stops and the rows are read again.
+              let stale = false;
+              const isLive = () => {
+                if (!stale && !current()) stale = true;
+                return !stale;
+              };
+              const readBatches = (searcher) => (async () => {
+                while (!failure && next < batches.length && isLive()) {
+                  const batch = batches[next++];
+                  const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
+                  const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
+                    ? await searcher.scanArchive(file, batch.map((item) => item.range), rules)
+                    : null;
+                  // The search can only change while this waits.
+                  let live = isLive();
+                  for (let i = 0; live && i < batch.length; i++) {
+                    const { row } = batch[i];
+                    const answer = answers?.[i];
+                    if (Array.isArray(answer)) recordResult(row, answer);
+                    else {
+                      // An encoded body needs the row's charset, so it comes back
+                      // to be decoded here. Without an answer the row is read alone.
+                      await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined, searcher);
+                      live = isLive();
+                    }
+                  }
                 }
-              }
+              })().catch((error) => {
+                // The other readers stop at their next batch.
+                failure = failure || { error };
+              });
+              const readerCount = planArchiveSearchReaders(batches.length, globalThis.navigator?.hardwareConcurrency);
+              while (searchers.length < readerCount) searchers.push(createPayloadSearcher(job.controller.signal));
+              await Promise.all(searchers.slice(0, readerCount).map(readBatches));
+              if (failure) throw failure.error;
+              if (stale || !current()) return;
             } else {
               const wanted = new Map(group.map(row => [row._responseSearchSource.index, row]));
               const queued = [];
@@ -23069,7 +23154,7 @@ const _NetworkPlus = (function () {
           for (const row of group) job.attempted.add(row);
         }
       } finally {
-        search.close();
+        for (const searcher of searchers) searcher.close();
         job.running = false;
         if (current()) refreshSearchForChangedRows(rows);
       }
@@ -23078,7 +23163,7 @@ const _NetworkPlus = (function () {
   }
 
   const SEARCH_SLICE_MIN_ROWS = 20000;
-  const SEARCH_SLICE_MS = 24;
+  const SEARCH_SLICE_MS = 8;
 
   function needsSlicedSearch() {
     return state.rows.length > SEARCH_SLICE_MIN_ROWS &&
@@ -23091,6 +23176,9 @@ const _NetworkPlus = (function () {
   // changed since. Returns false when a later search replaced this one.
   async function prepareSearchAnswers(isCurrent) {
     const srch = state.search;
+    // The bodies kept in the archive are read off this thread, so that read
+    // starts now and runs beside the slices instead of after them.
+    syncFullResponseSearch(srch);
     const queries = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options)).map((kw) => kw.query);
     const matcher = createSearchMatcher(srch.matchMemo, { ...srch.scope }, { ...srch.options }, queries);
     const rows = state.rows;
@@ -24534,18 +24622,20 @@ const _NetworkPlus = (function () {
     // Every painted match is out of date once the search gives up.
     if (!hadFailed && hasSearchFailed()) return -1;
     const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
-    const candidates = new Set([...changedRows, ...search.repaintCandidates]);
-    search.repaintCandidates.clear();
     const restricted = search.matchesOnly && hasActiveSearchKeywords(search.keywords, search.options);
     const listed = restricted ? new Set(state.filteredRows) : null;
-    const isShown = (row) => !!document.getElementById('request-row-' + row.id);
-    const windowedRows = listed && gridWindow && candidates.size > 0 ? new Set(gridWindow.rows) : null;
-    // Only a painted row can be out of date, and a windowed list paints few.
-    if (gridWindow && !listed) {
-      for (const row of Array.from(candidates)) {
-        if (!gridWindow.elements.has(row)) candidates.delete(row);
+    // Only a painted row can be out of date, and a windowed list paints few:
+    // the rest are left out here, since a full body search names every row.
+    const paintedRows = gridWindow && !listed ? gridWindow.elements : null;
+    const candidates = new Set();
+    for (const rows of [changedRows, search.repaintCandidates]) {
+      for (const row of rows) {
+        if (!paintedRows || paintedRows.has(row)) candidates.add(row);
       }
     }
+    search.repaintCandidates.clear();
+    const isShown = (row) => !!document.getElementById('request-row-' + row.id);
+    const windowedRows = listed && gridWindow && candidates.size > 0 ? new Set(gridWindow.rows) : null;
     const repaint = new Set();
     for (const row of candidates) {
       const painted = isShown(row);
@@ -34438,6 +34528,7 @@ const _NetworkPlus = (function () {
     getGridScroll,
     planGridWindow,
     planArchiveSearchBatches,
+    planArchiveSearchReaders,
     createImportPool,
     estimateImportedRowBytes,
     getImportMemoryBudget,

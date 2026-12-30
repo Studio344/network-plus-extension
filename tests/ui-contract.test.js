@@ -1971,7 +1971,11 @@ describe('release trust static contracts', () => {
     const changedBlock = js.slice(changedStart, changedEnd);
     // Rows the caller names, rows whose searched fields changed since they
     // were painted, and the rows the current-match marker left and reached.
-    expect(staleBlock).toContain('const candidates = new Set([...changedRows, ...search.repaintCandidates]);');
+    // A windowed list keeps only its painted rows: a full body search names
+    // every row of the capture.
+    expect(staleBlock).toContain('const paintedRows = gridWindow && !listed ? gridWindow.elements : null;');
+    expect(staleBlock).toContain('for (const rows of [changedRows, search.repaintCandidates]) {');
+    expect(staleBlock).toContain('if (!paintedRows || paintedRows.has(row)) candidates.add(row);');
     expect(staleBlock).toContain('if (currentMatch !== previousCurrentMatch) {');
     expect(staleBlock).toContain('search.repaintCandidates.clear();');
     expect(staleBlock).toContain('if (listed && listed.has(row) && shown !== search.rowColors.has(row)) return -1;');
@@ -1983,6 +1987,19 @@ describe('release trust static contracts', () => {
     expect(changedBlock).toContain('if (repainted < 0) renderBody();');
     expect(changedBlock).toContain('else if (repainted === 0) updateListSearchStatus();');
     expect(js).toContain('if (current()) refreshSearchForChangedRows(rows);');
+    // A sliced search starts the archive read before its first slice, and
+    // every reader of that read is closed with it.
+    const prepareBlock = js.slice(js.indexOf('async function prepareSearchAnswers'), js.indexOf('function markSearchFailed'));
+    expect(prepareBlock.indexOf('syncFullResponseSearch(srch);')).toBeGreaterThan(-1);
+    expect(prepareBlock.indexOf('syncFullResponseSearch(srch);')).toBeLessThan(prepareBlock.indexOf('await yieldToEventLoop();'));
+    const archiveBlock = js.slice(js.indexOf('function syncFullResponseSearch'), js.indexOf('const SEARCH_SLICE_MIN_ROWS'));
+    expect(archiveBlock).toContain('await Promise.all(searchers.slice(0, readerCount).map(readBatches));');
+    expect(archiveBlock).toContain('await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined, searcher);');
+    expect(archiveBlock).toContain('for (const searcher of searchers) searcher.close();');
+    // A reader that dropped a batch stops the others, and the rows it left
+    // stay unattempted for the next read.
+    expect(archiveBlock).toContain('if (!stale && !current()) stale = true;');
+    expect(archiveBlock).toContain('if (stale || !current()) return;');
     // The incremental append repaints stale rows before painting new ones,
     // and a receiving row refreshed in place asks for the same check.
     const appendBlock = js.slice(js.indexOf('function appendIncrementalRows'), js.indexOf('function replaceRenderedRowStates'));

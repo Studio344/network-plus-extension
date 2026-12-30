@@ -4,7 +4,12 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.24.0.
+- No changes have been recorded since v1.25.0.
+
+## v1.25.0 - 2026-12-30
+
+- ⚡ **Search in a large import** — Search across a very large imported HAR finishes about a third sooner: bodies left in the file are read on several threads while the list is searched.
+- 🔒 **Tokens under plain fields** — Sanitized output now redacts more one-case random tokens that fill a neutral JSON field or URL path segment, and all of a base64 secret split by + or /.
 
 ## v1.24.0 - 2026-12-29
 
