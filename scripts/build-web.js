@@ -11,6 +11,8 @@
 const fs = require('fs');
 const path = require('path');
 
+const { INDEX, SHOTS, indexHeadTags, renderGuidePages, renderSitemap, shotPath } = require('./web-pages');
+
 const ROOT = path.join(__dirname, '..');
 const DEFAULT_OUT_DIR = path.join(ROOT, 'dist', 'web');
 
@@ -27,7 +29,7 @@ const PANEL_FILES = Object.freeze([
   'assets/support-otter.png',
 ]);
 // Site-only sources, flattened into the site root.
-const WEB_FILES = Object.freeze(['web.css', 'web-boot.js', 'web-app.js', 'trace-import.js']);
+const WEB_FILES = Object.freeze(['web.css', 'web-boot.js', 'web-app.js', 'trace-import.js', 'sample-capture.js']);
 
 // The page promises that an opened capture is never sent anywhere. This policy
 // makes the browser enforce it: no fetch, XHR, WebSocket, beacon or form post
@@ -50,9 +52,22 @@ const CONTENT_SECURITY_POLICY = [
 const HEAD_ADDITIONS = [
   `<meta http-equiv="Content-Security-Policy" content="${CONTENT_SECURITY_POLICY}"/>`,
   '<meta name="referrer" content="no-referrer"/>',
-  '<meta name="description" content="Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted."/>',
+  ...indexHeadTags(),
   '<link rel="icon" type="image/png" sizes="48x48" href="icons/icon48.png"/>',
 ].join('\n  ');
+
+// The guide pages have no panel, so they cannot load panel.css for its colors.
+// Their stylesheet starts with the panel's own light and dark variables, taken
+// from panel.css at build time, so there is still one palette.
+function renderPagesStylesheet(panelCss, pagesCss) {
+  const start = panelCss.indexOf('\n:root{');
+  const end = panelCss.indexOf('\n}}\n', start);
+  const theme = start === -1 || end === -1 ? '' : panelCss.slice(start + 1, end + 3);
+  if ((theme.match(/--bg:/g) || []).length !== 2 || !theme.includes('@media (prefers-color-scheme: dark){:root{')) {
+    throw new Error('build-web: expected the light and dark theme variables at the top of panel.css');
+  }
+  return '/* Theme variables copied from panel.css by scripts/build-web.js. */\n' + theme + '\n\n' + pagesCss;
+}
 
 function replaceOnce(source, needle, replacement, label) {
   const first = source.indexOf(needle);
@@ -68,12 +83,7 @@ function replaceOnce(source, needle, replacement, label) {
 function renderIndex(panelHtml, landingHtml) {
   let html = panelHtml;
   html = replaceOnce(html, '<meta charset="utf-8"/>', '<meta charset="utf-8"/>\n  ' + HEAD_ADDITIONS, 'charset');
-  html = replaceOnce(
-    html,
-    '<title>Network+</title>',
-    '<title>Network+ Web: open HAR, SAZ and Playwright traces in your browser</title>',
-    'title',
-  );
+  html = replaceOnce(html, '<title>Network+</title>', `<title>${INDEX.title}</title>`, 'title');
   html = replaceOnce(
     html,
     '<link rel="stylesheet" href="panel.css"/>',
@@ -90,7 +100,7 @@ function renderIndex(panelHtml, landingHtml) {
   html = replaceOnce(
     html,
     '<script src="panel.js"></script>',
-    '<script src="panel.js"></script>\n  <script src="trace-import.js"></script>\n  <script src="web-app.js"></script>',
+    '<script src="panel.js"></script>\n  <script src="trace-import.js"></script>\n  <script src="sample-capture.js"></script>\n  <script src="web-app.js"></script>',
     'panel script',
   );
   return html;
@@ -124,13 +134,18 @@ function buildWebSite({ root = ROOT, outDir = DEFAULT_OUT_DIR } = {}) {
 
   for (const file of PANEL_FILES) write(file, fs.readFileSync(path.join(root, file)));
   for (const file of WEB_FILES) write(file, fs.readFileSync(path.join(root, 'web', file)));
+  const landingHtml = fs.readFileSync(path.join(root, 'web', 'landing.html'), 'utf8');
+  write('index.html', renderIndex(fs.readFileSync(path.join(root, 'panel.html'), 'utf8'), landingHtml));
+  for (const page of renderGuidePages(landingHtml)) write(page.path, page.html);
   write(
-    'index.html',
-    renderIndex(
-      fs.readFileSync(path.join(root, 'panel.html'), 'utf8'),
-      fs.readFileSync(path.join(root, 'web', 'landing.html'), 'utf8'),
+    'pages.css',
+    renderPagesStylesheet(
+      fs.readFileSync(path.join(root, 'panel.css'), 'utf8'),
+      fs.readFileSync(path.join(root, 'web', 'pages.css'), 'utf8'),
     ),
   );
+  for (const [shot, source] of Object.entries(SHOTS)) write(shotPath(shot), fs.readFileSync(path.join(root, source)));
+  write('sitemap.xml', renderSitemap());
   // GitHub Pages runs Jekyll unless this file exists; the site needs no build.
   write('.nojekyll', '');
   write('.network-plus-web', '');
@@ -152,4 +167,5 @@ module.exports = {
   WEB_FILES,
   buildWebSite,
   renderIndex,
+  renderPagesStylesheet,
 };

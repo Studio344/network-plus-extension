@@ -76,7 +76,7 @@ const EXITS = {
     exportCsv: 1,
     exportHAR: 3,
   },
-  File: { init: 1, traceToHarFile: 1 },
+  File: { init: 1, openSample: 1, traceToHarFile: 1 },
   '.createWritable': {},
   '.download': { triggerObjectUrlDownload: 1 },
   // Once outside a function, where it is exported for the tests.
