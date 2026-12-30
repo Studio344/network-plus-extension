@@ -19,6 +19,9 @@ const {
 } = require('./helpers/browser-harness');
 const { serveWebSite } = require('./helpers/web-site');
 const { FLAGS, SECRETS, buildSaz } = require('./helpers/saz-fixture');
+const { LANGUAGES, PAGES, pagePath } = require('../scripts/web-pages');
+
+const GUIDE_PATHS = PAGES.flatMap((page) => LANGUAGES.map((language) => pagePath(page.slug, language)));
 
 const browserExecutable = findBrowserExecutable();
 const runningInCi =
@@ -219,7 +222,10 @@ describe('Network+ Web in a real browser', () => {
     '#webTitle',
     '.web-lead',
     '#webChoose',
+    '#webSample',
     '#webSkip',
+    '.web-store-line a:first-of-type',
+    '.web-store-line a:last-of-type',
   ];
   const overflow = () =>
     evaluate(
@@ -240,10 +246,18 @@ describe('Network+ Web in a real browser', () => {
       })()`,
     );
 
-  async function shot(name) {
+  // `wholePage` keeps what is below the fold too; a guide page is a document to read.
+  async function shot(name, wholePage = false) {
     if (!shotDirectory) return;
     fs.mkdirSync(shotDirectory, { recursive: true });
-    const { data } = await browser.cdp.send('Page.captureScreenshot', { format: 'png' });
+    // Clipped to the emulated size: a phone viewport is taller than the real window, and an
+    // unclipped capture repeats the top of the page below the window's edge.
+    const { cssContentSize, cssLayoutViewport } = await browser.cdp.send('Page.getLayoutMetrics');
+    const { width, height } = wholePage
+      ? cssContentSize
+      : { width: cssLayoutViewport.clientWidth, height: cssLayoutViewport.clientHeight };
+    const options = { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } };
+    const { data } = await browser.cdp.send('Page.captureScreenshot', options);
     fs.writeFileSync(path.join(shotDirectory, name + '.png'), Buffer.from(data, 'base64'));
   }
 
@@ -521,6 +535,243 @@ describe('Network+ Web in a real browser', () => {
       }
     },
     120000,
+  );
+
+  browserTest(
+    'opens the built-in sample through the panel import in one click, and from a link',
+    async () => {
+      await open();
+      await evaluate(browser.cdp, "document.getElementById('webSample').click()");
+      await waitUntil(gridShows('recommendations'), 'the sample rows');
+      await waitUntil(
+        "/(^|\\D)12 requests/.test(document.getElementById('counter').textContent)",
+        'all twelve sample requests',
+      );
+      const state = await evaluate(
+        browser.cdp,
+        `({
+          landingHidden: document.getElementById('webLanding').hidden,
+          state: document.documentElement.getAttribute('data-web-state'),
+          status: document.getElementById('statusText').textContent,
+          failed: ['503', '401', '404'].filter((code) =>
+            Array.from(document.querySelectorAll('#tbody td')).some((cell) => cell.textContent.trim() === code),
+          ),
+        })`,
+      );
+      expect(state.landingHidden).toBe(true);
+      expect(state.state).toBe('viewer');
+      // The panel reports it as an imported HAR: the sample took the same path as a dropped file.
+      expect(state.status).toMatch(/12 requests from HAR/);
+      expect(state.failed).toEqual(['503', '401', '404']);
+      expect(await pageProblems()).toBe('{"csp":[],"errors":[]}');
+      await shot('sample-1280');
+
+      // The failed order and the export dialog are the pictures on the guide pages (web/shots/).
+      await evaluate(
+        browser.cdp,
+        `Array.from(document.querySelectorAll('#tbody tr')).find((row) => Array.from(row.cells).some((cell) => cell.textContent.trim() === '503')).click()`,
+      );
+      await waitUntil(
+        "document.body.textContent.includes('503 Service Unavailable')",
+        'the failed order in the inspector',
+      );
+      await delay(300);
+      await shot('sample-detail-1280');
+      await evaluate(browser.cdp, "document.getElementById('exportHarBtn').click()");
+      await waitUntil("document.getElementById('dataSafetyDialog').open", 'the export dialog');
+      // The button the sanitizer guide tells the visitor to choose.
+      expect(await evaluate(browser.cdp, "document.getElementById('dataSafetySanitizedBtn').textContent.trim()")).toBe(
+        'Export sanitized HAR',
+      );
+      expect(await evaluate(browser.cdp, "document.getElementById('exportHarBtn').title")).toMatch(
+        /^Export network data/,
+      );
+      await delay(300);
+      await shot('sample-export-1280');
+      await evaluate(browser.cdp, "document.getElementById('dataSafetyDialog').close()");
+
+      // A guide page links here with the language of that page and the sample already open.
+      await setViewport(1280, 800);
+      await browser.cdp.send('Page.navigate', { url: site.origin + '/?lang=ja&sample=1' });
+      await waitUntil(
+        "document.readyState === 'complete' && document.documentElement.getAttribute('data-web-state') === 'viewer'",
+        'the viewer from a sample link',
+      );
+      await waitUntil(gridShows('recommendations'), 'the sample rows from a link');
+      expect(
+        await evaluate(
+          browser.cdp,
+          `({
+            lang: document.documentElement.lang,
+            select: document.getElementById('langSelect').value,
+            search: location.search,
+          })`,
+        ),
+        // The link is followed once: neither parameter stays to be replayed by a reload.
+      ).toEqual({ lang: 'ja', select: 'ja', search: '?view=offline' });
+      expect(await pageProblems()).toBe('{"csp":[],"errors":[]}');
+
+      // Anything else in those parameters changes nothing.
+      await browser.cdp.send('Page.navigate', { url: site.origin + '/?lang=xx&sample=0' });
+      await waitUntil(
+        "document.readyState === 'complete' && location.search === '?view=offline'",
+        'the landing from a link with unknown values',
+      );
+      expect(
+        await evaluate(
+          browser.cdp,
+          `({
+            state: document.documentElement.getAttribute('data-web-state'),
+            lang: document.documentElement.lang,
+            rows: document.querySelectorAll('#tbody tr').length,
+          })`,
+        ),
+      ).toEqual({ state: 'landing', lang: 'en', rows: 0 });
+
+      // At a desktop size the store links are on the first screen, under the drop area.
+      expect(
+        await evaluate(
+          browser.cdp,
+          `Array.from(document.querySelectorAll('.web-store-line a'), (link) => link.getBoundingClientRect().bottom <= window.innerHeight)`,
+        ),
+      ).toEqual([true, true]);
+
+      // If the sample script did not load, the visitor is told and stays on the landing.
+      await evaluate(browser.cdp, "delete window.NetworkPlusSample; document.getElementById('webSample').click()");
+      await waitUntil("!document.getElementById('webNotice').hidden", 'the missing-sample notice');
+      expect(
+        await evaluate(
+          browser.cdp,
+          `({
+            notice: document.getElementById('webNotice').textContent,
+            landingHidden: document.getElementById('webLanding').hidden,
+          })`,
+        ),
+      ).toEqual({ notice: 'The sample could not be loaded. Reload the page and try again.', landingHidden: false });
+    },
+    90000,
+  );
+
+  browserTest(
+    'shows every guide page without a script, a blocked resource or sideways scrolling, and leads into the viewer',
+    async () => {
+      const openGuide = async (file) => {
+        await browser.cdp.send('Page.navigate', { url: site.origin + '/' + file });
+        await waitUntil(
+          "document.readyState === 'complete' && location.pathname.endsWith(" +
+            JSON.stringify('/' + file) +
+            ") && !!document.querySelector('h1')",
+          'the guide page ' + file,
+        );
+        await delay(150);
+      };
+      const measure = () =>
+        evaluate(
+          browser.cdp,
+          `(() => {
+            const outside = (element) => {
+              const box = element.getBoundingClientRect();
+              return box.width === 0 || box.left < 0 || box.right > window.innerWidth;
+            };
+            const links = Array.from(document.querySelectorAll('a'));
+            return {
+              lang: document.documentElement.lang,
+              pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+              cutOff: Array.from(document.querySelectorAll('a, h1, h2, img, li, dd, pre')).filter(outside).length,
+              brokenImages: Array.from(document.images).filter((image) => !image.complete || !image.naturalWidth).length,
+              scripts: document.querySelectorAll('script:not([type="application/ld+json"])').length,
+              styled: getComputedStyle(document.querySelector('.web-primary')).backgroundColor !== 'rgba(0, 0, 0, 0)',
+              smallestLink: Math.floor(Math.min(...links.map((link) => link.getBoundingClientRect().height))),
+              background: getComputedStyle(document.body).backgroundColor,
+              scrolledTo: (window.scrollTo(500, 0), window.scrollX),
+            };
+          })()`,
+        );
+      for (const [width, mobile] of [
+        [1280, false],
+        [375, true],
+        [320, true],
+      ]) {
+        await setViewport(width, mobile ? 720 : 800, mobile);
+        for (const file of GUIDE_PATHS) {
+          await openGuide(file);
+          const state = await measure();
+          expect({ file, width, ...state }).toMatchObject({
+            file,
+            width,
+            lang: file.startsWith('ja/') ? 'ja' : 'en',
+            pageOverflow: 0,
+            cutOff: 0,
+            brokenImages: 0,
+            scripts: 0,
+            styled: true,
+            scrolledTo: 0,
+          });
+          // 44px targets on a phone; 24px is the floor for a pointer.
+          expect({ file, width, target: state.smallestLink >= (mobile ? 44 : 24) }).toEqual({
+            file,
+            width,
+            target: true,
+          });
+          expect(await pageProblems()).toBe('{"csp":[],"errors":[]}');
+          await shot('guide-' + file.replace(/\.html$/, '').replace('/', '-') + '-' + width, true);
+        }
+      }
+
+      // With no script, the theme follows the system setting.
+      await setViewport(1280, 800);
+      const scheme = (value) =>
+        browser.cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+      try {
+        await scheme('light');
+        await openGuide('har-sanitizer.html');
+        const light = (await measure()).background;
+        await shot('guide-har-sanitizer-light-1280', true);
+        await scheme('dark');
+        await openGuide('har-sanitizer.html');
+        expect((await measure()).background).not.toBe(light);
+        await shot('guide-har-sanitizer-dark-1280', true);
+      } finally {
+        await browser.cdp.send('Emulation.setEmulatedMedia', { features: [] });
+      }
+
+      // The sample link on a Japanese page opens the viewer in Japanese with the sample listed.
+      await openGuide('ja/saz-viewer.html');
+      await evaluate(browser.cdp, `document.querySelector('a[href$="sample=1"]').click()`);
+      await waitUntil(
+        "location.pathname === '/' && document.readyState === 'complete' && " +
+          "document.documentElement.getAttribute('data-web-state') === 'viewer'",
+        'the viewer from a guide page',
+      );
+      await waitUntil(gridShows('recommendations'), 'the sample rows from a guide page');
+      expect(await evaluate(browser.cdp, 'document.documentElement.lang')).toBe('ja');
+      await shot('sample-from-guide-ja-1280');
+
+      // The other button opens the landing, ready for a file, in the language of the page.
+      await openGuide('har-viewer.html');
+      await evaluate(browser.cdp, `document.querySelector('a.web-primary').click()`);
+      await waitUntil(
+        "location.pathname === '/' && document.readyState === 'complete' && " +
+          "document.documentElement.getAttribute('data-web-state') === 'landing' && document.documentElement.lang === 'en'",
+        'the landing from a guide page',
+      );
+      // Each guide is linked from the landing in the language it is showing.
+      expect(
+        await evaluate(
+          browser.cdp,
+          `Array.from(document.querySelectorAll('#webLanding a[data-web-page]'), (link) => link.getAttribute('href'))`,
+        ),
+      ).toEqual(PAGES.map((page) => pagePath(page.slug, 'en')));
+      await evaluate(browser.cdp, "document.getElementById('webLangJa').click()");
+      await waitUntil("document.documentElement.lang === 'ja'", 'Japanese landing');
+      expect(
+        await evaluate(
+          browser.cdp,
+          `Array.from(document.querySelectorAll('#webLanding a[data-web-page]'), (link) => link.getAttribute('href'))`,
+        ),
+      ).toEqual(PAGES.map((page) => pagePath(page.slug, 'ja')));
+    },
+    180000,
   );
 
   browserTest(

@@ -198,7 +198,8 @@ navigation, and general labels remain system sans.
 - **Exceptions:** Request rows and key/value rows keep their 3px block padding, because rows on screen matter more than the
   scale. JSON indents follow the width of the disclosure marker.
 - **Network+ Web:** The landing uses the same scale up to 48px, type at 12, 14, 16 and 20px plus the title, a 1000px column, and
-  one width step at 600px. Below it the gutter is 16px and targets are 44px.
+  one width step at 600px. Below it the gutter is 16px and targets are 44px. The guide pages load the same stylesheet and
+  take the panel's light and dark variables at build time, so they add no palette, size or spacing step of their own.
 
 ## Elevation
 

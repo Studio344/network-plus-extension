@@ -7,11 +7,47 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const np = require('../panel.js');
-const { CONTENT_SECURITY_POLICY, PANEL_FILES, WEB_FILES, buildWebSite, renderIndex } = require('../scripts/build-web');
+const vm = require('vm');
+const {
+  CONTENT_SECURITY_POLICY,
+  PANEL_FILES,
+  WEB_FILES,
+  buildWebSite,
+  renderIndex,
+  renderPagesStylesheet,
+} = require('../scripts/build-web');
+const {
+  LANGUAGES,
+  PAGE_CONTENT_SECURITY_POLICY,
+  PAGES,
+  SHOTS,
+  SITE_URL,
+  STORE_LINKS,
+  escapeHtml,
+  jsonLd,
+  landingIllustration,
+  pagePath,
+  shotPath,
+} = require('../scripts/web-pages');
 
 const ROOT = path.join(__dirname, '..');
 const read = (relative) => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
+const GUIDE_PATHS = PAGES.flatMap((page) => LANGUAGES.map((language) => pagePath(page.slug, language)));
+const SHOT_PATHS = Object.keys(SHOTS).map(shotPath);
+// Every address the site may link to outside itself.
+const OUTSIDE_LINKS = [
+  STORE_LINKS.chrome,
+  'https://github.com/Studio344/network-plus-extension',
+  'https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md',
+  'https://github.com/Studio344/network-plus-extension/issues/new/choose',
+  STORE_LINKS.edge,
+];
+const structuredData = (html) =>
+  Array.from(html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g), (match) =>
+    JSON.parse(match[1]),
+  );
+const attribute = (html, pattern) => (html.match(pattern) || [])[1];
 const decodeHtml = (markup) =>
   markup
     .replace(/<[^>]+>/g, '')
@@ -36,7 +72,19 @@ describe('Network+ Web build', () => {
   });
 
   test('writes exactly the panel runtime, the web layer and the page', () => {
-    expect(result.files).toEqual(['.network-plus-web', '.nojekyll', 'index.html', ...PANEL_FILES, ...WEB_FILES].sort());
+    expect(result.files).toEqual(
+      [
+        '.network-plus-web',
+        '.nojekyll',
+        'index.html',
+        'pages.css',
+        'sitemap.xml',
+        ...GUIDE_PATHS,
+        ...SHOT_PATHS,
+        ...PANEL_FILES,
+        ...WEB_FILES,
+      ].sort(),
+    );
   });
 
   test('ships the panel files byte for byte', () => {
@@ -64,9 +112,12 @@ describe('Network+ Web build', () => {
       'diagnostics.js',
       'panel.js',
       'trace-import.js',
+      'sample-capture.js',
       'web-app.js',
     ]);
-    expect(index).not.toMatch(/<script(?![^>]*\ssrc=)[^>]*>/);
+    // The one element without a source is structured data, which cannot run.
+    const inline = Array.from(index.matchAll(/<script(?![^>]*\ssrc=)[^>]*>/g), (match) => match[0]);
+    expect(inline).toEqual(['<script type="application/ld+json">']);
   });
 
   test('declares a policy that blocks every outgoing connection', () => {
@@ -89,7 +140,7 @@ describe('Network+ Web build', () => {
   test('loads nothing from another origin and embeds no tracker', () => {
     const loaded = Array.from(
       index.matchAll(
-        /<(?:script|link|img|iframe|source|video|audio|embed|object)\b[^>]*?\s(?:src|href|data)="([^"]+)"/g,
+        /<(?:script|link(?! rel="(?:canonical|alternate)")|img|iframe|source|video|audio|embed|object)\b[^>]*?\s(?:src|href|data)="([^"]+)"/g,
       ),
       (match) => match[1],
     );
@@ -112,15 +163,19 @@ describe('Network+ Web build', () => {
 
   test('links only to the stores, the repository and its documents', () => {
     const landing = read('web/landing.html');
-    const links = Array.from(landing.matchAll(/<a\s[^>]*href="([^"]+)"[^>]*>/g));
+    const all = Array.from(landing.matchAll(/<a\s[^>]*href="([^"]+)"[^>]*>/g));
     const readme = read('README.md');
-    expect(links.map((match) => match[1]).sort()).toEqual([
-      'https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo',
-      'https://github.com/Studio344/network-plus-extension',
-      'https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md',
-      'https://github.com/Studio344/network-plus-extension/issues/new/choose',
-      'https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal',
-    ]);
+    // The guides are pages of this site and open in the same tab.
+    const guides = all.filter(([, href]) => !/^https:/.test(href));
+    expect(guides.map((match) => match[1])).toEqual(PAGES.map((page) => pagePath(page.slug, 'en')));
+    for (const [tag] of guides) expect(tag).not.toContain('target=');
+    const links = all.filter(([, href]) => /^https:/.test(href));
+    expect(Array.from(new Set(links.map((match) => match[1]))).sort()).toEqual([...OUTSIDE_LINKS].sort());
+    // Each store is linked beside the drop area and again where recording is explained.
+    for (const store of Object.values(STORE_LINKS)) {
+      expect(links.filter(([, href]) => href === store)).toHaveLength(2);
+    }
+    expect(landing.indexOf('class="web-store-line"')).toBeLessThan(landing.indexOf('class="web-evidence"'));
     for (const [tag, href] of links) {
       // The store links are the ones version:check verifies in the README.
       if (/chromewebstore|microsoftedge/.test(href)) expect(readme).toContain(`(${href})`);
@@ -203,6 +258,349 @@ describe('Network+ Web build', () => {
       ...sanitized.headers.map((header) => `${header.name}: ${header.value}`),
     ];
     expect(rendered).toEqual(after);
+  });
+
+  test('describes the viewer to search engines and link previews without claiming a rating', () => {
+    expect(attribute(index, /<link rel="canonical" href="([^"]+)"\/>/)).toBe(SITE_URL);
+    expect(attribute(index, /<meta property="og:url" content="([^"]+)"\/>/)).toBe(SITE_URL);
+    expect(attribute(index, /<meta property="og:title" content="([^"]+)"\/>/)).toBe(
+      attribute(index, /<title>([^<]+)<\/title>/),
+    );
+    expect(attribute(index, /<meta property="og:description" content="([^"]+)"\/>/)).toBe(
+      attribute(index, /<meta name="description" content="([^"]+)"\/>/),
+    );
+    const image = attribute(index, /<meta property="og:image" content="([^"]+)"\/>/);
+    expect(image.startsWith(SITE_URL)).toBe(true);
+    expect(result.files).toContain(image.slice(SITE_URL.length));
+    const [application] = structuredData(index);
+    expect(application).toMatchObject({
+      '@context': 'https://schema.org',
+      '@type': 'WebApplication',
+      name: 'Network+ Web',
+      url: SITE_URL,
+      isAccessibleForFree: true,
+    });
+    expect(JSON.stringify(application)).not.toMatch(/aggregateRating|ratingValue|review/i);
+    // The policy still comes before anything that could load.
+    expect(index.indexOf('Content-Security-Policy')).toBeLessThan(index.indexOf('<link'));
+  });
+
+  describe('guide pages', () => {
+    const guides = () =>
+      PAGES.flatMap((page) =>
+        LANGUAGES.map((language) => ({
+          page,
+          language,
+          path: pagePath(page.slug, language),
+          html: fs.readFileSync(path.join(outDir, pagePath(page.slug, language)), 'utf8'),
+        })),
+      );
+    // Where a relative address on a page points, as a file of the site.
+    const resolve = (from, href) => {
+      const target = path.posix.join(path.posix.dirname(from), href.split(/[?#]/)[0]);
+      return target === './' ? 'index.html' : target;
+    };
+
+    test('each has its own title, description, canonical address and language alternates', () => {
+      const titles = new Set();
+      const descriptions = new Set();
+      for (const { page, language, path: file, html } of guides()) {
+        const copy = page[language];
+        expect(html).toContain(`<html lang="${language}">`);
+        expect(decodeHtml(attribute(html, /<title>([^<]+)<\/title>/))).toBe(copy.title);
+        expect(decodeHtml(attribute(html, /<meta name="description" content="([^"]+)"\/>/))).toBe(copy.description);
+        expect(attribute(html, /<link rel="canonical" href="([^"]+)"\/>/)).toBe(SITE_URL + file);
+        expect(attribute(html, /<meta property="og:url" content="([^"]+)"\/>/)).toBe(SITE_URL + file);
+        for (const code of LANGUAGES) {
+          expect(html).toContain(
+            `<link rel="alternate" hreflang="${code}" href="${SITE_URL + pagePath(page.slug, code)}"/>`,
+          );
+        }
+        expect(html).toContain(`hreflang="x-default" href="${SITE_URL + pagePath(page.slug, 'en')}"`);
+        expect(html.match(/<h1[ >]/g)).toHaveLength(1);
+        expect(html).toContain(`>${copy.heading}</h1>`);
+        titles.add(copy.title);
+        descriptions.add(copy.description);
+        // Short enough not to be cut in a result list.
+        const limit = language === 'ja' ? { title: 45, description: 90 } : { title: 65, description: 160 };
+        expect({ file, title: Array.from(copy.title).length <= limit.title }).toEqual({ file, title: true });
+        expect({ file, description: Array.from(copy.description).length <= limit.description }).toEqual({
+          file,
+          description: true,
+        });
+      }
+      expect(titles.size).toBe(GUIDE_PATHS.length);
+      expect(descriptions.size).toBe(GUIDE_PATHS.length);
+    });
+
+    test('are named on the landing as they name themselves', () => {
+      const app = read('web/web-app.js');
+      for (const page of PAGES) {
+        const key = 'guide' + page.slug.replace(/(^|-)([a-z])/g, (match, dash, letter) => letter.toUpperCase());
+        for (const language of LANGUAGES) {
+          const block = app.slice(app.indexOf(`    ${language}: {`));
+          const value = (name) => block.match(new RegExp(`^ {6}${name}: '([^']+)',$`, 'm'))[1];
+          expect({ key, language, name: value(key + 'Title'), summary: value(key) }).toEqual({
+            key,
+            language,
+            name: page[language].name,
+            summary: page[language].summary,
+          });
+        }
+      }
+    });
+
+    test('pair every term with a description and show a picture of the stated size', () => {
+      for (const { path: file, html } of guides()) {
+        expect({ file, terms: html.match(/<dt>/g).length }).toEqual({ file, terms: html.match(/<dd>/g).length });
+      }
+      for (const shot of SHOT_PATHS) {
+        const png = fs.readFileSync(path.join(outDir, shot));
+        expect(png.subarray(1, 4).toString('latin1')).toBe('PNG');
+        // The size the pages and the share tags declare.
+        expect({ shot, width: png.readUInt32BE(16), height: png.readUInt32BE(20) }).toEqual({
+          shot,
+          width: 1280,
+          height: 800,
+        });
+      }
+    });
+
+    test('escape what goes into markup and structured data', () => {
+      expect(escapeHtml('a < b & "c" > d')).toBe('a &lt; b &amp; &quot;c&quot; &gt; d');
+      const block = jsonLd({ text: '</script><script>alert(1)</script>' });
+      expect(block.match(/<\/script>/g)).toHaveLength(1);
+      expect(JSON.parse(block.replace(/^<script[^>]*>|<\/script>$/g, '')).text).toBe(
+        '</script><script>alert(1)</script>',
+      );
+    });
+
+    test('fail the build when the landing illustration moves or gains a nested block', () => {
+      const landing = read('web/landing.html');
+      expect(landingIllustration(landing, 'ja')).toContain('<figcaption>開いた記録</figcaption>');
+      expect(() => landingIllustration(landing.replace('class="web-evidence-pair"', 'class="moved"'), 'en')).toThrow(
+        /illustration/,
+      );
+      expect(() =>
+        landingIllustration(
+          landing.replace('<div class="web-evidence-pair">', '<div class="web-evidence-pair"><div>'),
+          'en',
+        ),
+      ).toThrow(/illustration/);
+      expect(() => landingIllustration(landing.replace('>In the file you share<', '>Shared<'), 'en')).toThrow(
+        /evidenceAfter/,
+      );
+    });
+
+    test('say the same things in English and Japanese', () => {
+      for (const page of PAGES) {
+        expect(Object.keys(page.ja).sort()).toEqual(Object.keys(page.en).sort());
+        for (const key of ['steps', 'facts', 'limits', 'faq']) {
+          expect({ slug: page.slug, key, length: page.ja[key].length }).toEqual({
+            slug: page.slug,
+            key,
+            length: page.en[key].length,
+          });
+        }
+      }
+    });
+
+    test('run no script and load only files of this site', () => {
+      for (const { path: file, html } of guides()) {
+        expect(attribute(html, /<meta http-equiv="Content-Security-Policy" content="([^"]+)"\/>/)).toBe(
+          PAGE_CONTENT_SECURITY_POLICY,
+        );
+        expect(html.indexOf('Content-Security-Policy')).toBeLessThan(html.indexOf('<link'));
+        const scripts = Array.from(html.matchAll(/<script[^>]*>/g), (match) => match[0]);
+        expect(scripts).toEqual(['<script type="application/ld+json">']);
+        expect(html).not.toMatch(/\son[a-z]+=|javascript:|<iframe|<form|<style|\sstyle=/i);
+        const loaded = Array.from(
+          html.matchAll(/<(?:link rel="(?:stylesheet|icon)"|img)[^>]*?\s(?:src|href)="([^"]+)"/g),
+          (match) => match[1],
+        );
+        expect(loaded.length).toBeGreaterThanOrEqual(4);
+        for (const url of loaded) {
+          expect({ file, url, built: result.files.includes(resolve(file, url)) }).toEqual({ file, url, built: true });
+        }
+      }
+      expect(PAGE_CONTENT_SECURITY_POLICY).not.toMatch(/https?:|\*|unsafe|script-src|connect-src/);
+    });
+
+    test('link into the viewer, to the other guides and to the same outside addresses as the landing', () => {
+      const readme = read('README.md');
+      for (const { page, language, path: file, html } of guides()) {
+        const links = Array.from(html.matchAll(/<a\s[^>]*href="([^"]+)"[^>]*>/g));
+        const outside = links.filter(([, href]) => /^[a-z][a-z0-9+.-]*:/i.test(href));
+        expect(Array.from(new Set(outside.map((match) => match[1]))).sort()).toEqual([...OUTSIDE_LINKS].sort());
+        for (const [tag, href] of outside) {
+          if (/chromewebstore|microsoftedge/.test(href)) expect(readme).toContain(`(${href})`);
+          expect(tag).toContain('target="_blank"');
+          expect(tag).toContain('rel="noopener noreferrer"');
+        }
+        const inside = links.filter((link) => !outside.includes(link)).map((match) => decodeHtml(match[1]));
+        const viewer = (language === 'en' ? './' : '../') + '?lang=' + language;
+        // The way into the viewer keeps the language of the page, and one link opens the sample.
+        expect(inside.filter((href) => href === viewer).length).toBeGreaterThanOrEqual(2);
+        expect(inside.filter((href) => href === viewer + '&sample=1')).toHaveLength(1);
+        const targets = inside.map((href) => resolve(file, href));
+        for (const [position, target] of targets.entries()) {
+          expect({ file, href: inside[position], built: result.files.includes(target) }).toEqual({
+            file,
+            href: inside[position],
+            built: true,
+          });
+        }
+        for (const other of PAGES.filter((candidate) => candidate !== page)) {
+          expect(targets).toContain(pagePath(other.slug, language));
+        }
+        for (const code of LANGUAGES) expect(targets).toContain(pagePath(page.slug, code));
+      }
+    });
+
+    test('carry structured data that matches what the page shows', () => {
+      for (const { page, language, path: file, html } of guides()) {
+        const [data] = structuredData(html);
+        expect(data['@context']).toBe('https://schema.org');
+        const byType = Object.fromEntries(data['@graph'].map((node) => [node['@type'], node]));
+        expect(Object.keys(byType).sort()).toEqual(['FAQPage', 'WebApplication', 'WebPage']);
+        expect(byType.WebPage).toMatchObject({
+          url: SITE_URL + file,
+          name: page[language].title,
+          description: page[language].description,
+          inLanguage: language,
+        });
+        expect(byType.WebApplication.url).toBe(SITE_URL);
+        expect(byType.FAQPage.mainEntity.length).toBeGreaterThanOrEqual(3);
+        // Marked-up answers have to be on the page as written.
+        const text = decodeHtml(html);
+        for (const question of byType.FAQPage.mainEntity) {
+          expect(html).toContain(`<dt>${question.name}</dt>`);
+          expect(text).toContain(question.acceptedAnswer.text);
+        }
+        expect(JSON.stringify(data)).not.toMatch(/aggregateRating|ratingValue|review/i);
+      }
+    });
+
+    test('claim nothing the viewer does not do', () => {
+      for (const { html } of guides()) {
+        const text = decodeHtml(html.replace(/<script[\s\S]*?<\/script>/g, ''));
+        // No popularity, ranking or guarantee wording, and no user or review counts.
+        expect(text).not.toMatch(/\b(?:best|fastest|trusted by|guarantee[sd]?|users? love|award)\b|#1|100%/i);
+        expect(text).not.toMatch(/最高|最速|No\.?\s?1|ナンバーワン|保証します|業界/);
+        expect(text).not.toMatch(/\b\d[\d,]*\+?\s+(?:users|installs|reviews|downloads)\b/i);
+      }
+      // The limits quoted on the SAZ page are the ones the panel enforces.
+      const panel = read('panel.js');
+      expect(panel).toContain('const MAX_SAZ_SOURCE_BYTES = 32 * 1024 * 1024;');
+      expect(panel).toContain('const MAX_SAZ_ARCHIVE_ENTRIES = 20000;');
+      expect(panel).toContain('const MAX_SAZ_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;');
+      for (const language of LANGUAGES) {
+        const limits = PAGES.find((page) => page.slug === 'saz-viewer')[language].limits.join(' ');
+        expect(limits).toMatch(/32 MiB.*20,000.*64 MiB/);
+      }
+      // Trace import is not yet checked against a recorded archive (docs/web.md), so no guide promises it.
+      // (The viewer's own description, repeated in the structured data, already named traces.)
+      for (const { path: file, html } of guides()) {
+        const shown = html.replace(/<script[\s\S]*?<\/script>/g, '');
+        expect({ file, playwright: /Playwright/i.test(shown) }).toEqual({ file, playwright: false });
+      }
+      // The illustration on the sanitizer page is the landing's own, captions included.
+      const app = read('web/web-app.js');
+      for (const language of LANGUAGES) {
+        const sanitizer = fs.readFileSync(path.join(outDir, pagePath('har-sanitizer', language)), 'utf8');
+        const block = app.slice(app.indexOf(`    ${language}: {`));
+        for (const key of ['evidenceBefore', 'evidenceAfter']) {
+          const caption = block.match(new RegExp(`^ {6}${key}: '([^']+)',$`, 'm'))[1];
+          expect(sanitizer).toContain(`<figcaption>${caption}</figcaption>`);
+        }
+        expect(sanitizer).toContain('<b>[REDACTED]</b>');
+      }
+    });
+
+    test('are listed in the sitemap with the viewer', () => {
+      const sitemap = fs.readFileSync(path.join(outDir, 'sitemap.xml'), 'utf8');
+      const listed = Array.from(sitemap.matchAll(/<loc>([^<]+)<\/loc>/g), (match) => match[1]);
+      expect(listed.sort()).toEqual([SITE_URL, ...GUIDE_PATHS.map((file) => SITE_URL + file)].sort());
+    });
+
+    test('take their colors from the panel, and fail the build when the panel moves them', () => {
+      const pagesCss = fs.readFileSync(path.join(outDir, 'pages.css'), 'utf8');
+      const panelCss = read('panel.css');
+      const light = panelCss.match(/\n:root\{\n {2}(--bg:[^;]+;)/)[1];
+      const dark = panelCss.match(/prefers-color-scheme: dark\)\{:root\{\n {2}(--bg:[^;]+;)/)[1];
+      expect(light).not.toBe(dark);
+      expect(pagesCss).toContain(light);
+      expect(pagesCss).toContain(dark);
+      expect(pagesCss).toContain(read('web/pages.css'));
+      expect(() => renderPagesStylesheet(panelCss.replace('\n:root{', '\nhtml{'), '')).toThrow(/theme variables/);
+      // Every variable the guide pages use is one the panel defines.
+      const used = new Set(
+        Array.from((read('web/web.css') + read('web/pages.css')).matchAll(/var\((--[a-z0-9-]+)/g), (match) => match[1]),
+      );
+      expect(used.size).toBeGreaterThan(8);
+      for (const name of used) {
+        expect({ name, defined: pagesCss.includes(name + ':') }).toEqual({ name, defined: true });
+      }
+    });
+  });
+
+  describe('sample capture', () => {
+    const loadSample = () => {
+      const window = { btoa: (text) => Buffer.from(text, 'binary').toString('base64') };
+      vm.runInNewContext(read('web/sample-capture.js'), { window, URL });
+      // Through JSON, as the page hands it to the panel, and out of the other realm.
+      return {
+        fileName: window.NetworkPlusSample.fileName,
+        har: JSON.parse(JSON.stringify(window.NetworkPlusSample.har)),
+      };
+    };
+
+    test('is a made-up HAR on reserved hosts with the cases the landing names', () => {
+      const sample = loadSample();
+      expect(sample.fileName).toBe('network-plus-sample.har');
+      const { entries } = sample.har.log;
+      expect(sample.har.log.version).toBe('1.2');
+      expect(entries).toHaveLength(12);
+      for (const entry of entries) {
+        expect(new URL(entry.request.url).hostname).toMatch(/\.example\.test$/);
+        expect(Number.isNaN(Date.parse(entry.startedDateTime))).toBe(false);
+        const phases = Object.values(entry.timings).filter((phase) => phase >= 0);
+        expect(entry.time).toBe(phases.reduce((sum, phase) => sum + phase, 0));
+        expect(entry.response.content.size).toBe(Buffer.byteLength(entry.response.content.text));
+      }
+      // A slow request, a failed order and an expired token.
+      expect(entries.map((entry) => entry.response.status)).toEqual(expect.arrayContaining([503, 401, 404, 201]));
+      expect(Math.max(...entries.map((entry) => entry.timings.wait))).toBeGreaterThan(2000);
+      expect(JSON.stringify(sample.har)).toContain('token_expired');
+    });
+
+    test('has its tokens and cookie removed by the sanitized export', () => {
+      const sample = loadSample();
+      const raw = JSON.stringify(sample.har);
+      const secrets = Array.from(
+        new Set(
+          sample.har.log.entries.flatMap((entry) =>
+            entry.request.headers
+              .filter((header) => /^(?:authorization|cookie)$/.test(header.name))
+              .map((header) => header.value.replace(/^Bearer |^sid=|; theme=dark$/g, '')),
+          ),
+        ),
+      );
+      expect(secrets).toHaveLength(3);
+      const refresh = JSON.parse(
+        sample.har.log.entries.find((entry) => /oauth/.test(entry.request.url)).request.postData.text,
+      ).refresh_token;
+      secrets.push(refresh);
+      const sanitized = JSON.stringify(np.sanitizeHar(JSON.parse(raw)));
+      // The values are built when the script runs; the file holds none of them.
+      const source = read('web/sample-capture.js');
+      for (const secret of secrets) {
+        expect(secret.length).toBeGreaterThanOrEqual(40);
+        expect(raw).toContain(secret);
+        expect(sanitized).not.toContain(secret);
+        expect(source).not.toContain(secret);
+      }
+    });
   });
 
   test('fails loudly when panel.html loses an anchor the page depends on', () => {

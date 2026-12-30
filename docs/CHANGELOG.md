@@ -4,7 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.25.0.
+- ✨ **Network+ Web guides and sample** — Add HAR viewer, HAR sanitizer and SAZ viewer pages in English and Japanese, a built-in sample capture, and store links beside the drop area.
 
 ## v1.25.0 - 2026-12-30
 

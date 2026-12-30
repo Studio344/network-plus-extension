@@ -1,0 +1,36 @@
+/* Network+ Web guide pages: static pages in normal flow, without the panel.
+   The build puts the panel's theme variables above this file, and the pages
+   load web.css first, so the landing's rules, spacing and type apply here.
+   With no script, the theme follows the system setting only. */
+
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:'Segoe UI',system-ui,-apple-system,Roboto,sans-serif}
+
+/* The landing covers the panel as a fixed layer. A guide page is the document. */
+.web-landing.web-page{position:static;overflow:visible;min-height:100vh}
+
+.web-brand a{display:flex;align-items:center;gap:8px;min-height:32px;color:inherit;text-decoration:none}
+.web-lang a{display:inline-flex;align-items:center;min-height:32px;padding:4px 12px;font-size:14px;color:var(--fg);text-decoration:none}
+.web-lang a + a{border-left:1px solid var(--control-border)}
+.web-lang a[aria-current]{background:var(--accent-fill);color:var(--on-accent)}
+.web-lang a:focus-visible{outline-offset:-3px}
+.web-lang a[aria-current]:focus-visible{outline-color:var(--on-accent)}
+
+.web-shot{max-width:640px}
+.web-shot img{display:block;width:100%;height:auto;border:1px solid var(--border);border-radius:8px}
+.web-landing .web-shot figcaption{margin-top:8px}
+
+.web-steps ol,.web-steps ul{margin:16px 0 0;padding-left:24px;max-width:640px}
+.web-steps li + li{margin-top:8px}
+.web-steps ul{color:var(--text-muted)}
+
+.web-faq dl{display:grid;gap:16px;max-width:640px;margin-top:16px}
+.web-faq dt{font-weight:700}
+.web-faq dd{color:var(--text-muted)}
+.web-landing .web-faq dd{margin-top:4px}
+
+@media (max-width:599px),(pointer:coarse){
+  .web-brand a,.web-lang a{min-height:44px}
+}
