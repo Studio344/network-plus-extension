@@ -70,7 +70,7 @@ Captured traffic stays on your device. The extension runs from packaged code wit
 
 Choose Report a problem in the toolbar menu to open Google Forms. The link includes the selected display language and fills in the available Network+ version, browser and major version, and OS family. Describe what happened in one field and review the optional system details before sending. Captured traffic stays outside the report link.
 
-Every feature is free. Optional GitHub Sponsors and Gumroad Coffee links open in ordinary browser tabs. The destination site handles any payment.
+Every feature is free, with or without a contribution. If Network+ is useful to you, you can support its development through GitHub Sponsors (https://github.com/sponsors/himiyosh) or Gumroad Coffee (https://himiyosh.gumroad.com/coffee). Both links are optional and open in ordinary browser tabs. The destination site handles any payment.
 <!-- chrome-store-description:end -->
 
 Do not add unrelated search phrases to the description. Chrome Web Store metadata must describe the extension naturally and comply with the keyword-spam policy.

@@ -74,13 +74,16 @@ html[data-web-state="landing"] body > :not(#webLanding):not(#webDropVeil):not(.w
 .web-facts dd,.web-guides dd{color:var(--text-muted)}
 .web-landing .web-facts dd,.web-landing .web-guides dd{margin-top:4px}
 
-.web-privacy p,.web-extension p{max-width:640px}
-.web-landing .web-privacy p,.web-landing .web-extension p{margin-top:12px}
+.web-privacy p,.web-extension p,.web-team p,.web-support p{max-width:640px}
+.web-landing .web-privacy p,.web-landing .web-extension p,.web-landing .web-team p,.web-landing .web-support p{margin-top:12px}
+/* Plain links, not buttons: supporting the project is an aside to opening a file. */
+.web-links{display:flex;flex-wrap:wrap;gap:4px 24px}
+.web-links a{font-weight:600}
 .web-store-actions{display:flex;flex-wrap:wrap;gap:8px}
 .web-landing .web-store-actions{margin-top:16px}
 
 .web-foot{display:flex;flex-wrap:wrap;gap:4px 24px;padding-block:16px 24px;border-top:1px solid var(--border);font-size:14px;color:var(--text-muted)}
-.web-store-line a,.web-guides a,.web-foot a,.web-foot span{display:inline-flex;align-items:center;min-height:24px}
+.web-store-line a,.web-links a,.web-guides a,.web-foot a,.web-foot span{display:inline-flex;align-items:center;min-height:24px}
 
 .web-drop-veil{position:fixed;inset:0;z-index:2000;display:grid;place-items:center;padding:24px;background:color-mix(in srgb,var(--bg) 86%,transparent);border:3px dashed var(--accent);pointer-events:none}
 .web-drop-veil[hidden]{display:none}
@@ -101,5 +104,5 @@ html[data-web-state="landing"] body > :not(#webLanding):not(#webDropVeil):not(.w
 }
 @media (max-width:599px),(pointer:coarse){
   .web-lang button{min-height:44px}
-  .web-store-line a,.web-guides a,.web-foot a,.web-foot span{min-height:44px}
+  .web-store-line a,.web-links a,.web-guides a,.web-foot a,.web-foot span{min-height:44px}
 }

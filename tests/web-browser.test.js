@@ -19,9 +19,11 @@ const {
 } = require('./helpers/browser-harness');
 const { serveWebSite } = require('./helpers/web-site');
 const { FLAGS, SECRETS, buildSaz } = require('./helpers/saz-fixture');
-const { LANGUAGES, PAGES, pagePath } = require('../scripts/web-pages');
+const { LANGUAGES, PAGES, TEAM_PAGE, pagePath } = require('../scripts/web-pages');
 
-const GUIDE_PATHS = PAGES.flatMap((page) => LANGUAGES.map((language) => pagePath(page.slug, language)));
+// Every static page: the guides and the team-edition page.
+const LINKED_PAGES = [...PAGES, TEAM_PAGE];
+const GUIDE_PATHS = LINKED_PAGES.flatMap((page) => LANGUAGES.map((language) => pagePath(page.slug, language)));
 
 const browserExecutable = findBrowserExecutable();
 const runningInCi =
@@ -226,6 +228,9 @@ describe('Network+ Web in a real browser', () => {
     '#webSkip',
     '.web-store-line a:first-of-type',
     '.web-store-line a:last-of-type',
+    '.web-team a',
+    '.web-support a:first-of-type',
+    '.web-support a:last-of-type',
   ];
   const overflow = () =>
     evaluate(
@@ -331,6 +336,8 @@ describe('Network+ Web in a real browser', () => {
       });
       expect(await pageProblems()).toBe('{"csp":[],"errors":[]}');
       await shot('landing-1280');
+      await evaluate(browser.cdp, "document.querySelector('.web-support').scrollIntoView({ block: 'end' })");
+      await shot('landing-support-1280');
     },
     60000,
   );
@@ -524,6 +531,8 @@ describe('Network+ Web in a real browser', () => {
         await delay(200);
         expect(await overflow()).toEqual(fits);
         await shot('landing-ja-' + width);
+        await evaluate(browser.cdp, "document.querySelector('.web-support').scrollIntoView({ block: 'end' })");
+        await shot('landing-support-ja-' + width);
         await evaluate(browser.cdp, "document.getElementById('webLangEn').click()");
         await waitUntil("document.getElementById('webTitle').textContent.startsWith('Open a HAR')", 'English copy');
 
@@ -727,6 +736,8 @@ describe('Network+ Web in a real browser', () => {
         await openGuide('har-sanitizer.html');
         const light = (await measure()).background;
         await shot('guide-har-sanitizer-light-1280', true);
+        await openGuide('team.html');
+        await shot('guide-team-light-1280', true);
         await scheme('dark');
         await openGuide('har-sanitizer.html');
         expect((await measure()).background).not.toBe(light);
@@ -761,7 +772,7 @@ describe('Network+ Web in a real browser', () => {
           browser.cdp,
           `Array.from(document.querySelectorAll('#webLanding a[data-web-page]'), (link) => link.getAttribute('href'))`,
         ),
-      ).toEqual(PAGES.map((page) => pagePath(page.slug, 'en')));
+      ).toEqual(LINKED_PAGES.map((page) => pagePath(page.slug, 'en')));
       await evaluate(browser.cdp, "document.getElementById('webLangJa').click()");
       await waitUntil("document.documentElement.lang === 'ja'", 'Japanese landing');
       expect(
@@ -769,7 +780,7 @@ describe('Network+ Web in a real browser', () => {
           browser.cdp,
           `Array.from(document.querySelectorAll('#webLanding a[data-web-page]'), (link) => link.getAttribute('href'))`,
         ),
-      ).toEqual(PAGES.map((page) => pagePath(page.slug, 'ja')));
+      ).toEqual(LINKED_PAGES.map((page) => pagePath(page.slug, 'ja')));
     },
     180000,
   );
