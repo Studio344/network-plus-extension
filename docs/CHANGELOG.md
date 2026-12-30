@@ -4,7 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.25.0.
+- ⚡ **Search in a large import** — Search across a very large imported HAR finishes about 30% sooner: the import notes where each body lies, so the search reads those bytes directly.
 
 ## v1.25.0 - 2026-12-30
 

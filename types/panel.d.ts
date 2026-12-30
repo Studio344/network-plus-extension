@@ -171,6 +171,14 @@ declare namespace NetworkPlus {
     rows: Map<RequestRow, SearchMemoEntry>;
   }
 
+  /** What createSearchMatcher returns. */
+  interface SearchMatcher {
+    memo: SearchMemo;
+    changedRows: RequestRow[];
+    resume(scope: Partial<SearchScope>, options: Partial<SearchOptions>, queries: string[]): boolean;
+    matches(row: RequestRow, query: string): boolean;
+  }
+
   interface SearchMemoEntry {
     /** The searched values, to tell whether the row changed. */
     fields: unknown[];
@@ -181,14 +189,20 @@ declare namespace NetworkPlus {
   type UnsearchedReason =
     'pending' | 'receiving' | 'queued' | 'missing' | 'overBudget' | 'binary' | 'timeout' | 'failed';
 
+  /** The rows a search has dealt with: see createResponseSearchMarks. A WeakSet is one. */
+  interface RowMarks {
+    has(row: RequestRow): boolean;
+    add(row: RequestRow): unknown;
+  }
+
   /** A search of response bodies the cache does not hold. */
   interface FullResponseSearch {
     /** The keywords and options it searches for. */
     key: string;
     controller: AbortController;
     running: boolean;
-    attempted: WeakSet<RequestRow>;
-    searched: WeakSet<RequestRow>;
+    attempted: RowMarks;
+    searched: RowMarks;
     /** The indexes of the keywords found in each body. */
     matches: WeakMap<RequestRow, Set<number>>;
     reasons: WeakMap<RequestRow, UnsearchedReason>;
@@ -202,6 +216,8 @@ declare namespace NetworkPlus {
     /** By the index of the keyword. */
     perKeyword: Map<number, RowMatches>;
     matchMemo: SearchMemo | null;
+    /** The matcher of the sliced search that has just ended, for the refresh that follows it. */
+    preparedMatcher?: SearchMatcher | null;
     /** The answers of an edited search are being worked out. */
     preparing?: boolean;
     /** Tells that work from what a later edit starts. */

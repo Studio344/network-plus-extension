@@ -21,6 +21,8 @@ declare namespace NetworkPlus {
     metadataNodes: number,
     /** null when the reader was not asked for positions or can no longer tell them. */
     byteRange: ByteRange | null,
+    /** Where the response text is, when it can be searched in the bytes of the file. */
+    bodyRange: BodyByteRange | null,
   ) => void;
 
   /** The document, or an object or array in it, while the HAR reader is inside. */
