@@ -1,7 +1,8 @@
 'use strict';
 
-// The guide pages of Network+ Web: one static page per task and language, for
-// someone who searched for a HAR viewer, a HAR sanitizer or a SAZ viewer.
+// The static pages of Network+ Web, each in two languages: one guide per task,
+// for someone who searched for a HAR viewer, a HAR sanitizer or a SAZ viewer,
+// and one page about a team edition that is only under consideration.
 //
 // They run no script. Each explains one task, links into the viewer, and
 // carries its own title, description, canonical address, language alternates,
@@ -15,6 +16,14 @@ const STORE_LINKS = Object.freeze({
   chrome: 'https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo',
   edge: 'https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal',
 });
+// The donation pages the README, FUNDING.yml and the panel's Support dialog already link to.
+const SUPPORT_LINKS = Object.freeze({
+  sponsors: 'https://github.com/sponsors/himiyosh',
+  gumroad: 'https://himiyosh.gumroad.com/coffee',
+});
+// Interest is registered as a public GitHub issue (.github/ISSUE_TEMPLATE/team-interest.yml).
+// GitHub offers a form only once it is on the default branch, so merge to main before publishing.
+const TEAM_INTEREST_URL = REPOSITORY_URL + '/issues/new?template=team-interest.yml';
 const LANGUAGES = Object.freeze(['en', 'ja']);
 
 // Network+ Web with the sample capture open, as tests/web-browser.test.js photographs it.
@@ -51,12 +60,19 @@ const SHARED = Object.freeze({
     storeChrome: 'Get it on the Chrome Web Store',
     storeEdge: 'Get it on Edge Add-ons',
     guidesTitle: 'Other guides',
+    viewerGuidesTitle: 'Guides to Network+ Web',
     home: 'Network+ Web: open a capture',
     homeSummary: 'Drop a file or choose one.',
     footPrivacy: 'Privacy notice',
     footSource: 'Source on GitHub',
     footIssue: 'Report a problem',
     footLicense: 'MIT license',
+    footTeam: 'Team edition (under consideration)',
+    supportTitle: 'Support Network+',
+    supportBody:
+      'Every feature of Network+ is free, with or without a contribution. If it has been useful to you, you can support its development through GitHub Sponsors or Gumroad Coffee. Any payment is handled on those sites.',
+    supportSponsors: 'GitHub Sponsors',
+    supportGumroad: 'Gumroad Coffee',
     uploadQuestion: 'Is the file uploaded anywhere?',
     uploadAnswer:
       'No. The file is read inside the browser tab. The viewer page carries a content security policy that makes the browser refuse fetch, XHR, WebSocket, beacon and form requests from the page, and the site has no analytics, advertising or accounts.',
@@ -79,12 +95,19 @@ const SHARED = Object.freeze({
     storeChrome: 'Chrome ウェブストアで入手',
     storeEdge: 'Edge アドオンで入手',
     guidesTitle: 'ほかのガイド',
+    viewerGuidesTitle: 'Network+ Web のガイド',
     home: 'Network+ Web: 記録を開く',
     homeSummary: 'ファイルをドロップするか選びます。',
     footPrivacy: 'プライバシー通知',
     footSource: 'GitHubのソース',
     footIssue: '不具合を報告',
     footLicense: 'MITライセンス',
+    footTeam: 'チーム版（検討中）',
+    supportTitle: 'Network+ を支援する',
+    supportBody:
+      'Network+ は全機能を無料で使えます。支援の有無で使える機能は変わりません。役に立ったと感じたら、GitHub Sponsors または Gumroad Coffee から開発を支援できます。支払いは各サイトで行われます。',
+    supportSponsors: 'GitHub Sponsors',
+    supportGumroad: 'Gumroad Coffee',
     uploadQuestion: 'ファイルはどこかにアップロードされますか？',
     uploadAnswer:
       'いいえ。ファイルはブラウザーのタブの中で読み込みます。ビューアーのページにはコンテンツセキュリティポリシーがあり、ページからの fetch・XHR・WebSocket・ビーコン・フォーム送信をブラウザーが拒否します。アクセス解析、広告、アカウントもありません。',
@@ -343,6 +366,106 @@ const PAGES = Object.freeze([
   },
 ]);
 
+// The team edition does not exist. The page says so, names no price or date, and
+// links to a public issue form; it collects nothing itself.
+const TEAM_PAGE = Object.freeze({
+  slug: 'team',
+  // Only for link previews: the page shows no picture, because there is nothing to photograph.
+  shot: 'sample-export',
+  shotAlt: { en: PAGES[1].en.shotAlt, ja: PAGES[1].ja.shotAlt },
+  en: {
+    title: 'Team edition for support desks (under consideration) | Network+',
+    description:
+      'A team edition of Network+ for support desks is under consideration: managed policies, a redaction record and a findings summary. Say if you would use it.',
+    heading: 'A team edition for support desks is under consideration',
+    lead: 'Support desks receive captures from many customers and have to handle each one the same way. We are considering an edition of Network+ for that work. It does not exist yet, and we want to know whether it would be useful before building it.',
+    register: 'Register interest on GitHub',
+    registerNote:
+      'Opens an issue form on GitHub in a new tab. You need a GitHub account, and what you post there is public. This page collects nothing.',
+    factsTitle: 'What it would add',
+    facts: [
+      [
+        'Managed policies',
+        'An administrator would choose the sanitizing, export and retention options once and distribute them to the whole team.',
+      ],
+      [
+        'Redaction record',
+        'An export would state which redaction rules were applied, so whoever receives the file can check how it was handled. It could not prove that no secret remains.',
+      ],
+      [
+        'Findings summary',
+        'The likely cause of a failure and the evidence for it would be written up as a short summary for a ticket.',
+      ],
+    ],
+    statusTitle: 'Where this stands',
+    status: [
+      'None of the team features can be used today. They may change, or not be built.',
+      'No price and no release date have been decided.',
+      'Network+ as it is today is not affected. Every feature is free.',
+    ],
+    stepsTitle: 'How to register interest',
+    steps: [
+      'Open the form with the button above and sign in to GitHub.',
+      'Choose the parts your team would use and roughly how many people would use them.',
+      'Leave out personal, company and customer names and any captured traffic, then submit.',
+    ],
+    faq: [
+      [
+        'Does registering commit me to anything?',
+        'No. It is not an order or a reservation. The answers are used to decide whether to build the edition.',
+      ],
+      [
+        'Can I change or withdraw what I posted?',
+        'You can edit or close your issue on GitHub at any time. A closed issue stays public.',
+      ],
+    ],
+  },
+  ja: {
+    title: 'サポート窓口向けチーム版（検討中） | Network+',
+    description:
+      'Network+ のサポート窓口向けチーム版を検討しています。候補は管理ポリシーの配布、秘匿化の記録、所見の要約です。使ってみたいチームの声を集めています。',
+    heading: 'サポート窓口向けのチーム版を検討しています',
+    lead: 'サポート窓口には多くのお客様から通信の記録が届き、どれも同じ基準で扱う必要があります。その仕事に向けた Network+ のチーム版を検討しています。まだ提供していません。作る前に、役に立つかどうかを知りたいと考えています。',
+    register: 'GitHubで関心を登録',
+    registerNote:
+      'GitHubのIssueフォームを新しいタブで開きます。GitHubアカウントが必要で、投稿した内容は公開されます。フォームの項目は英語ですが、日本語で記入できます。このページ自体は何も収集しません。',
+    factsTitle: '追加を検討している機能',
+    facts: [
+      [
+        '管理ポリシーの配布',
+        '管理者がサニタイズ、エクスポート、保持件数の設定を一度決め、チーム全員に配布できるようにします。',
+      ],
+      [
+        '秘匿化の記録',
+        'どの秘匿化ルールを適用したかをエクスポートに記録し、受け取った人が扱い方を確認できるようにします。秘密が一つも残っていないことの証明にはなりません。',
+      ],
+      ['所見の要約', '失敗の原因として考えられることとその根拠を、チケットに貼れる短い要約にまとめます。'],
+    ],
+    statusTitle: '現在の状況',
+    status: [
+      'チーム版の機能は、今は使えません。内容が変わることも、作らないこともあります。',
+      '価格と提供時期は決まっていません。',
+      '現在の Network+ には影響しません。全機能を無料で使えます。',
+    ],
+    stepsTitle: '関心を登録する手順',
+    steps: [
+      '上のボタンからフォームを開き、GitHubにサインインします。',
+      'チームで使いたい機能と、使う人数の目安を選びます。',
+      '個人名、会社名、お客様の名前、実際の通信内容を含めずに送信します。',
+    ],
+    faq: [
+      [
+        '登録すると何か義務が生じますか？',
+        'いいえ。注文や予約ではありません。回答は、チーム版を作るかどうかの判断に使います。',
+      ],
+      [
+        '投稿した内容を変更・取り下げできますか？',
+        'GitHubでいつでも編集やクローズができます。クローズしたIssueも公開されたままです。',
+      ],
+    ],
+  },
+});
+
 const escapeHtml = (value) =>
   String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -413,47 +536,85 @@ function indexHeadTags() {
   ];
 }
 
+const EXTERNAL = 'target="_blank" rel="noopener noreferrer"';
+// Pages for Japanese sit one directory down.
+const baseOf = (language) => (language === 'en' ? '' : '../');
+const viewerOf = (language) => `${baseOf(language) || './'}?lang=${language}`;
+const item = ([term, detail]) =>
+  `          <div>\n            <dt>${escapeHtml(term)}</dt>\n            <dd>${escapeHtml(detail)}</dd>\n          </div>`;
+const listItems = (items) => items.map((text) => `          <li>${escapeHtml(text)}</li>`).join('\n');
+
+const faqLd = (faq) => ({
+  '@type': 'FAQPage',
+  mainEntity: faq.map(([question, answer]) => ({
+    '@type': 'Question',
+    name: question,
+    acceptedAnswer: { '@type': 'Answer', text: answer },
+  })),
+});
+
+function renderFaq(faq, language) {
+  return `    <section class="web-faq" aria-labelledby="pageFaqTitle">
+      <h2 id="pageFaqTitle">${escapeHtml(SHARED[language].faqTitle)}</h2>
+      <dl>
+${faq.map(item).join('\n')}
+      </dl>
+    </section>`;
+}
+
+function renderGuideList(pages, language, title) {
+  const base = baseOf(language);
+  const shared = SHARED[language];
+  const guides = pages
+    .map((page) =>
+      item([page[language].name, page[language].summary]).replace(
+        `<dt>${escapeHtml(page[language].name)}</dt>`,
+        `<dt><a href="${base}${pagePath(page.slug, language)}">${escapeHtml(page[language].name)}</a></dt>`,
+      ),
+    )
+    .join('\n');
+  return `    <section class="web-guides" aria-labelledby="pageGuidesTitle">
+      <h2 id="pageGuidesTitle">${escapeHtml(title)}</h2>
+      <dl>
+${guides}
+          <div>
+            <dt><a href="${viewerOf(language)}">${escapeHtml(shared.home)}</a></dt>
+            <dd>${escapeHtml(shared.homeSummary)}</dd>
+          </div>
+      </dl>
+    </section>`;
+}
+
 /**
- * @param {(typeof PAGES)[number]} page
+ * The document around a page: head, header, the Support section and the footer.
+ * @param {{ slug: string, shot: string, shotAlt: string, title: string, description: string }} page
  * @param {'en' | 'ja'} language
- * @param {{ illustration: string }} parts Markup reused from the landing.
+ * @param {{ main: string, structuredData: object[] }} content
  */
-function renderPage(page, language, { illustration }) {
-  const copy = page[language];
+function renderDocument(page, language, { main, structuredData }) {
   const shared = SHARED[language];
   const other = language === 'en' ? 'ja' : 'en';
-  // Pages for Japanese sit one directory down.
-  const base = language === 'en' ? '' : '../';
+  const base = baseOf(language);
   const url = pageUrl(page.slug, language);
-  const viewer = `${base || './'}?lang=${language}`;
-  const faq = [
-    ...copy.faq,
-    [shared.uploadQuestion, shared.uploadAnswer],
-    [shared.installQuestion, shared.installAnswer],
-  ];
-  const external = 'target="_blank" rel="noopener noreferrer"';
-  const item = ([term, detail]) =>
-    `          <div>\n            <dt>${escapeHtml(term)}</dt>\n            <dd>${escapeHtml(detail)}</dd>\n          </div>`;
-  const listItems = (items) => items.map((text) => `          <li>${escapeHtml(text)}</li>`).join('\n');
 
   const head = [
     '<meta charset="utf-8"/>',
     `<meta http-equiv="Content-Security-Policy" content="${PAGE_CONTENT_SECURITY_POLICY}"/>`,
     '<meta name="referrer" content="no-referrer"/>',
     '<meta name="viewport" content="width=device-width, initial-scale=1"/>',
-    `<title>${escapeHtml(copy.title)}</title>`,
-    `<meta name="description" content="${escapeHtml(copy.description)}"/>`,
+    `<title>${escapeHtml(page.title)}</title>`,
+    `<meta name="description" content="${escapeHtml(page.description)}"/>`,
     `<link rel="canonical" href="${url}"/>`,
     ...LANGUAGES.map((code) => `<link rel="alternate" hreflang="${code}" href="${pageUrl(page.slug, code)}"/>`),
     `<link rel="alternate" hreflang="x-default" href="${pageUrl(page.slug, 'en')}"/>`,
     ...socialTags({
-      title: copy.title,
-      description: copy.description,
+      title: page.title,
+      description: page.description,
       url,
       locale: shared.locale,
       alternateLocale: SHARED[other].locale,
       shot: page.shot,
-      shotAlt: copy.shotAlt,
+      shotAlt: page.shotAlt,
     }),
     `<link rel="icon" type="image/png" sizes="48x48" href="${base}icons/icon48.png"/>`,
     `<link rel="stylesheet" href="${base}web.css"/>`,
@@ -465,21 +626,16 @@ function renderPage(page, language, { illustration }) {
           '@type': 'WebPage',
           '@id': url,
           url,
-          name: copy.title,
-          description: copy.description,
+          name: page.title,
+          description: page.description,
           inLanguage: language,
           isPartOf: { '@id': SITE_URL + '#app' },
-          primaryImageOfPage: { '@type': 'ImageObject', url: SITE_URL + shotPath(page.shot) },
+          // Only a page that shows the picture names it as its own.
+          ...(main.includes(shotPath(page.shot))
+            ? { primaryImageOfPage: { '@type': 'ImageObject', url: SITE_URL + shotPath(page.shot) } }
+            : {}),
         },
-        applicationLd(INDEX.description, LANGUAGES),
-        {
-          '@type': 'FAQPage',
-          mainEntity: faq.map(([question, answer]) => ({
-            '@type': 'Question',
-            name: question,
-            acceptedAnswer: { '@type': 'Answer', text: answer },
-          })),
-        },
+        ...structuredData,
       ],
     }),
   ];
@@ -489,6 +645,55 @@ function renderPage(page, language, { illustration }) {
       ? `<a href="${base}${pagePath(page.slug, code)}" lang="${code}" aria-current="page">${code === 'en' ? 'English' : '日本語'}</a>`
       : `<a href="${base}${pagePath(page.slug, code)}" lang="${code}" hreflang="${code}">${code === 'en' ? 'English' : '日本語'}</a>`;
 
+  return `<!doctype html>
+<html lang="${language}">
+<head>
+  ${head.join('\n  ')}
+</head>
+<body class="web-landing web-page">
+  <header class="web-head">
+    <p class="web-brand"><a href="${viewerOf(language)}"><img src="${base}icons/icon48.png" width="24" height="24" alt=""/><span>Network<span class="web-plus">+</span> Web</span></a></p>
+    <nav class="web-lang" aria-label="${escapeHtml(shared.languageGroup)}">
+      ${LANGUAGES.map(languageLink).join('\n      ')}
+    </nav>
+  </header>
+  <main class="web-main">
+${main}
+    <section class="web-support" aria-labelledby="pageSupportTitle">
+      <h2 id="pageSupportTitle">${escapeHtml(shared.supportTitle)}</h2>
+      <p>${escapeHtml(shared.supportBody)}</p>
+      <p class="web-links">
+        <a href="${SUPPORT_LINKS.sponsors}" ${EXTERNAL}>${escapeHtml(shared.supportSponsors)}</a>
+        <a href="${SUPPORT_LINKS.gumroad}" ${EXTERNAL}>${escapeHtml(shared.supportGumroad)}</a>
+      </p>
+    </section>
+  </main>
+  <footer class="web-foot">
+    <a href="${REPOSITORY_URL}/blob/main/docs/privacy.md" ${EXTERNAL}>${escapeHtml(shared.footPrivacy)}</a>
+    <a href="${REPOSITORY_URL}" ${EXTERNAL}>${escapeHtml(shared.footSource)}</a>
+    <a href="${REPOSITORY_URL}/issues/new/choose" ${EXTERNAL}>${escapeHtml(shared.footIssue)}</a>
+    <a href="${base}${pagePath(TEAM_PAGE.slug, language)}">${escapeHtml(shared.footTeam)}</a>
+    <span>${escapeHtml(shared.footLicense)}</span>
+  </footer>
+</body>
+</html>
+`;
+}
+
+/**
+ * @param {(typeof PAGES)[number]} page
+ * @param {'en' | 'ja'} language
+ * @param {{ illustration: string }} parts Markup reused from the landing.
+ */
+function renderPage(page, language, { illustration }) {
+  const copy = page[language];
+  const shared = SHARED[language];
+  const viewer = viewerOf(language);
+  const faq = [
+    ...copy.faq,
+    [shared.uploadQuestion, shared.uploadAnswer],
+    [shared.installQuestion, shared.installAnswer],
+  ];
   const illustrationSection = page.illustration
     ? `
       <section class="web-evidence" aria-labelledby="pageIllustrationTitle">
@@ -498,29 +703,7 @@ ${illustration}
       </section>`
     : '';
 
-  const guides = PAGES.filter((candidate) => candidate !== page)
-    .map((candidate) =>
-      item([candidate[language].name, candidate[language].summary]).replace(
-        `<dt>${escapeHtml(candidate[language].name)}</dt>`,
-        `<dt><a href="${base}${pagePath(candidate.slug, language)}">${escapeHtml(candidate[language].name)}</a></dt>`,
-      ),
-    )
-    .join('\n');
-
-  return `<!doctype html>
-<html lang="${language}">
-<head>
-  ${head.join('\n  ')}
-</head>
-<body class="web-landing web-page">
-  <header class="web-head">
-    <p class="web-brand"><a href="${viewer}"><img src="${base}icons/icon48.png" width="24" height="24" alt=""/><span>Network<span class="web-plus">+</span> Web</span></a></p>
-    <nav class="web-lang" aria-label="${escapeHtml(shared.languageGroup)}">
-      ${LANGUAGES.map(languageLink).join('\n      ')}
-    </nav>
-  </header>
-  <main class="web-main">
-    <section class="web-open" aria-labelledby="pageTitle">
+  const main = `    <section class="web-open" aria-labelledby="pageTitle">
       <h1 id="pageTitle">${escapeHtml(copy.heading)}</h1>
       <p class="web-lead">${escapeHtml(copy.lead)}</p>
       <div class="web-drop-actions">
@@ -530,7 +713,7 @@ ${illustration}
       <p class="web-small web-drop-note">${escapeHtml(shared.opensHere)}</p>
     </section>
     <figure class="web-shot">
-      <img src="${base}${shotPath(page.shot)}" width="${SHOT_SIZE.width}" height="${SHOT_SIZE.height}" alt="${escapeHtml(copy.shotAlt)}"/>
+      <img src="${baseOf(language)}${shotPath(page.shot)}" width="${SHOT_SIZE.width}" height="${SHOT_SIZE.height}" alt="${escapeHtml(copy.shotAlt)}"/>
       <figcaption class="web-small">${escapeHtml(shared.shotCaption)}</figcaption>
     </figure>
     <section class="web-steps" aria-labelledby="pageStepsTitle">
@@ -551,40 +734,70 @@ ${copy.facts.map(item).join('\n')}
 ${listItems(copy.limits)}
       </ul>
     </section>
-    <section class="web-faq" aria-labelledby="pageFaqTitle">
-      <h2 id="pageFaqTitle">${escapeHtml(shared.faqTitle)}</h2>
-      <dl>
-${faq.map(item).join('\n')}
-      </dl>
-    </section>
+${renderFaq(faq, language)}
     <section class="web-extension" aria-labelledby="pageExtTitle">
       <h2 id="pageExtTitle">${escapeHtml(shared.extTitle)}</h2>
       <p>${escapeHtml(shared.extBody)}</p>
       <p class="web-store-actions">
-        <a class="web-button web-quiet" href="${STORE_LINKS.chrome}" ${external}>${escapeHtml(shared.storeChrome)}</a>
-        <a class="web-button web-quiet" href="${STORE_LINKS.edge}" ${external}>${escapeHtml(shared.storeEdge)}</a>
+        <a class="web-button web-quiet" href="${STORE_LINKS.chrome}" ${EXTERNAL}>${escapeHtml(shared.storeChrome)}</a>
+        <a class="web-button web-quiet" href="${STORE_LINKS.edge}" ${EXTERNAL}>${escapeHtml(shared.storeEdge)}</a>
       </p>
     </section>
-    <section class="web-guides" aria-labelledby="pageGuidesTitle">
-      <h2 id="pageGuidesTitle">${escapeHtml(shared.guidesTitle)}</h2>
+${renderGuideList(
+  PAGES.filter((candidate) => candidate !== page),
+  language,
+  shared.guidesTitle,
+)}`;
+  return renderDocument(
+    { slug: page.slug, shot: page.shot, shotAlt: copy.shotAlt, title: copy.title, description: copy.description },
+    language,
+    { main, structuredData: [applicationLd(INDEX.description, LANGUAGES), faqLd(faq)] },
+  );
+}
+
+/** @param {'en' | 'ja'} language */
+function renderTeamPage(language) {
+  const copy = TEAM_PAGE[language];
+  const main = `    <section class="web-open" aria-labelledby="pageTitle">
+      <h1 id="pageTitle">${escapeHtml(copy.heading)}</h1>
+      <p class="web-lead">${escapeHtml(copy.lead)}</p>
+      <div class="web-drop-actions">
+        <a class="web-button web-primary" href="${TEAM_INTEREST_URL}" ${EXTERNAL}>${escapeHtml(copy.register)}</a>
+      </div>
+      <p class="web-small web-drop-note">${escapeHtml(copy.registerNote)}</p>
+    </section>
+    <section class="web-steps" aria-labelledby="pageStatusTitle">
+      <h2 id="pageStatusTitle">${escapeHtml(copy.statusTitle)}</h2>
+      <ul>
+${listItems(copy.status)}
+      </ul>
+    </section>
+    <section class="web-facts" aria-labelledby="pageFactsTitle">
+      <h2 id="pageFactsTitle">${escapeHtml(copy.factsTitle)}</h2>
       <dl>
-${guides}
-          <div>
-            <dt><a href="${viewer}">${escapeHtml(shared.home)}</a></dt>
-            <dd>${escapeHtml(shared.homeSummary)}</dd>
-          </div>
+${copy.facts.map(item).join('\n')}
       </dl>
     </section>
-  </main>
-  <footer class="web-foot">
-    <a href="${REPOSITORY_URL}/blob/main/docs/privacy.md" ${external}>${escapeHtml(shared.footPrivacy)}</a>
-    <a href="${REPOSITORY_URL}" ${external}>${escapeHtml(shared.footSource)}</a>
-    <a href="${REPOSITORY_URL}/issues/new/choose" ${external}>${escapeHtml(shared.footIssue)}</a>
-    <span>${escapeHtml(shared.footLicense)}</span>
-  </footer>
-</body>
-</html>
-`;
+    <section class="web-steps" aria-labelledby="pageStepsTitle">
+      <h2 id="pageStepsTitle">${escapeHtml(copy.stepsTitle)}</h2>
+      <ol>
+${listItems(copy.steps)}
+      </ol>
+    </section>
+${renderFaq(copy.faq, language)}
+${renderGuideList(PAGES, language, SHARED[language].viewerGuidesTitle)}`;
+  return renderDocument(
+    {
+      slug: TEAM_PAGE.slug,
+      shot: TEAM_PAGE.shot,
+      shotAlt: TEAM_PAGE.shotAlt[language],
+      title: copy.title,
+      description: copy.description,
+    },
+    language,
+    // No application or offer here: there is nothing to install and no price to state.
+    { main, structuredData: [faqLd(copy.faq)] },
+  );
 }
 
 // The before-and-after block of the landing, which tests/web-build.test.js
@@ -609,7 +822,7 @@ function landingIllustration(landingHtml, language) {
   return block;
 }
 
-function renderGuidePages(landingHtml) {
+function renderPages(landingHtml) {
   const pages = [];
   for (const page of PAGES) {
     for (const language of LANGUAGES) {
@@ -619,11 +832,17 @@ function renderGuidePages(landingHtml) {
       });
     }
   }
+  for (const language of LANGUAGES) {
+    pages.push({ path: pagePath(TEAM_PAGE.slug, language), html: renderTeamPage(language) });
+  }
   return pages;
 }
 
 function renderSitemap() {
-  const urls = [SITE_URL, ...PAGES.flatMap((page) => LANGUAGES.map((language) => pageUrl(page.slug, language)))];
+  const urls = [
+    SITE_URL,
+    ...[...PAGES, TEAM_PAGE].flatMap((page) => LANGUAGES.map((language) => pageUrl(page.slug, language))),
+  ];
   return (
     '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
     urls.map((url) => `  <url><loc>${url}</loc></url>\n`).join('') +
@@ -639,12 +858,15 @@ module.exports = {
   SHOTS,
   SITE_URL,
   STORE_LINKS,
+  SUPPORT_LINKS,
+  TEAM_INTEREST_URL,
+  TEAM_PAGE,
   escapeHtml,
   indexHeadTags,
   jsonLd,
   landingIllustration,
   pagePath,
-  renderGuidePages,
+  renderPages,
   renderSitemap,
   shotPath,
 };

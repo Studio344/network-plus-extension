@@ -53,6 +53,15 @@
         'This page opens saved captures only. To record requests as they happen, install Network+ for DevTools, the same workbench as a panel in Chrome and Edge DevTools.',
       storeChrome: 'Get it on the Chrome Web Store',
       storeEdge: 'Get it on Edge Add-ons',
+      teamTitle: 'For support desks',
+      teamBody:
+        'An edition for support desks is under consideration. It does not exist yet. If your team would use it, you can say so.',
+      teamLink: 'About the team edition',
+      supportTitle: 'Support Network+',
+      supportBody:
+        'Every feature of Network+ is free, with or without a contribution. If it has been useful to you, you can support its development through GitHub Sponsors or Gumroad Coffee. Any payment is handled on those sites.',
+      supportSponsors: 'GitHub Sponsors',
+      supportGumroad: 'Gumroad Coffee',
       footPrivacy: 'Privacy notice',
       footSource: 'Source on GitHub',
       footIssue: 'Report a problem',
@@ -116,6 +125,15 @@
         'このページで開けるのは保存済みの記録だけです。通信をその場で記録するには、同じ画面をChromeとEdgeのDevToolsで使える Network+ for DevTools をインストールしてください。',
       storeChrome: 'Chrome ウェブストアで入手',
       storeEdge: 'Edge アドオンで入手',
+      teamTitle: 'サポート窓口の方へ',
+      teamBody:
+        'サポート窓口向けのチーム版を検討しています。まだ提供していません。使ってみたいチームの声を集めています。',
+      teamLink: 'チーム版について',
+      supportTitle: 'Network+ を支援する',
+      supportBody:
+        'Network+ は全機能を無料で使えます。支援の有無で使える機能は変わりません。役に立ったと感じたら、GitHub Sponsors または Gumroad Coffee から開発を支援できます。支払いは各サイトで行われます。',
+      supportSponsors: 'GitHub Sponsors',
+      supportGumroad: 'Gumroad Coffee',
       footPrivacy: 'プライバシー通知',
       footSource: 'GitHubのソース',
       footIssue: '不具合を報告',
@@ -176,7 +194,7 @@
     /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-web-aria]')).forEach((element) => {
       element.setAttribute('aria-label', text(/** @type {CopyKey} */ (element.dataset.webAria)));
     });
-    // Each guide has a page per language.
+    // Each guide, and the team-edition page, has a page per language.
     /** @type {NodeListOf<HTMLAnchorElement>} */ (document.querySelectorAll('a[data-web-page]')).forEach((link) => {
       link.setAttribute('href', (language === 'ja' ? 'ja/' : '') + link.dataset.webPage + '.html');
     });

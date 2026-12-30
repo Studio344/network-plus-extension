@@ -62,11 +62,13 @@ const expectValidFormStructure = (yaml, expectedLabel) => {
 describe('safe public support intake', () => {
   const bugForm = read('.github/ISSUE_TEMPLATE/bug.yml');
   const featureForm = read('.github/ISSUE_TEMPLATE/feature-request.yml');
+  const teamForm = read('.github/ISSUE_TEMPLATE/team-interest.yml');
   const config = read('.github/ISSUE_TEMPLATE/config.yml');
 
   test('uses valid top-level form keys and only existing issue labels', () => {
     expectValidFormStructure(bugForm, 'bug');
     expectValidFormStructure(featureForm, 'enhancement');
+    expectValidFormStructure(teamForm, 'enhancement');
   });
 
   test('collects only the intended reproducibility and feature-design fields', () => {
@@ -96,10 +98,12 @@ describe('safe public support intake', () => {
       'implications',
       'public-safety-acknowledgement',
     ]);
+    expect(extractIds(teamForm)).toEqual(['useful-parts', 'team-size', 'task', 'public-safety-acknowledgement']);
 
     const requestedFieldLabels = [
       ...bugForm.matchAll(/^ {6}label: (.+)$/gm),
       ...featureForm.matchAll(/^ {6}label: (.+)$/gm),
+      ...teamForm.matchAll(/^ {6}label: (.+)$/gm),
     ]
       .map((match) => match[1])
       .join('\n');
@@ -139,9 +143,10 @@ describe('safe public support intake', () => {
   });
 
   test.each([
-    ['bug', bugForm],
-    ['feature', featureForm],
-  ])('%s form requires complete public-data acknowledgement', (_name, form) => {
+    ['bug', bugForm, 4],
+    ['feature', featureForm, 5],
+    ['team interest', teamForm, 4],
+  ])('%s form requires complete public-data acknowledgement', (_name, form, required) => {
     const acknowledgement = parseBodyElements(form).find((element) =>
       element.block.includes('id: public-safety-acknowledgement'),
     );
@@ -163,7 +168,16 @@ describe('safe public support intake', () => {
     ]) {
       expect(acknowledgement?.block).toContain(requiredText);
     }
-    expect(acknowledgement?.block.match(/required: true/g)).toHaveLength(4 + (form === featureForm ? 1 : 0));
+    expect(acknowledgement?.block.match(/required: true/g)).toHaveLength(required);
+  });
+
+  test('team interest form promises no product and asks for no identity', () => {
+    expect(teamForm).toContain('The team edition does not exist yet, and no price or date has been decided.');
+    expect(teamForm).toContain('It is not an order.');
+    expect(teamForm).toContain('Leave out personal, company and customer names, contact details');
+    expect(teamForm).not.toMatch(/^ {2}- type: input$/m);
+    const task = parseBodyElements(teamForm).find((element) => element.block.includes('id: task'));
+    expect(task?.block).not.toContain('required: true');
   });
 
   test('rejects unsupported feature claims without authorizing telemetry or monetization pressure', () => {

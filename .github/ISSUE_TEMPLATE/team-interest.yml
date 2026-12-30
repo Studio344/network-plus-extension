@@ -1,0 +1,56 @@
+name: Team edition interest
+description: Say whether a Network+ edition for support desks would be useful to your team.
+title: '[Team edition]: '
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Under consideration, not a product
+
+        The team edition does not exist yet, and no price or date has been decided. This form only helps decide whether to build it. It is not an order. You can write in English or Japanese.
+
+        This issue will be public. Leave out personal, company and customer names, contact details and other confidential material. GitHub issue bodies remain editable after creation.
+  - type: checkboxes
+    id: useful-parts
+    attributes:
+      label: Which parts would your team use?
+      options:
+        - label: Managed policies - an administrator sets the options for the whole team
+        - label: Redaction record - an export states which redaction rules were applied
+        - label: Findings summary - the likely cause and its evidence, ready for a ticket
+  - type: dropdown
+    id: team-size
+    attributes:
+      label: How many people would use it?
+      options:
+        - Only me
+        - 2 to 10
+        - 11 to 50
+        - More than 50
+        - Not sure, or prefer not to say
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        **Public issue - sanitized text only.** Describe the work in general terms. Do not paste or attach real traffic or files.
+  - type: textarea
+    id: task
+    attributes:
+      label: What would it help your team do? (optional)
+      description: One or two sentences are enough. Leave out names of people, companies and customers.
+  - type: checkboxes
+    id: public-safety-acknowledgement
+    attributes:
+      label: Required public-issue acknowledgement
+      options:
+        - label: I removed passwords, tokens, cookies, and authorization values.
+          required: true
+        - label: I removed customer data, real URLs, headers, bodies, and logs containing sensitive traffic.
+          required: true
+        - label: I did not attach raw or full HAR or SAZ files, or any other confidential material.
+          required: true
+        - label: I understand this issue is public and remains editable, and I am responsible for reviewing the final public issue before and after submission.
+          required: true

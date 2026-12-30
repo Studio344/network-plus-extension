@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const { INDEX, SHOTS, indexHeadTags, renderGuidePages, renderSitemap, shotPath } = require('./web-pages');
+const { INDEX, SHOTS, indexHeadTags, renderPages, renderSitemap, shotPath } = require('./web-pages');
 
 const ROOT = path.join(__dirname, '..');
 const DEFAULT_OUT_DIR = path.join(ROOT, 'dist', 'web');
@@ -136,7 +136,7 @@ function buildWebSite({ root = ROOT, outDir = DEFAULT_OUT_DIR } = {}) {
   for (const file of WEB_FILES) write(file, fs.readFileSync(path.join(root, 'web', file)));
   const landingHtml = fs.readFileSync(path.join(root, 'web', 'landing.html'), 'utf8');
   write('index.html', renderIndex(fs.readFileSync(path.join(root, 'panel.html'), 'utf8'), landingHtml));
-  for (const page of renderGuidePages(landingHtml)) write(page.path, page.html);
+  for (const page of renderPages(landingHtml)) write(page.path, page.html);
   write(
     'pages.css',
     renderPagesStylesheet(

@@ -23,6 +23,9 @@ const {
   SHOTS,
   SITE_URL,
   STORE_LINKS,
+  SUPPORT_LINKS,
+  TEAM_INTEREST_URL,
+  TEAM_PAGE,
   escapeHtml,
   jsonLd,
   landingIllustration,
@@ -34,6 +37,7 @@ const ROOT = path.join(__dirname, '..');
 const read = (relative) => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
 const GUIDE_PATHS = PAGES.flatMap((page) => LANGUAGES.map((language) => pagePath(page.slug, language)));
+const TEAM_PATHS = LANGUAGES.map((language) => pagePath(TEAM_PAGE.slug, language));
 const SHOT_PATHS = Object.keys(SHOTS).map(shotPath);
 // Every address the site may link to outside itself.
 const OUTSIDE_LINKS = [
@@ -42,6 +46,8 @@ const OUTSIDE_LINKS = [
   'https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md',
   'https://github.com/Studio344/network-plus-extension/issues/new/choose',
   STORE_LINKS.edge,
+  SUPPORT_LINKS.sponsors,
+  SUPPORT_LINKS.gumroad,
 ];
 const structuredData = (html) =>
   Array.from(html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g), (match) =>
@@ -80,6 +86,7 @@ describe('Network+ Web build', () => {
         'pages.css',
         'sitemap.xml',
         ...GUIDE_PATHS,
+        ...TEAM_PATHS,
         ...SHOT_PATHS,
         ...PANEL_FILES,
         ...WEB_FILES,
@@ -161,13 +168,13 @@ describe('Network+ Web build', () => {
     }
   });
 
-  test('links only to the stores, the repository and its documents', () => {
+  test('links only to the stores, the repository and its documents, and the two donation pages', () => {
     const landing = read('web/landing.html');
     const all = Array.from(landing.matchAll(/<a\s[^>]*href="([^"]+)"[^>]*>/g));
     const readme = read('README.md');
-    // The guides are pages of this site and open in the same tab.
+    // The guides and the team-edition page are pages of this site and open in the same tab.
     const guides = all.filter(([, href]) => !/^https:/.test(href));
-    expect(guides.map((match) => match[1])).toEqual(PAGES.map((page) => pagePath(page.slug, 'en')));
+    expect(guides.map((match) => match[1])).toEqual([...PAGES, TEAM_PAGE].map((page) => pagePath(page.slug, 'en')));
     for (const [tag] of guides) expect(tag).not.toContain('target=');
     const links = all.filter(([, href]) => /^https:/.test(href));
     expect(Array.from(new Set(links.map((match) => match[1]))).sort()).toEqual([...OUTSIDE_LINKS].sort());
@@ -204,6 +211,46 @@ describe('Network+ Web build', () => {
     for (const [, key, textContent] of landing.matchAll(/data-web="([^"]+)">([^<]*)</g)) {
       const quoted = app.match(new RegExp(`^ {6}'?${key}'?:\\s*\\n?\\s*(['"])(.*)\\1,$`, 'm'));
       expect({ key, text: decodeHtml(textContent) }).toEqual({ key, text: quoted[2].replace(/\\'/g, "'") });
+    }
+  });
+
+  test('asks for support with the links the project already has, after everything a visitor came for', () => {
+    const landing = read('web/landing.html');
+    const funding = read('.github/FUNDING.yml');
+    const panel = read('panel.html');
+    expect(SUPPORT_LINKS.sponsors).toBe('https://github.com/sponsors/' + funding.match(/^github: (\S+)$/m)[1]);
+    expect(funding).toContain(`custom: '${SUPPORT_LINKS.gumroad}'`);
+    for (const href of Object.values(SUPPORT_LINKS)) {
+      expect(panel).toContain(`href="${href}"`);
+      expect(landing.split(`href="${href}"`)).toHaveLength(2);
+    }
+    // The store drafts name the same two pages in the text that goes to each store.
+    for (const [file, marker] of [
+      ['docs/chrome-web-store-submission.md', 'chrome-store-description'],
+      ['docs/edge-addons-submission.md', 'store-description'],
+    ]) {
+      const listing = read(file).split(`<!-- ${marker}:start -->`)[1].split(`<!-- ${marker}:end -->`)[0];
+      expect(listing).toContain('Every feature is free, with or without a contribution.');
+      for (const href of Object.values(SUPPORT_LINKS)) expect(listing).toContain(`(${href})`);
+    }
+    const app = read('web/web-app.js');
+    const pages = [
+      ['en', landing],
+      ...[...PAGES, TEAM_PAGE].flatMap((page) =>
+        LANGUAGES.map((language) => [
+          language,
+          fs.readFileSync(path.join(outDir, pagePath(page.slug, language)), 'utf8'),
+        ]),
+      ),
+    ];
+    for (const [language, html] of pages) {
+      const section = html.match(/<section class="web-support"[\s\S]*?<\/section>/)[0];
+      expect(html.lastIndexOf('<section')).toBe(html.indexOf(section));
+      // It says first that nothing is withheld, in the words of the landing, and has no button.
+      const body = decodeHtml(section.match(/<p[^>]*>([^<]+)<\/p>/)[1]);
+      expect(body).toMatch(language === 'en' ? /^Every feature of Network\+ is free/ : /^Network\+ は全機能を無料で/);
+      expect(app).toContain(body);
+      expect(section).not.toMatch(/<button|web-button|<img/);
     }
   });
 
@@ -454,6 +501,7 @@ describe('Network+ Web build', () => {
           expect(targets).toContain(pagePath(other.slug, language));
         }
         for (const code of LANGUAGES) expect(targets).toContain(pagePath(page.slug, code));
+        expect(targets).toContain(pagePath(TEAM_PAGE.slug, language));
       }
     });
 
@@ -469,6 +517,7 @@ describe('Network+ Web build', () => {
           description: page[language].description,
           inLanguage: language,
         });
+        expect(byType.WebPage.primaryImageOfPage.url).toBe(SITE_URL + shotPath(page.shot));
         expect(byType.WebApplication.url).toBe(SITE_URL);
         expect(byType.FAQPage.mainEntity.length).toBeGreaterThanOrEqual(3);
         // Marked-up answers have to be on the page as written.
@@ -520,7 +569,9 @@ describe('Network+ Web build', () => {
     test('are listed in the sitemap with the viewer', () => {
       const sitemap = fs.readFileSync(path.join(outDir, 'sitemap.xml'), 'utf8');
       const listed = Array.from(sitemap.matchAll(/<loc>([^<]+)<\/loc>/g), (match) => match[1]);
-      expect(listed.sort()).toEqual([SITE_URL, ...GUIDE_PATHS.map((file) => SITE_URL + file)].sort());
+      expect(listed.sort()).toEqual(
+        [SITE_URL, ...[...GUIDE_PATHS, ...TEAM_PATHS].map((file) => SITE_URL + file)].sort(),
+      );
     });
 
     test('take their colors from the panel, and fail the build when the panel moves them', () => {
@@ -540,6 +591,78 @@ describe('Network+ Web build', () => {
       expect(used.size).toBeGreaterThan(8);
       for (const name of used) {
         expect({ name, defined: pagesCss.includes(name + ':') }).toEqual({ name, defined: true });
+      }
+    });
+  });
+
+  describe('team-edition page', () => {
+    const pages = () =>
+      LANGUAGES.map((language) => {
+        const file = pagePath(TEAM_PAGE.slug, language);
+        const html = fs.readFileSync(path.join(outDir, file), 'utf8');
+        const shown = decodeHtml(html.replace(/<script[\s\S]*?<\/script>/g, ''));
+        return { language, file, html, shown, copy: TEAM_PAGE[language] };
+      });
+
+    test('has its own metadata in both languages and is indexable', () => {
+      for (const { language, file, html, copy } of pages()) {
+        expect(html).toContain(`<html lang="${language}">`);
+        expect(decodeHtml(attribute(html, /<title>([^<]+)<\/title>/))).toBe(copy.title);
+        expect(decodeHtml(attribute(html, /<meta name="description" content="([^"]+)"\/>/))).toBe(copy.description);
+        expect(attribute(html, /<link rel="canonical" href="([^"]+)"\/>/)).toBe(SITE_URL + file);
+        expect(attribute(html, /<meta property="og:url" content="([^"]+)"\/>/)).toBe(SITE_URL + file);
+        for (const code of LANGUAGES) {
+          expect(html).toContain(`hreflang="${code}" href="${SITE_URL + pagePath(TEAM_PAGE.slug, code)}"`);
+        }
+        const limit = language === 'ja' ? { title: 45, description: 90 } : { title: 65, description: 160 };
+        expect(Array.from(copy.title).length).toBeLessThanOrEqual(limit.title);
+        expect(Array.from(copy.description).length).toBeLessThanOrEqual(limit.description);
+        expect(html.match(/<h1[ >]/g)).toHaveLength(1);
+        expect(html).not.toMatch(/noindex/);
+        const [data] = structuredData(html);
+        // No application and no offer: there is nothing to install or buy.
+        expect(data['@graph'].map((node) => node['@type'])).toEqual(['WebPage', 'FAQPage']);
+        expect(data['@graph'][0]).not.toHaveProperty('primaryImageOfPage');
+        expect(html).not.toContain('<figure');
+        for (const question of data['@graph'][1].mainEntity) {
+          expect(decodeHtml(html)).toContain(question.acceptedAnswer.text);
+        }
+      }
+    });
+
+    test('says it is only under consideration and names no price or date', () => {
+      for (const { language, shown, copy } of pages()) {
+        const undecided = language === 'en' ? /under consideration|are considering/ : /検討/;
+        for (const text of [copy.title, copy.description, copy.heading, copy.lead]) expect(text).toMatch(undecided);
+        expect(copy.lead).toMatch(language === 'en' ? /does not exist yet/ : /まだ提供していません/);
+        expect(shown).toContain(
+          language === 'en' ? 'No price and no release date' : '価格と提供時期は決まっていません',
+        );
+        expect(shown).not.toMatch(/[$€£¥]|\b(?:USD|JPY|EUR)\b|\d\s*円|per (?:seat|user|month)|月額|coming soon|近日/i);
+        expect(shown).not.toMatch(/\b(?:best|fastest|trusted by|guarantee[sd]?|award)\b|最高|最速|保証します/i);
+      }
+      expect(Object.keys(TEAM_PAGE.ja).sort()).toEqual(Object.keys(TEAM_PAGE.en).sort());
+      for (const key of ['facts', 'status', 'steps', 'faq']) {
+        expect(TEAM_PAGE.ja[key]).toHaveLength(TEAM_PAGE.en[key].length);
+      }
+    });
+
+    test('registers interest only through the public issue form, and collects nothing itself', () => {
+      const form = TEAM_INTEREST_URL.match(/\/issues\/new\?template=([a-z-]+\.yml)$/)[1];
+      expect(fs.existsSync(path.join(ROOT, '.github/ISSUE_TEMPLATE', form))).toBe(true);
+      for (const { language, html, copy } of pages()) {
+        const links = Array.from(html.matchAll(/<a\s[^>]*href="([^"]+)"[^>]*>/g)).filter(([, href]) =>
+          /^[a-z][a-z0-9+.-]*:/i.test(href),
+        );
+        const { chrome, edge } = STORE_LINKS;
+        expect(Array.from(new Set(links.map((match) => match[1]))).sort()).toEqual(
+          [TEAM_INTEREST_URL, ...OUTSIDE_LINKS.filter((href) => href !== chrome && href !== edge)].sort(),
+        );
+        for (const [tag] of links) expect(tag).toContain('target="_blank" rel="noopener noreferrer"');
+        expect(html).toContain(PAGE_CONTENT_SECURITY_POLICY);
+        expect(html).not.toMatch(/<form|<input|<textarea|<iframe|mailto:|\son[a-z]+=|\sstyle=/i);
+        // The visitor learns that the post is public before leaving the page.
+        expect(copy.registerNote).toMatch(language === 'en' ? /public/ : /公開/);
       }
     });
   });
