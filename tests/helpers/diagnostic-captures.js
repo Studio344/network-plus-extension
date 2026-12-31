@@ -410,7 +410,8 @@ POSITIVE_CAPTURES.push(
       entry({ at: 50, url: CALLBACK + '?state=sample&error=access_denied', status: 500, type: 'document' }),
     ],
     expected: [['auth-flow-denied'], ['auth-flow-denied']],
-    expectedSanitized: [[], ['server-error']],
+    // The error is redacted. The failure follows from it and is not its cause.
+    expectedSanitized: [[], []],
   },
   lost(one('SAML response that reports a failure', samlEntry('Responder', { status: 302, redirectURL: ORIGIN + '/error' }), 'auth-saml-failed')),
   lost(one('SAML failure that the app answers with 403', samlEntry('Requester', { status: 403 }), 'auth-saml-failed'), 'access-denied'),
@@ -557,6 +558,95 @@ NEGATIVE_CAPTURES.push(
     ],
     expected: [['cors-preflight'], []],
   },
+);
+
+// The rules of stage 4: a session probe, an answer that is held on purpose, and
+// a failed sign-in callback that is captured without the redirect before it.
+const probe = (more) => entry({ url: ORIGIN + '/api/me', status: 401, type: 'fetch', ...more });
+const waited = (ms, more) => entry({ type: 'fetch', time: ms + 60, timings: { wait: ms }, ...more });
+
+POSITIVE_CAPTURES.push(
+  lost(one('failed callback captured without the redirect before it',
+    entry({ url: ORIGIN + '/login/oauth2/code/sample?error=unauthorized_client&state=sample', status: 500, type: 'document' }), 'auth-flow-error')),
+  one('session probe that sent a token', probe({ requestHeaders: { Authorization: 'Bearer sample' } }), 'auth-required'),
+  one('session probe answered with a challenge', probe({ responseHeaders: { 'WWW-Authenticate': 'Bearer' } }), 'auth-required'),
+  one('identity address opened as a page', probe({ type: 'document' }), 'auth-required'),
+  one('change of the own account without a session', probe({ method: 'POST' }), 'auth-required'),
+  {
+    name: 'session that ended between two probes',
+    entries: [probe({ at: 0, status: 200 }), probe({ at: 1800000 })],
+    expected: [[], ['auth-required']],
+  },
+  {
+    name: 'session that ended long after an accepted sign-in',
+    entries: [entry({ at: 0, method: 'POST', url: ORIGIN + '/login', type: 'fetch' }), probe({ at: 1800000 })],
+    expected: [[], ['auth-required']],
+  },
+  one('session probe that sent an API key', probe({ requestHeaders: { 'X-Api-Key': 'sample' } }), 'auth-required'),
+  one('identity address opened as a page, known from its headers', probe({ type: undefined, requestHeaders: { 'Sec-Fetch-Dest': 'document' } }), 'auth-required'),
+  // Once redacted, the value may be a long wait, so it counts as one.
+  lost(one('answer slower than a wait in milliseconds', waited(40000, { url: ORIGIN + '/api/report?wait=2000' }), 'slow-server')),
+  {
+    name: 'slow work sent one after the other',
+    entries: [0, 25100, 50200].map((offset) => waited(25000, { at: offset, method: 'POST', url: ORIGIN + '/graphql' })),
+    expected: [['slow-server'], ['slow-server'], ['slow-server']],
+  },
+  {
+    name: 'probe beside a page that is sent to sign in',
+    entries: [probe({ at: 0 }), entry({ at: 500, url: ORIGIN + '/home', status: 302, type: 'document', redirectURL: SIGN_IN })],
+    expected: [['auth-required'], ['auth-redirect']],
+  },
+  {
+    name: 'probe that finds no session after an accepted sign-in',
+    entries: [entry({ at: 0, method: 'POST', url: ORIGIN + '/login', type: 'fetch' }), probe({ at: 300 })],
+    expected: [[], ['auth-required']],
+  },
+  one('waiting address that answered too soon to be held', waited(8000, { url: ORIGIN + '/api/messages/next' }), 'slow-server'),
+  one('list of the same news', waited(25000, { url: ORIGIN + '/api/notifications' }), 'slow-server'),
+  one('query that ends before its time limit', waited(12000, { url: ORIGIN + '/api/report?timeout=30' }), 'slow-server'),
+  one('answer slower than the wait the client asked for', waited(9000, { url: ORIGIN + '/api/report?wait=2' }), 'slow-server'),
+  {
+    name: 'slow calls in a row that take different times',
+    entries: [[0, 25000], [25100, 31000], [56200, 22000]].map(([offset, ms]) => waited(ms, { at: offset })),
+    expected: [['slow-server'], ['slow-server'], ['slow-server']],
+  },
+  {
+    name: 'slow calls of the same length with a pause between them',
+    entries: [0, 60000, 120000].map((offset) => waited(25000, { at: offset })),
+    expected: [['slow-server'], ['slow-server'], ['slow-server']],
+  },
+  {
+    name: 'two slow calls in a row are no chain',
+    entries: [0, 25100].map((offset) => waited(25000, { at: offset })),
+    expected: [['slow-server'], ['slow-server']],
+  },
+);
+
+NEGATIVE_CAPTURES.push(
+  one('session probe of a visitor', probe()),
+  one('session probe that reads only the headers', probe({ method: 'HEAD' })),
+  {
+    name: 'session probe after a sign-out',
+    entries: [probe({ at: 0, status: 200 }), entry({ at: 5000, method: 'POST', url: ORIGIN + '/logout', type: 'fetch' }), probe({ at: 6000 })],
+    expected: [[], [], []],
+  },
+  {
+    name: 'session probe before the user signs in',
+    entries: [probe({ at: 0 }), entry({ at: 9000, method: 'POST', url: ORIGIN + '/login', type: 'fetch' })],
+    expected: [[], []],
+  },
+  one('answer held at an address that says so', waited(55000, { url: ORIGIN + '/api/notifications/next' })),
+  one('answer held as long as the client asked', waited(41000, { url: ORIGIN + '/v1/kv/sample?index=3&wait=60s' })),
+  one('answer held up to the limit in milliseconds', waited(30000, { url: ORIGIN + '/sync?timeout=30000' })),
+  {
+    name: 'requests that a page keeps open one at a time',
+    entries: [0, 25100, 50200].map((offset) => waited(25000, { at: offset })),
+    expected: [[], [], []],
+  },
+  one('failing payment callback with an error parameter',
+    entry({ url: ORIGIN + '/payment/callback?error=access_denied&state=sample', status: 500, type: 'document' }), 'server-error'),
+  one('gateway failure on a callback without the redirect before it',
+    entry({ url: ORIGIN + '/auth/callback?error=server_error&state=sample', status: 502, type: 'document' }), 'server-bad-gateway'),
 );
 
 module.exports = { ORIGIN, SIGN_IN, POSITIVE_CAPTURES, NEGATIVE_CAPTURES, at, entry, failed, samlPost };

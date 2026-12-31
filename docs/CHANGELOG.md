@@ -4,7 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.26.0.
+- 🐛 **Fewer wrong causes** — The diagnosis no longer names a sign-in check by a signed-out visitor or an answer held on purpose, and names the sign-in error behind a failed callback.
 
 ## v1.26.0 - 2026-12-31
 
