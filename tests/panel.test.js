@@ -13330,9 +13330,19 @@ describe('fast paths of the list search', () => {
     const row = (from, to) => ({ _responseSearchSource: { byteRange: () => [from, to] } });
     const rows = [row(5 * MIB, 6 * MIB), row(0, 100), row(101, 200), row(200 + 65537, 300 + 65537), row(6 * MIB, 20 * MIB)];
     const batches = np.planArchiveSearchBatches(rows);
-    expect(batches.map((batch) => batch.map((item) => rows.indexOf(item.row)))).toEqual([[1, 2], [3], [0], [4]]);
+    expect(batches.map((batch) => batch.rows.map((item) => rows.indexOf(item)))).toEqual([[1, 2], [3], [0], [4]]);
     expect(np.planArchiveSearchBatches([])).toEqual([]);
-    expect(Array.from(np.describeArchiveSearchRanges(batches[0]))).toEqual([0, 100, 101, 200]);
+    // Each batch has the places of its own rows and no others: they are sent to a worker.
+    expect(batches.map((batch) => Array.from(batch.ranges))).toEqual([
+      [0, 100, 101, 200], [200 + 65537, 300 + 65537], [5 * MIB, 6 * MIB], [6 * MIB, 20 * MIB],
+    ]);
+    for (const { ranges } of batches) expect(ranges.buffer.byteLength).toBe(ranges.length * 8);
+    // The caller's list keeps its order.
+    expect(rows.map((item) => item._responseSearchSource.byteRange()[0])).toEqual([5 * MIB, 0, 101, 200 + 65537, 6 * MIB]);
+    // A batch is full at 8 MiB, and a gap of 64 KiB is still read over.
+    expect(np.planArchiveSearchBatches([row(0, 4 * MIB), row(4 * MIB, 8 * MIB)])).toHaveLength(1);
+    expect(np.planArchiveSearchBatches([row(0, 4 * MIB), row(4 * MIB, 8 * MIB + 1)])).toHaveLength(2);
+    expect(np.planArchiveSearchBatches([row(0, 100), row(100 + 65536, 200 + 65536)])).toHaveLength(1);
     // Without a usable place for every row, the file is read from its start.
     expect(np.planArchiveSearchBatches([row(0, 100), row(100, 201)], 201)).toHaveLength(1);
     expect(np.planArchiveSearchBatches([row(0, 100), row(100, 201)], 200)).toBeNull();
@@ -13340,6 +13350,49 @@ describe('fast paths of the list search', () => {
       expect(np.planArchiveSearchBatches([row(0, 100), { _responseSearchSource: { byteRange: () => range } }])).toBeNull();
     }
     expect(np.planArchiveSearchBatches([{ _responseSearchSource: {} }])).toBeNull();
+  });
+
+  test('archive batches hold what grouping one item per row gave', () => {
+    // The grouping as it was written before the places were kept as numbers.
+    const groupItems = (rows) => {
+      const items = rows.map((row) => ({ row, range: row._responseSearchSource.byteRange() }))
+        .sort((a, b) => a.range[0] - b.range[0]);
+      const batches = [];
+      let batch = null;
+      for (const item of items) {
+        const last = batch && batch[batch.length - 1];
+        if (!last || item.range[0] - last.range[1] > 64 * 1024 || item.range[1] - batch[0].range[0] > 8 * 1024 * 1024) {
+          batch = [];
+          batches.push(batch);
+        }
+        batch.push(item);
+      }
+      return batches;
+    };
+    let seed = 7;
+    const next = (limit) => (seed = (seed * 1103515245 + 12345) % 2147483648) % limit;
+    for (const shuffled of [false, true]) {
+      const rows = [];
+      for (let at = 0; rows.length < 2000;) {
+        const from = at + (next(20) ? next(3) : next(140000));
+        at = from + 1 + (next(50) ? next(30000) : next(12 * 1024 * 1024));
+        const range = [from, at];
+        rows.push({ _responseSearchSource: { byteRange: () => range } });
+      }
+      if (shuffled) for (let i = rows.length - 1; i > 0; i -= 1) {
+        const other = next(i + 1);
+        [rows[i], rows[other]] = [rows[other], rows[i]];
+      }
+      const expected = groupItems(rows);
+      const batches = np.planArchiveSearchBatches(rows);
+      expect(expected.length).toBeGreaterThan(20);
+      expect(batches).toHaveLength(expected.length);
+      batches.forEach((batch, index) => {
+        expect(batch.rows.length).toBe(expected[index].length);
+        expect(batch.rows.every((row, at) => row === expected[index][at].row)).toBe(true);
+        expect(Array.from(batch.ranges)).toEqual(expected[index].flatMap((item) => item.range));
+      });
+    }
   });
 
   describe('questions to a search worker', () => {
@@ -13559,7 +13612,7 @@ describe('fast paths of the list search', () => {
       const self = {};
       const answer = new Promise((resolve) => { self.postMessage = resolve; });
       vm.runInNewContext(source, { self, TextDecoder, Uint8Array });
-      self.onmessage({ data: { file: new NodeBlob([archiveBytes]), ranges: np.describeArchiveSearchRanges(items), rules, bodies } });
+      self.onmessage({ data: { file: new NodeBlob([archiveBytes]), ranges: Float64Array.from(items.flatMap((item) => item.range)), rules, bodies } });
       return JSON.parse(JSON.stringify(await answer));
     };
 
@@ -13611,10 +13664,10 @@ describe('fast paths of the list search', () => {
     });
 
     test('the rows of a batch are described to the worker, or not at all when none was located', () => {
-      const row = (bodyOffset, bodyLength, bodyKind) => ({ row: { _responseSearchSource: { bodyOffset, bodyLength, bodyKind } } });
+      const row = (bodyOffset, bodyLength, bodyKind) => ({ _responseSearchSource: { bodyOffset, bodyLength, bodyKind } });
       expect(np.describeArchiveSearchBodies([row(0, 0, 0), row(0, 0, 0)])).toBeNull();
       // A row evicted after the batches were planned is read by its entry.
-      const evicted = { row: { _responseSearchSource: null } };
+      const evicted = { _responseSearchSource: null };
       expect(np.describeArchiveSearchBodies([evicted])).toBeNull();
       expect(Array.from(np.describeArchiveSearchBodies([evicted, row(40, 9, 1)]))).toEqual([0, 0, 0, 40, 9, 1]);
       expect(Array.from(np.describeArchiveSearchBodies([row(0, 0, 0), row(40, 9, 1), row(7, 3, 2)])))
@@ -13635,7 +13688,7 @@ describe('fast paths of the list search', () => {
       // The second read cuts some entries, which then have no position.
       for (const chunkBytes of [archiveBytes.length, 600]) {
         const items = await index(chunkBytes);
-        const bodies = np.describeArchiveSearchBodies(items);
+        const bodies = np.describeArchiveSearchBodies(items.map((item) => item.row));
         expect(bodies.filter((_value, at) => at % 3 === 2 && _value > 0).length).toBeGreaterThan(5);
         let compared = 0;
         for (const options of optionSets) {
@@ -13663,7 +13716,7 @@ describe('fast paths of the list search', () => {
 
     test('a position that does not hold a JSON string sends the batch back to be read row by row', async () => {
       const items = (await index(archiveBytes.length)).slice(0, 4);
-      const bodies = np.describeArchiveSearchBodies(items);
+      const bodies = np.describeArchiveSearchBodies(items.map((item) => item.row));
       bodies[3 * 1 + 1] -= 1;
       expect(await scan(items, np.planArchiveSearchRules(['needle'], {}), bodies)).toBeNull();
     });

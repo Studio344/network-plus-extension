@@ -16,6 +16,9 @@
 // The search is typed into a capture nobody has searched yet, then edited to a
 // keyword that matches the same requests, then set back to the first keyword.
 //
+// Other programs that use the memory slow a large capture down by a tenth and
+// more: compare two panels with runs that take turns, on a quiet machine.
+//
 // --profile samples the CPU during one step (import, scroll, select, search,
 // searchEdited, searchRepeated or sort), lists the functions with the most
 // time of their own and writes the profile beside the capture, for the
@@ -294,7 +297,11 @@ async function runBenchmark(options) {
       if (event.isTrusted) event.stopImmediatePropagation();
     }, true)`);
     await send('DOM.setFileInputFiles', { nodeId, files: [file] });
-    result.heapBeforeBytes = await measureHeap();
+    // No collection is forced here. One just before the import sometimes brings
+    // the next one forward to its first 100 ms, which moves every later one, and
+    // the imported rows are then slower to walk: at a million requests, all
+    // searches of a launch took either 0.84 s or 0.98 s.
+    result.heapBeforeBytes = (await send('Runtime.getHeapUsage')).usedSize;
     for (const step of ['import', 'dom', 'scroll', 'select', 'search', 'searchEdited', 'searchRepeated', 'sort']) {
       if (step === 'search') await evaluate(PAGE_STEPS.openSearch);
       const profiled = step === options.profile;

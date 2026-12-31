@@ -5944,26 +5944,42 @@ const _NetworkPlus = (function () {
   // Groups rows whose HAR entries lie close together, so each group is read
   // from the file once. An entry too large to share a read is its own group.
   // Null when the place of a row in the file is not known.
+  //
+  // The places are kept as numbers and not as an object for each row: every
+  // search plans the archive again, and walking a million small objects is
+  // what slows down most while other programs keep the memory busy.
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {number} [fileSize]
+   * @returns {NetworkPlus.ArchiveSearchBatch[] | null}
+   */
   function planArchiveSearchBatches(rows, fileSize = Infinity) {
-    const items = [];
+    let inOrder = rows;
+    let places = new Float64Array(rows.length * 2);
     let ordered = true;
-    for (const row of rows) {
-      const range = row._responseSearchSource.byteRange?.();
+    for (let i = 0; i < rows.length; i++) {
+      const range = rows[i]._responseSearchSource?.byteRange?.();
       if (!isHarByteRange(range, fileSize)) return null;
-      if (items.length && range[0] < items[items.length - 1].range[0]) ordered = false;
-      items.push({ row, range });
+      if (i && range[0] < places[i * 2 - 2]) ordered = false;
+      places[i * 2] = range[0];
+      places[i * 2 + 1] = range[1];
     }
-    if (!ordered) items.sort((a, b) => a.range[0] - b.range[0]);
+    if (!ordered) {
+      const unsorted = places;
+      const order = rows.map((_row, i) => i).sort((a, b) => unsorted[a * 2] - unsorted[b * 2]);
+      inOrder = order.map((i) => rows[i]);
+      places = new Float64Array(unsorted.length);
+      order.forEach((from, i) => places.set(unsorted.subarray(from * 2, from * 2 + 2), i * 2));
+    }
+    /** @type {NetworkPlus.ArchiveSearchBatch[]} */
     const batches = [];
-    let batch = null;
-    for (const item of items) {
-      const last = batch && batch[batch.length - 1];
-      if (!last || item.range[0] - last.range[1] > ARCHIVE_SEARCH_MAX_GAP_BYTES ||
-          item.range[1] - batch[0].range[0] > ARCHIVE_SEARCH_BATCH_BYTES) {
-        batch = [];
-        batches.push(batch);
-      }
-      batch.push(item);
+    let first = 0;
+    for (let i = 1; i <= inOrder.length; i++) {
+      if (i < inOrder.length && places[i * 2] - places[i * 2 - 1] <= ARCHIVE_SEARCH_MAX_GAP_BYTES &&
+          places[i * 2 + 1] - places[first * 2] <= ARCHIVE_SEARCH_BATCH_BYTES) continue;
+      // A copy, because a view would send the places of every row to the worker.
+      batches.push({ rows: inOrder.slice(first, i), ranges: places.slice(first * 2, i * 2) });
+      first = i;
     }
     return batches;
   }
@@ -5985,34 +6001,18 @@ const _NetworkPlus = (function () {
     });
   }
 
-  // Where the entries of a batch lie in the file, for the worker: the first
-  // byte and the end of each. One buffer is handed over at once, where a pair
-  // per row is copied pair by pair.
-  /**
-   * @param {NetworkPlus.ArchiveSearchItem[]} batch
-   * @returns {Float64Array}
-   */
-  function describeArchiveSearchRanges(batch) {
-    const ranges = new Float64Array(batch.length * 2);
-    for (let i = 0; i < batch.length; i++) {
-      ranges[i * 2] = batch[i].range[0];
-      ranges[i * 2 + 1] = batch[i].range[1];
-    }
-    return ranges;
-  }
-
   // The bodies the import located, for the worker: three numbers per row.
   /**
-   * @param {NetworkPlus.ArchiveSearchItem[]} batch
+   * @param {NetworkPlus.RequestRow[]} rows
    * @returns {Uint32Array | null} null when the import located none of them.
    */
-  function describeArchiveSearchBodies(batch) {
+  function describeArchiveSearchBodies(rows) {
     let bodies = null;
-    for (let i = 0; i < batch.length; i++) {
+    for (let i = 0; i < rows.length; i++) {
       // A row evicted since the batches were planned has no source left.
-      const source = batch[i].row._responseSearchSource;
+      const source = rows[i]._responseSearchSource;
       if (!source || !source.bodyKind) continue;
-      if (!bodies) bodies = new Uint32Array(batch.length * 3);
+      if (!bodies) bodies = new Uint32Array(rows.length * 3);
       bodies[i * 3] = source.bodyOffset;
       bodies[i * 3 + 1] = source.bodyLength;
       bodies[i * 3 + 2] = source.bodyKind;
@@ -23490,16 +23490,15 @@ const _NetworkPlus = (function () {
               };
               const readBatches = (searcher, limit) => (async () => {
                 for (let read = 0; read < limit && !failure && next < batches.length && isLive(); read++) {
-                  const batch = batches[next++];
-                  const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
+                  const { rows: batch, ranges } = batches[next++];
+                  const bytes = ranges[ranges.length - 1] - ranges[0];
                   const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
-                    ? await searcher.scanArchive(
-                      file, describeArchiveSearchRanges(batch), archiveRules, describeArchiveSearchBodies(batch))
+                    ? await searcher.scanArchive(file, ranges, archiveRules, describeArchiveSearchBodies(batch))
                     : null;
                   // The search can only change while this waits.
                   let live = isLive();
                   for (let i = 0; live && i < batch.length; i++) {
-                    const { row } = batch[i];
+                    const row = batch[i];
                     const answer = answers?.[i];
                     // Zero is a body that was searched and matched no keyword.
                     if (answer === 0) recordResult(row, NO_ARCHIVE_SEARCH_HITS);
@@ -34977,7 +34976,6 @@ const _NetworkPlus = (function () {
     planArchiveSearchReaders,
     planArchiveSearchRules,
     createResponseSearchMarks,
-    describeArchiveSearchRanges,
     describeArchiveSearchBodies,
     classifyHarBodyLiteral,
     createImportPool,
