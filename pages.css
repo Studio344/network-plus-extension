@@ -1,0 +1,90 @@
+/* Theme variables copied from panel.css by scripts/build-web.js. */
+:root{
+  --bg:#f3f6fa;--surface:#e9eff6;--content-bg:#ffffff;--html-frame-bg:#ffffff;--fg:#172a40;--muted:#52677d;--text-muted:#425971;--text-strong:var(--fg);--request-meta:var(--fg);--search-match-ink:inherit;--overview-volume:var(--accent);
+  --border:#d0dce8;--control-border:#748598;--separator:#6d8196;--hover:rgba(9,105,154,0.06);--row-hover:rgba(9,105,154,0.08);
+  --selected:rgba(14,115,171,0.16);--accent:#096b9c;--text-accent:#075980;--accent-fill:#096187;--on-accent:#ffffff;--accent-dim:rgba(9,105,154,0.12);
+  --search-yellow:#fbbf24;--search-red:#ef4444;--search-green:#22c55e;--search-blue:#3b82f6;--search-purple:#a855f7;--search-orange:#f97316;
+  --search-yellow-badge:#854d0e;--search-red-badge:#b91c1c;--search-green-badge:#15803d;--search-blue-badge:#1d4ed8;--search-purple-badge:#7e22ce;--search-orange-badge:#c2410c;
+  --stripe:rgba(0,0,0,0.04);--row-rule:rgba(0,0,0,0.08);
+  --status-2xx-text:#065f46;--status-3xx-text:#92400e;--status-4xx-text:#9a3412;--status-5xx-text:#b91c1c;
+  --dur-ok-text:#3f6212;--dur-med-text:#854d0e;--dur-slow-text:#b91c1c;
+  --method-get-fg:#065f46;--method-post-fg:#92400e;--method-put-fg:#1d4ed8;
+  --method-patch-fg:#6d28d9;--method-delete-fg:#b91c1c;--method-head-fg:#0f766e;--method-options-fg:#4338ca;
+  --method-get-bg:#d1fae5;--method-post-bg:#fef3c7;--method-put-bg:#dbeafe;
+  --method-patch-bg:#ede9fe;--method-delete-bg:#fee2e2;--method-head-bg:#ccfbf1;--method-options-bg:#e0e7ff;--method-ws-fg:#0e7490;--method-ws-bg:#cffafe;--method-sse-fg:#075985;--method-sse-bg:#e0f2fe;
+  --syn-key:#6d28d9;--syn-str:#0369a1;--syn-num:#047857;--syn-bool:#4338ca;--syn-null:#526170;
+  --syn-status:#9a3412;--syn-hdr-name:#6d28d9;--syn-hdr-val:#334155;
+  --topbar-bg:#e1ebf5;
+  --th-bg:#e6eef7;--th-border:#c9d8e7;
+  --shadow-sm:0 1px 3px rgba(0,0,0,0.06);--shadow-md:0 4px 12px rgba(0,0,0,0.1);
+  --hl-primary-pct:40%;--hl-secondary-pct:30%;--hl-row-primary-pct:15%;--hl-row-secondary-pct:12%;--multi-selected-pct:15%;
+  --danger-tint:rgba(220,38,38,0.1);--shadow-context-menu:0 6px 18px rgba(15,23,42,0.12);
+  --diff-add-bg:rgba(34,197,94,0.10);--diff-add-border:rgba(34,197,94,0.40);
+  --diff-remove-bg:rgba(239,68,68,0.10);--diff-remove-border:rgba(239,68,68,0.40);
+  --diff-changed-bg:rgba(251,191,36,0.12);--diff-changed-border:rgba(251,191,36,0.45);
+  --diff-badge-a-color:#15803d;--diff-badge-b-color:#92400e;
+  --brew:#3a2416;--cat-blush:#e8848f;--cup:#fffdf7;--otter:#a9744f;--otter-deep:#8a5a3a;--otter-light:#c08a5f;--otter-muzzle:#ecd9c3
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#121110;--surface:#24211e;--content-bg:#1a1816;--html-frame-bg:#ffffff;--fg:#d8cdbf;--muted:#a59889;--text-muted:#b4a697;--text-strong:#eee2d0;--request-meta:var(--text-muted);--search-match-ink:var(--text-strong);--overview-volume:#a98a63;
+  --border:#413a33;--control-border:#8d8276;--separator:#776b5e;--hover:rgba(239,188,121,.08);--row-hover:rgba(239,188,121,.1);
+  --selected:rgba(215,155,88,.22);--accent:#efbc79;--text-accent:#f3cc99;--accent-fill:#805126;--on-accent:#fff7e9;--accent-dim:rgba(239,188,121,.13);
+  --search-yellow:#fbbf24;--search-red:#ef4444;--search-green:#22c55e;--search-blue:#3b82f6;--search-purple:#a855f7;--search-orange:#f97316;
+  --search-yellow-badge:#fbbf24;--search-red-badge:#ef4444;--search-green-badge:#22c55e;--search-blue-badge:#3b82f6;--search-purple-badge:#a855f7;--search-orange-badge:#f97316;
+  --stripe:rgba(255,255,255,0.045);--row-rule:rgba(255,255,255,0.09);
+  --status-2xx-text:#4ade80;--status-3xx-text:#facc15;--status-4xx-text:#fb923c;--status-5xx-text:#ff8992;
+  --dur-ok-text:#4ade80;--dur-med-text:#facc15;--dur-slow-text:#ff8992;
+  --method-get-fg:#95b9a6;--method-post-fg:#d9bd85;--method-put-fg:#93c5fd;
+  --method-patch-fg:#c4b5fd;--method-delete-fg:#fca5a5;--method-head-fg:#5eead4;--method-options-fg:#a5b4fc;
+  --method-get-bg:#064e3b;--method-post-bg:#78350f;--method-put-bg:#1e3a8a;
+  --method-patch-bg:#4c1d95;--method-delete-bg:#7f1d1d;--method-head-bg:#134e4a;--method-options-bg:#312e81;--method-ws-fg:#67e8f9;--method-ws-bg:#164e63;--method-sse-fg:#7dd3fc;--method-sse-bg:#0c4a6e;
+  --syn-key:#c4b5fd;--syn-str:#fdba74;--syn-num:#86efac;--syn-bool:#a5b4fc;--syn-null:#a8b4c5;
+  --syn-status:#fcd34d;--syn-hdr-name:#c4b5fd;--syn-hdr-val:#c6baad;
+  --topbar-bg:#201d1a;
+  --th-bg:#292622;--th-border:#4a423a;
+  --shadow-sm:0 1px 3px rgba(0,0,0,0.3);--shadow-md:0 4px 12px rgba(0,0,0,0.4);
+  --hl-primary-pct:30%;--hl-secondary-pct:25%;--hl-row-primary-pct:22%;--hl-row-secondary-pct:18%;--multi-selected-pct:12%;
+  --danger-tint:rgba(220,38,38,0.15);--shadow-context-menu:0 10px 22px rgba(2,6,23,0.35);
+  --diff-add-bg:rgba(34,197,94,0.14);--diff-add-border:rgba(34,197,94,0.50);
+  --diff-remove-bg:rgba(239,68,68,0.14);--diff-remove-border:rgba(239,68,68,0.50);
+  --diff-changed-bg:rgba(251,191,36,0.15);--diff-changed-border:rgba(251,191,36,0.55);
+  --diff-badge-a-color:#86efac;--diff-badge-b-color:#fde047;
+  --brew:#43291a;--cat-blush:#f0a0a9;--cup:#f5f1e8;--otter:#b57e57;--otter-deep:#96634a;--otter-light:#cf9068;--otter-muzzle:#e6d2b8
+}}
+
+/* Network+ Web guide pages: static pages in normal flow, without the panel.
+   The build puts the panel's theme variables above this file, and the pages
+   load web.css first, so the landing's rules, spacing and type apply here.
+   With no script, the theme follows the system setting only. */
+
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:'Segoe UI',system-ui,-apple-system,Roboto,sans-serif}
+
+/* The landing covers the panel as a fixed layer. A guide page is the document. */
+.web-landing.web-page{position:static;overflow:visible;min-height:100vh}
+
+.web-brand a{display:flex;align-items:center;gap:8px;min-height:32px;color:inherit;text-decoration:none}
+.web-lang a{display:inline-flex;align-items:center;min-height:32px;padding:4px 12px;font-size:14px;color:var(--fg);text-decoration:none}
+.web-lang a + a{border-left:1px solid var(--control-border)}
+.web-lang a[aria-current]{background:var(--accent-fill);color:var(--on-accent)}
+.web-lang a:focus-visible{outline-offset:-3px}
+.web-lang a[aria-current]:focus-visible{outline-color:var(--on-accent)}
+
+.web-shot{max-width:640px}
+.web-shot img{display:block;width:100%;height:auto;border:1px solid var(--border);border-radius:8px}
+.web-landing .web-shot figcaption{margin-top:8px}
+
+.web-steps ol,.web-steps ul{margin:16px 0 0;padding-left:24px;max-width:640px}
+.web-steps li + li{margin-top:8px}
+.web-steps ul{color:var(--text-muted)}
+
+.web-faq dl{display:grid;gap:16px;max-width:640px;margin-top:16px}
+.web-faq dt{font-weight:700}
+.web-faq dd{color:var(--text-muted)}
+.web-landing .web-faq dd{margin-top:4px}
+
+@media (max-width:599px),(pointer:coarse){
+  .web-brand a,.web-lang a{min-height:44px}
+}

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"/>
+  <meta name="referrer" content="no-referrer"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>HAR sanitizer: redact secrets before you share | Network+ Web</title>
+  <meta name="description" content="Redact tokens, cookies, API keys and query values from a HAR file before you share it. It runs in your browser tab and the file is not uploaded."/>
+  <link rel="canonical" href="https://studio344.github.io/network-plus-extension/har-sanitizer.html"/>
+  <link rel="alternate" hreflang="en" href="https://studio344.github.io/network-plus-extension/har-sanitizer.html"/>
+  <link rel="alternate" hreflang="ja" href="https://studio344.github.io/network-plus-extension/ja/har-sanitizer.html"/>
+  <link rel="alternate" hreflang="x-default" href="https://studio344.github.io/network-plus-extension/har-sanitizer.html"/>
+  <meta property="og:type" content="website"/>
+  <meta property="og:site_name" content="Network+ Web"/>
+  <meta property="og:title" content="HAR sanitizer: redact secrets before you share | Network+ Web"/>
+  <meta property="og:description" content="Redact tokens, cookies, API keys and query values from a HAR file before you share it. It runs in your browser tab and the file is not uploaded."/>
+  <meta property="og:url" content="https://studio344.github.io/network-plus-extension/har-sanitizer.html"/>
+  <meta property="og:locale" content="en_US"/>
+  <meta property="og:locale:alternate" content="ja_JP"/>
+  <meta property="og:image" content="https://studio344.github.io/network-plus-extension/og/sample-export.png"/>
+  <meta property="og:image:width" content="1280"/>
+  <meta property="og:image:height" content="800"/>
+  <meta property="og:image:alt" content="The export dialog of Network+ Web over the sample capture, with Export sanitized HAR as its main button."/>
+  <meta name="twitter:card" content="summary_large_image"/>
+  <link rel="icon" type="image/png" sizes="48x48" href="icons/icon48.png"/>
+  <link rel="stylesheet" href="web.css"/>
+  <link rel="stylesheet" href="pages.css"/>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://studio344.github.io/network-plus-extension/har-sanitizer.html","url":"https://studio344.github.io/network-plus-extension/har-sanitizer.html","name":"HAR sanitizer: redact secrets before you share | Network+ Web","description":"Redact tokens, cookies, API keys and query values from a HAR file before you share it. It runs in your browser tab and the file is not uploaded.","inLanguage":"en","isPartOf":{"@id":"https://studio344.github.io/network-plus-extension/#app"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://studio344.github.io/network-plus-extension/og/sample-export.png"}},{"@type":"WebApplication","@id":"https://studio344.github.io/network-plus-extension/#app","name":"Network+ Web","url":"https://studio344.github.io/network-plus-extension/","description":"Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted.","inLanguage":["en","ja"],"applicationCategory":"DeveloperApplication","operatingSystem":"Any","browserRequirements":"Requires JavaScript.","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/license/mit","sameAs":["https://github.com/Studio344/network-plus-extension","https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo","https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal"]},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Can I sanitize a SAZ?","acceptedAnswer":{"@type":"Answer","text":"Yes. Open it the same way and export it. The exported file is a sanitized HAR."}},{"@type":"Question","name":"Is the file uploaded anywhere?","acceptedAnswer":{"@type":"Answer","text":"No. The file is read inside the browser tab. The viewer page carries a content security policy that makes the browser refuse fetch, XHR, WebSocket, beacon and form requests from the page, and the site has no analytics, advertising or accounts."}},{"@type":"Question","name":"Do I need to install anything or sign in?","acceptedAnswer":{"@type":"Answer","text":"No. Network+ Web is a static page, free to use, and its source is public under the MIT license."}}]}]}</script>
+</head>
+<body class="web-landing web-page">
+  <header class="web-head">
+    <p class="web-brand"><a href="./?lang=en"><img src="icons/icon48.png" width="24" height="24" alt=""/><span>Network<span class="web-plus">+</span> Web</span></a></p>
+    <nav class="web-lang" aria-label="Language">
+      <a href="har-sanitizer.html" lang="en" aria-current="page">English</a>
+      <a href="ja/har-sanitizer.html" lang="ja" hreflang="ja">日本語</a>
+    </nav>
+  </header>
+  <main class="web-main">
+    <section class="web-open" aria-labelledby="pageTitle">
+      <h1 id="pageTitle">Sanitize a HAR file before you share it</h1>
+      <p class="web-lead">A HAR holds what the browser sent: session cookies, bearer tokens, API keys. Network+ Web redacts these in the file it exports, inside your browser tab. Read the export before you attach it to a ticket.</p>
+      <div class="web-drop-actions">
+        <a class="web-button web-primary" href="./?lang=en">Open a HAR file</a>
+        <a class="web-button web-quiet" href="./?lang=en&amp;sample=1">Try the sample capture</a>
+      </div>
+      <p class="web-small web-drop-note">Both go to Network+ Web in this tab. You choose the file there; it is read in the browser and is not uploaded.</p>
+    </section>
+    <figure class="web-shot">
+      <img src="og/sample-export.png" width="1280" height="800" alt="The export dialog of Network+ Web over the sample capture, with Export sanitized HAR as its main button."/>
+      <figcaption class="web-small">Network+ Web with the sample capture open. It is the same panel as the DevTools extension.</figcaption>
+    </figure>
+    <section class="web-steps" aria-labelledby="pageStepsTitle">
+      <h2 id="pageStepsTitle">Steps</h2>
+      <ol>
+          <li>Open Network+ Web and drop the HAR anywhere on the page.</li>
+          <li>Select Export network data in the toolbar and choose Export sanitized HAR, the default.</li>
+          <li>Read the exported file before you share it.</li>
+      </ol>
+    </section>
+    <section class="web-facts" aria-labelledby="pageFactsTitle">
+      <h2 id="pageFactsTitle">What the sanitized export changes</h2>
+      <dl>
+          <div>
+            <dt>Secrets found by their shape</dt>
+            <dd>Values shaped like tokens, API keys, private keys, card numbers and e-mail addresses are redacted.</dd>
+          </div>
+          <div>
+            <dt>Fields redacted as a whole</dt>
+            <dd>Cookie values, URL credentials, most query values and most header values are redacted. Plain-text, HTML and XML bodies are left out.</dd>
+          </div>
+          <div>
+            <dt>What stays for the investigation</dt>
+            <dd>Request IDs, retry and rate-limit headers and CORS headers are kept, so the failure can still be investigated.</dd>
+          </div>
+      </dl>
+    </section>
+      <section class="web-evidence" aria-labelledby="pageIllustrationTitle">
+        <h2 id="pageIllustrationTitle">Before and after</h2>
+        <div class="web-evidence-pair">
+          <figure>
+            <figcaption>In the capture you open</figcaption>
+            <pre><code>GET /v1/orders?session=<mark>5f2a9c1e7d4b</mark>
+authorization: Bearer <mark>eyJhbGciOi…</mark>
+cookie: <mark>sid=s%3A8c1f…</mark>
+x-request-id: 7b1e-44c0</code></pre>
+          </figure>
+          <figure>
+            <figcaption>In the file you share</figcaption>
+            <pre><code>GET /v1/orders?session=<b>[REDACTED]</b>
+authorization: <b>[REDACTED]</b>
+cookie: <b>[REDACTED]</b>
+x-request-id: 7b1e-44c0</code></pre>
+          </figure>
+        </div>
+        <p class="web-small">An illustration, not your data.</p>
+      </section>
+    <section class="web-steps" aria-labelledby="pageLimitsTitle">
+      <h2 id="pageLimitsTitle">What sanitizing cannot promise</h2>
+      <ul>
+          <li>Secrets are found by their shape, which cannot catch everything. A short code, a name or a secret written as ordinary words can remain.</li>
+          <li>The full export is still offered, behind a warning, and is not sanitized.</li>
+      </ul>
+    </section>
+    <section class="web-faq" aria-labelledby="pageFaqTitle">
+      <h2 id="pageFaqTitle">Questions</h2>
+      <dl>
+          <div>
+            <dt>Can I sanitize a SAZ?</dt>
+            <dd>Yes. Open it the same way and export it. The exported file is a sanitized HAR.</dd>
+          </div>
+          <div>
+            <dt>Is the file uploaded anywhere?</dt>
+            <dd>No. The file is read inside the browser tab. The viewer page carries a content security policy that makes the browser refuse fetch, XHR, WebSocket, beacon and form requests from the page, and the site has no analytics, advertising or accounts.</dd>
+          </div>
+          <div>
+            <dt>Do I need to install anything or sign in?</dt>
+            <dd>No. Network+ Web is a static page, free to use, and its source is public under the MIT license.</dd>
+          </div>
+      </dl>
+    </section>
+    <section class="web-extension" aria-labelledby="pageExtTitle">
+      <h2 id="pageExtTitle">Recording live traffic</h2>
+      <p>Network+ Web opens saved captures only. To record requests as they happen, install Network+ for DevTools, the same workbench as a panel in Chrome and Edge DevTools.</p>
+      <p class="web-store-actions">
+        <a class="web-button web-quiet" href="https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo" target="_blank" rel="noopener noreferrer">Get it on the Chrome Web Store</a>
+        <a class="web-button web-quiet" href="https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal" target="_blank" rel="noopener noreferrer">Get it on Edge Add-ons</a>
+      </p>
+    </section>
+    <section class="web-guides" aria-labelledby="pageGuidesTitle">
+      <h2 id="pageGuidesTitle">Other guides</h2>
+      <dl>
+          <div>
+            <dt><a href="har-viewer.html">HAR viewer</a></dt>
+            <dd>Open a HAR saved from browser DevTools and find the request that failed.</dd>
+          </div>
+          <div>
+            <dt><a href="saz-viewer.html">SAZ viewer</a></dt>
+            <dd>Read a Fiddler session archive in the browser, without Fiddler.</dd>
+          </div>
+          <div>
+            <dt><a href="./?lang=en">Network+ Web: open a capture</a></dt>
+            <dd>Drop a file or choose one.</dd>
+          </div>
+      </dl>
+    </section>
+    <section class="web-support" aria-labelledby="pageSupportTitle">
+      <h2 id="pageSupportTitle">Support Network+</h2>
+      <p>Every feature of Network+ is free, with or without a contribution. If it has been useful to you, you can support its development through GitHub Sponsors or Gumroad Coffee. Any payment is handled on those sites.</p>
+      <p class="web-links">
+        <a href="https://github.com/sponsors/himiyosh" target="_blank" rel="noopener noreferrer">GitHub Sponsors</a>
+        <a href="https://himiyosh.gumroad.com/coffee" target="_blank" rel="noopener noreferrer">Gumroad Coffee</a>
+      </p>
+    </section>
+  </main>
+  <footer class="web-foot">
+    <a href="https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md" target="_blank" rel="noopener noreferrer">Privacy notice</a>
+    <a href="https://github.com/Studio344/network-plus-extension" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+    <a href="https://github.com/Studio344/network-plus-extension/issues/new/choose" target="_blank" rel="noopener noreferrer">Report a problem</a>
+    <a href="team.html">Team edition (under consideration)</a>
+    <span>MIT license</span>
+  </footer>
+</body>
+</html>

@@ -102,6 +102,11 @@ const _NetworkPlus = (function () {
   // session imports without times.
   const MAX_SAZ_METADATA_BYTES = 64 * 1024;
   const MAX_SAZ_TOTAL_METADATA_BYTES = 8 * 1024 * 1024;
+  // A compressed body can inflate a thousandfold. One past these limits is
+  // kept as the bytes the archive holds.
+  const MAX_SAZ_DECODED_BODY_BYTES = 16 * 1024 * 1024;
+  const MAX_SAZ_TOTAL_DECODED_BODY_BYTES = 64 * 1024 * 1024;
+  const SAZ_INFLATE_CHUNK_BYTES = 4 * 1024;
   const SAZ_ENTRY_PATH_PATTERN = /^raw\/(\d+)_([csm])\.(txt|xml)$/;
   const SAMPLE_CAPTURE_BASE_TIMESTAMP = Date.parse('2026-01-15T12:00:00.000Z');
   const SAMPLE_CAPTURE_SIGNATURES = Object.freeze([
@@ -228,7 +233,7 @@ const _NetworkPlus = (function () {
    }),
   });
   const TIMING_EVIDENCE_LIMITATION = 'Browser-observed timing phases help locate reported delay. They do not prove packet loss, cabling or RF faults, or a definitive root cause on the server.';
-  const TEST_EXTENSION_VERSION_FALLBACK = '1.22.0';
+  const TEST_EXTENSION_VERSION_FALLBACK = '1.26.0';
   const SAFE_SUPPORT_UNKNOWN = 'unknown';
   const SAFE_SUPPORT_OTHER_OS = 'Other/unknown';
   const SAFE_SUPPORT_REVIEW_NOTICE = 'This summary intentionally excludes captured traffic. Review it before posting to a public issue.';
@@ -1539,6 +1544,56 @@ const _NetworkPlus = (function () {
     return normalizeServedFrom(row.servedFrom) ? 0 : row.size || 0;
   }
 
+  // A capture repeats a few origins over thousands of URLs, and parsing each
+  // URL costs more than the rest of its row. The host of an http(s) URL comes
+  // from its origin alone, so URL parses each origin once. The rest is used as
+  // written only when URL would keep every character of it: no dot segment to
+  // fold, no escape and nothing to escape in the path, and a query without a
+  // character URL encodes. Every other URL is parsed as before. An origin with
+  // credentials is never remembered, and an emptied list forgets the rest.
+  // A host name has at most 253 characters, so a longer origin is not worth
+  // remembering.
+  // eslint-disable-next-line no-control-regex
+  const PLAIN_URL_ORIGIN = /^https?:\/\/[^/?#@\\\s\u0000-\u001f]+$/;
+  const PLAIN_URL_REST = /^[A-Za-z0-9\-._~/]*(?:\?[A-Za-z0-9\-._~/?=&%+,:;@!$()*]*)?$/;
+  const PLAIN_URL_ORIGIN_CACHE_MAX = 2048;
+  const PLAIN_URL_ORIGIN_MAX_CHARS = 300;
+  /** @type {Map<string, string>} */
+  const plainUrlOriginHosts = new Map();
+
+  /**
+   * @param {unknown} url
+   * @returns {{ domain: string, path: string } | null} null when URL has to parse it.
+   */
+  function extractPlainUrlParts(url) {
+    if (typeof url !== 'string' || !url.startsWith('http')) return null;
+    const pathStart = url.indexOf('/', url.charCodeAt(4) === 115 ? 8 : 7);
+    if (pathStart === -1) return null;
+    const rest = url.slice(pathStart);
+    if (!PLAIN_URL_REST.test(rest) || rest.includes('/.')) return null;
+    const origin = url.slice(0, pathStart);
+    let host = plainUrlOriginHosts.get(origin);
+    if (host === undefined) {
+      if (origin.length > PLAIN_URL_ORIGIN_MAX_CHARS || !PLAIN_URL_ORIGIN.test(origin)) return null;
+      try {
+        host = new URL(origin + '/').host;
+      } catch (_e) {
+        return null;
+      }
+      if (!host) return null;
+      if (plainUrlOriginHosts.size >= PLAIN_URL_ORIGIN_CACHE_MAX) plainUrlOriginHosts.clear();
+      // A copy: a part cut from the URL can keep the whole URL in memory.
+      plainUrlOriginHosts.set(Array.from(origin).join(''), host);
+    }
+    // URL reports an empty query as no query.
+    return { domain: host, path: rest.indexOf('?') === rest.length - 1 ? rest.slice(0, -1) : rest };
+  }
+
+  /** @returns {void} */
+  function forgetPlainUrlOrigins() {
+    plainUrlOriginHosts.clear();
+  }
+
   // Opaque schemes — data:, blob:, about: — parse cleanly but carry no host,
   // and their whole payload lands in pathname with the scheme dropped. Split
   // naively, a local blob renders as a request to the origin embedded in it
@@ -1551,6 +1606,8 @@ const _NetworkPlus = (function () {
    * @returns {{ domain: string, path: string }}
    */
   function extractUrlParts(url) {
+    const plain = extractPlainUrlParts(url);
+    if (plain) return plain;
     try {
       const u = new URL(url);
       const path = u.pathname + (u.search || '');
@@ -2935,6 +2992,26 @@ const _NetworkPlus = (function () {
   const MIN_RANDOM_SEGMENT_LENGTH = 12;
   const MIN_EVEN_LETTERS_LENGTH = 24;
   const MAX_EVEN_LETTERS_COINCIDENCE = 0.045;
+  // Letter pairs that written identifiers hardly use: for each first letter
+  // a to z, the second letters that follow it in fewer than one in 5,000
+  // pairs of an English word list, less the pairs of a list of common
+  // words, identifier words, file types, acronyms (sql, jwt, txn) and other
+  // languages written in Latin letters. Random letters land on one of these
+  // 95 pairs 14% of the time; words run together do so mostly where two of
+  // them meet. Three such pairs making up a tenth of all pairs count as a
+  // texture signal.
+  const RARE_LETTER_PAIRS = [
+    '', 'x', 'bgvw', 'qx', '', 'jmvxz', 'jvx', 'gvx', '', 'bcfghjmnrtxy', 'qxz', 'qxz', 'xz', '', '', 'qz',
+    'bcfghjkmnoqrvwxyz', 'x', '', 'q', 'w', 'bdfjkqtxz', 'gjqvxz', 'djkrvxz', 'jq', 'bdgjkmpqrtx',
+  ];
+  const MIN_RARE_PAIRS = 3;
+  const MIN_RARE_PAIR_RATE = 0.1;
+  // A token that is the whole of a value (see looksRandomToken): two rare
+  // pairs, or one beside another signal, settle it up to this length. A
+  // longer one shows two signals of its own, and words run together that
+  // long come by a second rare pair too easily.
+  const MIN_STANDALONE_RARE_PAIRS = 2;
+  const MAX_STANDALONE_TOKEN_LENGTH = 32;
 
   /**
    * @param {string} digits
@@ -2979,15 +3056,24 @@ const _NetworkPlus = (function () {
   // Random text and written identifiers differ in texture. A generated token
   // switches between lower case, upper case and digits every second or third
   // character, scatters digits, is short of vowels, runs consonants together
-  // and uses j, k, q, v, w, x and z as often as any other letter;
+  // and uses j, k, q, v, w, x and z as often as any other letter, pairs
+  // letters that words hardly pair and puts capitals where no word starts;
   // ResourceNotFound, rg-prod-12 or x-ms-request-id do none of that. Two
   // signals are required, so a single odd word stays readable.
+  //
+  // Where the text stands also counts. A status code, a name or a word in a
+  // sentence is written by someone, so the two signals are asked of it. The
+  // whole of a value that nothing calls a label (a field named data or ref,
+  // a segment of a URL path) is `standalone`: there, letters of one case
+  // that pair twice as words hardly do, or once beside another signal, are
+  // a generated token. Written words run together seldom show a rare pair.
   /**
    * @param {unknown} value
    * @param {boolean} [joined] The caller took separators out of `value`.
+   * @param {boolean} [standalone] `value` is the whole of a value that no key names as a label.
    * @returns {boolean}
    */
-  function looksRandomToken(value, joined) {
+  function looksRandomToken(value, joined, standalone) {
     const text = String(value == null ? '' : value);
     const length = text.length;
     if (length < MIN_RANDOM_SEGMENT_LENGTH || !/^[A-Za-z0-9]+$/.test(text)) return false;
@@ -3001,19 +3087,32 @@ const _NetworkPlus = (function () {
     let consonantRun = 0;
     let longestConsonantRun = 0;
     let consonantRunsOfFour = 0;
+    let letterPairs = 0;
+    let rarePairs = 0;
+    let previousLetter = '';
     let previous = '';
     for (let index = 0; index < length; index += 1) {
       const code = text.charCodeAt(index);
       const kind = code < 58 ? 'digit' : code < 91 ? 'upper' : 'lower';
       // A new word (fooBar) starts a new run: its consonants do not join
-      // those that ended the word before it.
-      if (previous === 'lower' && kind === 'upper') consonantRun = 0;
+      // those that ended the word before it, and its first letter makes no
+      // pair with their last.
+      if (previous === 'lower' && kind === 'upper') {
+        consonantRun = 0;
+        previousLetter = '';
+      }
       if (kind === 'digit') {
         digits += 1;
         if (previous !== 'digit') digitRuns += 1;
         consonantRun = 0;
+        previousLetter = '';
       } else {
         const letter = text[index].toLowerCase();
+        if (previousLetter) {
+          letterPairs += 1;
+          if (RARE_LETTER_PAIRS[previousLetter.charCodeAt(0) - 97].includes(letter)) rarePairs += 1;
+        }
+        previousLetter = letter;
         letters += 1;
         if (kind === 'lower') lowers += 1;
         if ('jkqvwxz'.includes(letter)) rareLetters += 1;
@@ -3043,6 +3142,34 @@ const _NetworkPlus = (function () {
     if (letters >= 12 && rareLetters / letters >= 0.15) signals += 1;
     // Upper case and digits with no separator: a base32 secret, not a constant.
     if (lowers === 0 && digits >= 2 && letters >= 6 && length >= 16) signals += 1;
+    // Letters that follow each other as they hardly do in a written word.
+    // Pieces joined by the caller meet at such pairs wherever they join.
+    if (!joined && rarePairs >= MIN_RARE_PAIRS && rarePairs / letterPairs >= MIN_RARE_PAIR_RATE) {
+      signals += 1;
+      // In capitals with no separator, 16 or longer, the pairs settle it: a
+      // base32 secret that happens to hold fewer than the two digits asked
+      // for above. A constant of that length is mostly written
+      // RESOURCE_NOT_FOUND and reaches here in pieces; one written without
+      // (WORKFLOWCOMPLETED) has a pair or two where its words meet.
+      if (lowers === 0 && digits < 2 && length >= 16) signals += 1;
+    }
+    // Mixed case cut at its digits and where a capital starts a word: three
+    // or more of the pieces are not shaped like a word (a lone letter, a
+    // capital and a small letter that make no word, letters without a
+    // vowel). Two to four capitals are an acronym (RGB, PNG) and one or two
+    // letters beside a digit a version or a model (IDv3, B2B, S3): neither
+    // is counted.
+    if (!joined && lowers > 0 && lowers < letters) {
+      const pieces = text.split(/(\d+)|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/);
+      let unwordlike = 0;
+      for (let index = 0; index < pieces.length; index += 1) {
+        const piece = pieces[index];
+        if (!piece || /^\d/.test(piece) || /^[A-Z]{2,4}$/.test(piece) || isLabelWord(piece)) continue;
+        const besideDigit = /^\d/.test(pieces[index - 1] || '') || /^\d/.test(pieces[index + 1] || '');
+        if (piece.length > 2 || !besideDigit) unwordlike += 1;
+      }
+      if (unwordlike >= 3) signals += 1;
+    }
     // One signal short, with 24 or more letters, all of one case: a generated
     // token draws on the whole alphabet evenly, written words lean on a few
     // letters in any language. Words run together bring consonants together
@@ -3051,6 +3178,10 @@ const _NetworkPlus = (function () {
     if (signals === 1 && !joined && letters >= MIN_EVEN_LETTERS_LENGTH && (lowers === 0 || lowers === letters)) {
       const wordJoin = longestConsonantRun >= 5 && consonantRunsOfFour < 2;
       if (!wordJoin && usesLettersEvenly(text, letters)) signals += 1;
+    }
+    if (signals < 2 && standalone && !joined && length <= MAX_STANDALONE_TOKEN_LENGTH &&
+        (lowers === 0 || lowers === letters)) {
+      return rarePairs >= MIN_STANDALONE_RARE_PAIRS || (signals === 1 && rarePairs >= 1);
     }
     return signals >= 2;
   }
@@ -3080,11 +3211,13 @@ const _NetworkPlus = (function () {
   // text rarely carries a separator, a slug carries one every few letters.
   /**
    * @param {string} value
+   * @param {boolean} [standalone] See looksRandomToken. Only an unbroken token is judged that way.
    * @returns {boolean}
    */
-  function looksRandomUrlSafeToken(value) {
+  function looksRandomUrlSafeToken(value, standalone) {
     if (UUID_PATTERN.test(value)) return false;
     const pieces = value.split(/[-_]+/).filter(Boolean);
+    if (standalone && pieces.length === 1 && pieces[0] === value) return looksRandomToken(value, false, true);
     if (pieces.some((piece) => piece.length >= MIN_RANDOM_SEGMENT_LENGTH && looksRandomToken(piece))) return true;
     const joined = pieces.join('');
     if (joined.length < MIN_RANDOM_TOKEN_LENGTH || pieces.length < 2) return false;
@@ -3102,20 +3235,29 @@ const _NetworkPlus = (function () {
   function looksRandomBase64Token(value) {
     const body = value.replace(/=+$/, '');
     if (!/[+/]/.test(body)) return false;
-    return looksRandomToken(body.replace(/[+/]/g, ''), true);
+    if (looksRandomToken(body.replace(/[+/]/g, ''), true)) return true;
+    // One piece is a random token by itself and no piece is a written word
+    // (a route is api/v1/users/<token>): the pieces beside it are the rest of
+    // the same secret, and would stay readable if only that piece were taken.
+    const pieces = body.split(/[+/]+/).filter(Boolean);
+    return !pieces.some(isLabelWord) &&
+      pieces.some((piece) => piece.length >= MIN_RANDOM_TOKEN_LENGTH && looksRandomToken(piece));
   }
 
   // Replaces every secret-shaped span of `value` with the redaction marker.
   // 'strict' keeps to shapes that are unmistakable (a vendor prefix, a JWT, a
   // card number, an e-mail address) and is for values that are otherwise
   // meant to be kept, such as a request ID. 'standard' adds name=value pairs
-  // with a credential name and tokens that only look random.
+  // with a credential name and tokens that only look random. `standalone`
+  // says the caller holds the whole of a value that no key names as a label;
+  // a token that fills it is judged as looksRandomToken describes.
   /**
    * @param {unknown} value
    * @param {NetworkPlus.RedactionLevel} level
+   * @param {boolean} [standalone]
    * @returns {NetworkPlus.Redaction}
    */
-  function redactSecretText(value, level) {
+  function redactSecretText(value, level, standalone) {
     let text = String(value == null ? '' : value);
     let count = 0;
     if (text.length < 6) return /** @type {NetworkPlus.Redaction} */ ({ text, count });
@@ -3165,7 +3307,7 @@ const _NetworkPlus = (function () {
           if (DIAGNOSTIC_LABEL_PATTERN.test(before)) return match;
           if (REVISION_HASH_PATTERN.test(match) && REVISION_LABEL_PATTERN.test(before)) return match;
           if (POD_LABEL_PATTERN.test(before) && isPodName(match)) return match;
-          return looksRandomUrlSafeToken(match) ? mark() : match;
+          return looksRandomUrlSafeToken(match, standalone === true && match.length === whole.length) ? mark() : match;
         });
     }
     return /** @type {NetworkPlus.Redaction} */ ({ text, count });
@@ -3500,7 +3642,7 @@ const _NetworkPlus = (function () {
     }
     const identifier = HASHED_ASSET_SEGMENT_PATTERN.test(segment) ||
       isIdentifierPathSegment(segment, ancestors.map((word) => word.toLowerCase()));
-    const result = redactSecretText(segment, identifier ? 'strict' : 'standard');
+    const result = redactSecretText(segment, identifier ? 'strict' : 'standard', true);
     if (result.count === 0) return /** @type {NetworkPlus.SanitizedPath} */ ({ value: rawSegment, redacted: 0 });
     try {
       return /** @type {NetworkPlus.SanitizedPath} */ ({
@@ -4036,6 +4178,12 @@ const _NetworkPlus = (function () {
     'granttype',
   ]);
   const ERROR_PARENT_KEY_PATTERN = /^(?:error|errors|fault|problem|details|innererror|extensions|failure|failures)$/;
+  // Keys whose value is a label someone wrote: a status, a kind, a tag. A
+  // token under any other key is the whole of an unnamed value and is judged
+  // as `standalone` (see looksRandomToken). A key that ends in name is
+  // personal data and redacted before this is asked.
+  const LABEL_VALUE_KEY_PATTERN =
+    /(?:code|status|state|type|kind|reason|errors?|event|action|operation|method|mode|phase|stage|level|category|class|role|scope|feature|permission|severity|result|outcome|labels?|tags?)$/;
 
   // A MongoDB ObjectId under an id key: 24 hex digits that open with the
   // second it was created. A record identifier, kept like a UUID is.
@@ -4172,7 +4320,7 @@ const _NetworkPlus = (function () {
           isNamedIdentifierValue(normalizedKey, value)
         ? 'strict'
         : 'standard';
-      const result = redactSecretText(value, level);
+      const result = redactSecretText(value, level, !LABEL_VALUE_KEY_PATTERN.test(normalizedKey));
       redactedCount += result.count;
       return result.text;
     };
@@ -5754,13 +5902,16 @@ const _NetworkPlus = (function () {
     };
     // One answer per HAR entry range, or null when the batch has to be read
     // row by row: see scanArchive in payload-search.js.
-    const scanArchive = async (file, ranges, regexes) =>
-      (await ask({ file, ranges, rules: describeRules(regexes) })).results;
+    const scanArchive = async (file, ranges, rules, bodies = null) =>
+      (await ask({ file, ranges, rules, bodies })).results;
     const scan = async (...args) => (await scanWithStatus(...args)).results;
     return { scan, scanWithStatus, scanArchive, close };
   }
 
-  const ARCHIVE_SEARCH_BATCH_BYTES = 4 * 1024 * 1024;
+  // Each answer waits for a slice of the list search to end before the next
+  // batch is sent, so fewer and larger reads let the file be finished before
+  // the list is, and the list is then rendered once instead of twice.
+  const ARCHIVE_SEARCH_BATCH_BYTES = 8 * 1024 * 1024;
   const ARCHIVE_SEARCH_MAX_GAP_BYTES = 64 * 1024;
 
   // Groups rows whose HAR entries lie close together, so each group is read
@@ -5781,6 +5932,81 @@ const _NetworkPlus = (function () {
       batch.push(item);
     }
     return batches;
+  }
+
+  // What the worker is told about each keyword of an archive search. A query
+  // that is searched as written, in printable ASCII without a quote or a
+  // backslash, is also given as the needle to look for in the bytes of the
+  // file; it is exact when finding it is the whole rule.
+  /**
+   * @param {string[]} queries
+   * @param {Partial<NetworkPlus.SearchOptions>} options
+   * @returns {NetworkPlus.ArchiveSearchRule[]}
+   */
+  function planArchiveSearchRules(queries, options) {
+    return queries.map((query) => {
+      const { source, flags } = /** @type {RegExp} */ (compileSearchQuery(query, options).regex);
+      if (options.regex || !/^[\x20-\x7e]+$/.test(query) || /["\\]/.test(query)) return { source, flags };
+      return { source, flags, needle: query, exact: !options.wholeWord };
+    });
+  }
+
+  // The bodies the import located, for the worker: three numbers per row.
+  /**
+   * @param {NetworkPlus.ArchiveSearchItem[]} batch
+   * @returns {Uint32Array | null} null when the import located none of them.
+   */
+  function describeArchiveSearchBodies(batch) {
+    let bodies = null;
+    for (let i = 0; i < batch.length; i++) {
+      // A row evicted since the batches were planned has no source left.
+      const source = batch[i].row._responseSearchSource;
+      if (!source || !source.bodyKind) continue;
+      if (!bodies) bodies = new Uint32Array(batch.length * 3);
+      bodies[i * 3] = source.bodyOffset;
+      bodies[i * 3 + 1] = source.bodyLength;
+      bodies[i * 3 + 2] = source.bodyKind;
+    }
+    return bodies;
+  }
+
+  // The rows one search of the uncached response bodies has dealt with. A row
+  // of an imported archive carries the mark on its own source, which costs a
+  // field where a set costs an entry for each of a million rows; any other
+  // row is kept in a set.
+  /**
+   * @param {'attemptedBy' | 'searchedBy'} field
+   * @returns {NetworkPlus.RowMarks}
+   */
+  function createResponseSearchMarks(field) {
+    const mark = {};
+    /** @type {WeakSet<NetworkPlus.RequestRow>} */
+    const others = new WeakSet();
+    return {
+      has(row) {
+        const source = row._responseSearchSource;
+        return source ? source[field] === mark : others.has(row);
+      },
+      add(row) {
+        const source = row._responseSearchSource;
+        if (source) source[field] = mark;
+        else others.add(row);
+      },
+    };
+  }
+
+  const ARCHIVE_SEARCH_MAX_READERS = 4;
+
+  // How many workers read the batches of one archive at a time: never more
+  // than there are batches, and one core is left to the panel.
+  /**
+   * @param {number} batchCount
+   * @param {number | undefined} cores
+   * @returns {number}
+   */
+  function planArchiveSearchReaders(batchCount, cores) {
+    const spare = typeof cores === 'number' && cores > 1 ? Math.floor(cores) - 1 : 1;
+    return Math.max(1, Math.min(ARCHIVE_SEARCH_MAX_READERS, batchCount, spare));
   }
 
   /**
@@ -6496,10 +6722,30 @@ const _NetworkPlus = (function () {
     return data.log.entries;
   }
 
+  const HAR_BODY_VERBATIM = 1;
+  const HAR_BODY_ESCAPED = 2;
+
+  // Says how a response text can be searched in the bytes of its file, from
+  // what lies between the quotes of its JSON string: it is the text itself,
+  // or it holds only the escapes JSON.stringify writes, so that every other
+  // character still stands for itself. A \u escape or an escaped slash can
+  // spell any character, so that text is found by parsing its entry (0), and
+  // so is one the string does not account for, as with a repeated key.
+  /**
+   * @param {string} literal
+   * @param {string} parsed The text JSON.parse read for the same entry.
+   * @returns {0 | 1 | 2}
+   */
+  function classifyHarBodyLiteral(literal, parsed) {
+    if (!literal.includes('\\')) return literal.length === parsed.length ? HAR_BODY_VERBATIM : 0;
+    return literal.includes('\\u') || literal.includes('\\/') ? 0 : HAR_BODY_ESCAPED;
+  }
+
   /**
    * @param {AsyncIterable<Uint8Array> | Iterable<Uint8Array>} byteStream
    * @param {NetworkPlus.HarEntryHandler} onEntry
    * @param {number | ((entryIndex: number) => number)} [responseTextLimit] Characters; a longer text is left out.
+   *   A function may be asked more than once about the same entry and has to answer the same.
    * @param {NetworkPlus.ByteIndex | null} [byteIndex] Asks for the entries' positions, and is marked unusable when
    *   they turn out wrong.
    * @returns {Promise<number>} The number of entries.
@@ -6622,12 +6868,162 @@ const _NetworkPlus = (function () {
         const byteEnd = offsetAt(index);
         /** @type {NetworkPlus.ByteRange | null} */
         const byteRange = entryByteStart == null || byteEnd == null ? null : [entryByteStart, byteEnd];
+        // Only an entry read whole says where its response text is.
         onEntry(
-          /** @type {NetworkPlus.HarEntrySource} */ (entry), entryChars - responseTextChars, entryNodes, byteRange
+          /** @type {NetworkPlus.HarEntrySource} */ (entry), entryChars - responseTextChars, entryNodes, byteRange, null
         );
         count += 1;
       }
       parent.state = parent.kind === 'root' ? 'done' : 'commaOrEnd';
+    };
+    // 1 for an object and 0 for an array, by depth inside the entry.
+    const wholeEntryKinds = new Uint8Array(HAR_MAX_PARSE_DEPTH + 2);
+    /**
+     * @param {number} from The opening quote of a key.
+     * @param {number} to Its closing quote.
+     * @param {string} name
+     * @returns {boolean | null} null when the key is escaped and has to be decoded.
+     */
+    const wholeEntryKeyIs = (from, to, name) => {
+      // The state machine does not keep a key of more than 44 characters either.
+      if (to - from + 1 > 44) return false;
+      const key = text.slice(from + 1, to);
+      return key.includes('\\') ? null : key === name;
+    };
+    // Most entries arrive whole inside one chunk. This finds the end of such an
+    // entry by its brackets and strings alone and leaves the grammar to
+    // JSON.parse, instead of reading every character twice. It rejects nothing:
+    // when the chunk cuts the entry, when the entry is not valid JSON or when it
+    // comes near a limit, this returns false with nothing changed, and the
+    // state machine reads the entry from its first character.
+    /** @returns {boolean} */
+    const readWholeEntry = () => {
+      const start = index;
+      const length = text.length;
+      // The state machine refuses to open a container on a full stack.
+      const maxDepth = HAR_MAX_PARSE_DEPTH - stack.length + 1;
+      if (maxDepth < 1) return false;
+      let position = start + 1;
+      let depth = 1;
+      let nodes = 1;
+      let keyNext = true;
+      let emptyArray = false;
+      let inResponse = false;
+      let inContent = false;
+      let keyIsResponse = false;
+      let keyIsContent = false;
+      let keyIsText = false;
+      let textChars = 0;
+      // The opening quote of the response text, for the search (byteIndex).
+      let textStart = -1;
+      let end = -1;
+      wholeEntryKinds[1] = 1;
+      while (position < length) {
+        const code = text.charCodeAt(position);
+        if (code === 32 || code === 10 || code === 13 || code === 9) {
+          position += 1;
+          continue;
+        }
+        if (emptyArray) {
+          // The first value of an array; each comma counts one more.
+          emptyArray = false;
+          if (code !== 93) nodes += 1;
+        }
+        if (code === 34) {
+          let close = text.indexOf('"', position + 1);
+          while (close !== -1) {
+            let before = close - 1;
+            while (text.charCodeAt(before) === 92) before -= 1;
+            if ((close - before) % 2 === 1) break;
+            close = text.indexOf('"', close + 1);
+          }
+          if (close === -1) return false;
+          if (keyNext) {
+            if (depth === 1 || (depth === 2 && inResponse) || (depth === 3 && inContent)) {
+              const matches = wholeEntryKeyIs(position, close, depth === 1 ? 'response' : depth === 2 ? 'content' : 'text');
+              if (matches === null) return false;
+              if (depth === 1) keyIsResponse = matches;
+              else if (depth === 2) keyIsContent = matches;
+              else keyIsText = matches;
+            }
+          } else if (depth === 3 && inContent && keyIsText) {
+            textChars = close - position + 1;
+            textStart = position;
+            const limit = typeof responseTextLimit === 'function' ? responseTextLimit(count) : responseTextLimit;
+            // The state machine leaves this text out and says so.
+            if (textChars > limit) return false;
+          }
+          position = close + 1;
+          continue;
+        }
+        if (code === 123 || code === 91) {
+          if (depth >= maxDepth) return false;
+          if (code === 123) {
+            if (depth === 1 && keyIsResponse) {
+              inResponse = true;
+              keyIsContent = false;
+              textChars = 0;
+              textStart = -1;
+            } else if (depth === 2 && inResponse && keyIsContent) {
+              inContent = true;
+              keyIsText = false;
+              textChars = 0;
+              textStart = -1;
+            }
+          }
+          depth += 1;
+          wholeEntryKinds[depth] = code === 123 ? 1 : 0;
+          keyNext = code === 123;
+          emptyArray = code === 91;
+        } else if (code === 125 || code === 93) {
+          depth -= 1;
+          keyNext = false;
+          if (depth === 2) inContent = false;
+          else if (depth === 1) inResponse = false;
+          else if (depth === 0) {
+            end = position + 1;
+            break;
+          }
+        } else if (code === 58) {
+          nodes += 1;
+          keyNext = false;
+        } else if (code === 44) {
+          if (wholeEntryKinds[depth] === 1) keyNext = true;
+          else nodes += 1;
+        }
+        position += 1;
+      }
+      if (end === -1 || nodes > HAR_MAX_ENTRY_NODES || end - start > HAR_MAX_ENTRY_CHARS) return false;
+      let entry;
+      try {
+        entry = /** @type {NetworkPlus.Untrusted<NetworkPlus.HarEntry>} */ (JSON.parse(text.slice(start, end)));
+      } catch (_error) {
+        return false;
+      }
+      if (!isRecord(entry) || !isRecord(entry.request) || !isRecord(entry.response)) return false;
+      const byteStart = offsetAt(start);
+      const byteEnd = offsetAt(end);
+      /** @type {NetworkPlus.ByteRange | null} */
+      const byteRange = byteStart == null || byteEnd == null ? null : [byteStart, byteEnd];
+      /** @type {NetworkPlus.BodyByteRange | null} */
+      let bodyRange = null;
+      const content = entry.response.content;
+      if (byteRange && textStart !== -1 && isRecord(content) && typeof content.text === 'string' &&
+          content.encoding !== 'base64') {
+        const kind = classifyHarBodyLiteral(text.slice(textStart + 1, textStart + textChars - 1), content.text);
+        if (kind) {
+          // In an entry of ASCII alone a character is a byte.
+          const ascii = byteRange[1] - byteRange[0] === end - start;
+          const bodyStart = byteRange[0] + (ascii ? textStart - start : getUtf8ByteLength(text.slice(start, textStart)));
+          const bodyBytes = ascii ? textChars : getUtf8ByteLength(text.slice(textStart, textStart + textChars));
+          bodyRange = [bodyStart, bodyStart + bodyBytes, kind];
+        }
+      }
+      index = end;
+      stack[stack.length - 1].state = 'commaOrEnd';
+      onEntry(/** @type {NetworkPlus.HarEntrySource} */ (entry), end - start - textChars, nodes, byteRange, bodyRange);
+      count += 1;
+      return true;
     };
     /** @param {string} char */
     const startValue = (char) => {
@@ -6811,7 +7207,7 @@ const _NetworkPlus = (function () {
             index += 1;
             stack.pop();
             completeValue();
-          } else startValue(char);
+          } else if (char !== '{' || parent.role !== 'entries' || !readWholeEntry()) startValue(char);
         } else if (parent.state === 'commaOrEnd') {
           if (char === ',') {
             parent.state = parent.kind === 'object' ? 'key' : 'value';
@@ -6930,11 +7326,23 @@ const _NetworkPlus = (function () {
    * @param {number} index
    * @param {NetworkPlus.ByteRange | null} byteRange
    * @param {NetworkPlus.ByteIndex | null} byteIndex
+   * @param {NetworkPlus.BodyByteRange | null} [bodyRange] Where the reader found the response text.
    */
-  function attachImportedHarSource(row, file, index, byteRange, byteIndex) {
+  function attachImportedHarSource(row, file, index, byteRange, byteIndex, bodyRange) {
     const range = () => byteIndex?.usable ? byteRange : null;
     row._readImportedHarEntry = (isCurrent) => readImportedHarEntry(file, index, isCurrent, range());
-    if (row._originalHarHasBody) row._responseSearchSource = { file, index, byteRange: range };
+    if (!row._originalHarHasBody) return;
+    // Kept as small numbers beside the entry's own range: the offset of the
+    // text in the entry, its length with the quotes, and its kind.
+    const located = byteRange && bodyRange;
+    row._responseSearchSource = {
+      file, index, byteRange: range,
+      bodyOffset: located ? bodyRange[0] - byteRange[0] : 0,
+      bodyLength: located ? bodyRange[1] - bodyRange[0] : 0,
+      bodyKind: located ? bodyRange[2] : 0,
+      attemptedBy: null,
+      searchedBy: null,
+    };
   }
 
   /**
@@ -7295,7 +7703,10 @@ const _NetworkPlus = (function () {
     return -1;
   }
 
-  function parseSazHttpMessage(bytes) {
+  // `decoder` is { fflate, remaining }: the codec that inflates compressed
+  // bodies and the decoded bytes an import may still produce. Without it a
+  // compressed body stays as stored.
+  function parseSazHttpMessage(bytes, decoder) {
     if (!(bytes instanceof Uint8Array)) throw createImportError('SAZ HTTP payload is invalid.');
     const separatorIndex = findHttpHeaderBodySplit(bytes);
     const headerPart = new TextDecoder().decode(
@@ -7320,17 +7731,135 @@ const _NetworkPlus = (function () {
       };
       headers.push(currentHeader);
     }
-    const body = decodeSazMessageBody(bodyBytes, headers);
-    return { startLine, headers, body };
+    const content = decodeSazBodyCodings(bodyBytes, headers, decoder);
+    const body = decodeSazMessageBody(content.bytes, headers);
+    // A coding left on the body makes it bytes, whatever they look like.
+    const binary = content.coded || isUndecodableBodyText(body);
+    return { startLine, headers, body, content: { ...content, wireSize: bodyBytes.length, binary } };
+  }
+
+  // The codings one header field lists, in the order they were applied.
+  function listSazCodings(headers, name) {
+    return headers.filter((header) => header.name.toLowerCase() === name)
+      .flatMap((header) => header.value.split(','))
+      .map((coding) => coding.trim().toLowerCase())
+      .filter((coding) => coding && coding !== 'identity');
+  }
+
+  // The data of a complete chunked body, or null when the bytes are not one.
+  // Fiddler stores a body as it arrived, chunk sizes and trailers included.
+  function decodeSazChunkedBody(bytes) {
+    const hexDigit = (code) =>
+      code >= 48 && code <= 57 ? code - 48 : (code | 32) >= 97 && (code | 32) <= 102 ? (code | 32) - 87 : -1;
+    // The data is never longer than the body that frames it.
+    const data = new Uint8Array(bytes.length);
+    let written = 0;
+    let offset = 0;
+    for (;;) {
+      let size = 0;
+      let digits = 0;
+      while (offset < bytes.length && hexDigit(bytes[offset]) >= 0) {
+        size = size * 16 + hexDigit(bytes[offset]);
+        digits += 1;
+        offset += 1;
+        if (digits > 8) return null;
+      }
+      if (digits === 0) return null;
+      // A chunk extension may follow the size, up to the end of the line.
+      while (offset < bytes.length && bytes[offset] !== 13) offset += 1;
+      if (bytes[offset + 1] !== 10) return null;
+      offset += 2;
+      if (size === 0) break;
+      if (bytes[offset + size] !== 13 || bytes[offset + size + 1] !== 10) return null;
+      data.set(bytes.subarray(offset, offset + size), written);
+      written += size;
+      offset += size + 2;
+    }
+    // After the last chunk come only trailer lines and the closing empty
+    // line. Anything else is a body that merely starts like a chunk.
+    const end = bytes.length;
+    const closed = end >= offset + 2 && bytes[end - 2] === 13 && bytes[end - 1] === 10 &&
+      (end === offset + 2 || (end >= offset + 4 && bytes[end - 4] === 13 && bytes[end - 3] === 10));
+    return closed ? data.slice(0, written) : null;
+  }
+
+  // Inflates one content coding. Returns null when the coding is not one
+  // fflate reads (br, zstd), the data is damaged or cut short, or the output
+  // passes `limit`. The input goes in small pieces so that the limit stops a
+  // decompression bomb before it has been inflated. `meter.produced` counts
+  // every byte inflated, kept or not.
+  function inflateSazBody(fflate, bytes, coding, limit, meter) {
+    const isZlib = bytes.length > 1 && (bytes[0] & 0x0f) === 8 && ((bytes[0] << 8) | bytes[1]) % 31 === 0;
+    // Some servers send a bare deflate stream under the name of the zlib one.
+    const Inflater = coding === 'gzip' || coding === 'x-gzip' ? fflate.Gunzip
+      : coding === 'deflate' ? (isZlib ? fflate.Unzlib : fflate.Inflate) : null;
+    if (!Inflater) return null;
+    const chunks = [];
+    let total = 0;
+    const overLimit = new RangeError('SAZ body exceeds the decoded limit.');
+    try {
+      const inflater = new Inflater((chunk) => {
+        total += chunk.length;
+        meter.produced += chunk.length;
+        if (total > limit) throw overLimit;
+        chunks.push(chunk);
+      });
+      // Ending the stream apart from its data lets a gzip member that starts
+      // in the last piece be read as well.
+      for (let offset = 0; offset < bytes.length; offset += SAZ_INFLATE_CHUNK_BYTES) {
+        inflater.push(bytes.subarray(offset, offset + SAZ_INFLATE_CHUNK_BYTES), false);
+      }
+      inflater.push(new Uint8Array(0), true);
+    } catch (error) {
+      // fflate numbers its errors. The body stays as the archive holds it.
+      if (error !== overLimit && typeof error?.code !== 'number') throw error;
+      return null;
+    }
+    const data = new Uint8Array(total);
+    let written = 0;
+    for (const chunk of chunks) {
+      data.set(chunk, written);
+      written += chunk.length;
+    }
+    return data;
+  }
+
+  // Undoes the transfer and content codings of a stored body, as far as they
+  // can be undone. `inflated` says that the content codings were, and `coded`
+  // that they are still on the bytes. What an attempt inflates comes off the
+  // import's budget even when it fails, so that failing cannot go on for free.
+  function decodeSazBodyCodings(bodyBytes, headers, decoder) {
+    if (bodyBytes.length === 0) return { bytes: bodyBytes, inflated: false, coded: false };
+    let bytes = bodyBytes;
+    if (listSazCodings(headers, 'transfer-encoding').includes('chunked')) {
+      bytes = decodeSazChunkedBody(bytes) || bytes;
+    }
+    const codings = listSazCodings(headers, 'content-encoding');
+    if (codings.length === 0) return { bytes, inflated: false, coded: false };
+    const budgeted = Number.isFinite(decoder?.remaining);
+    const limit = Math.min(MAX_SAZ_DECODED_BODY_BYTES, budgeted ? decoder.remaining : Infinity);
+    if (!decoder?.fflate || limit <= 0) return { bytes, inflated: false, coded: true };
+    const meter = { produced: 0 };
+    let inflated = bytes;
+    for (const coding of codings.reverse()) {
+      inflated = inflated && inflateSazBody(decoder.fflate, inflated, coding, limit, meter);
+    }
+    if (budgeted) decoder.remaining = Math.max(0, decoder.remaining - meter.produced);
+    return inflated ? { bytes: inflated, inflated: true, coded: false } : { bytes, inflated: false, coded: true };
   }
 
   // SAZ bodies are stored as raw bytes; decode them with the charset the
   // message's own Content-Type declares (falling back to UTF-8) so imported
-  // non-UTF-8 bodies (e.g. Shift_JIS) do not appear garbled.
+  // non-UTF-8 bodies (e.g. Shift_JIS) do not appear garbled. With no charset
+  // declared, a UTF-16 byte order mark names it.
   function decodeSazMessageBody(bodyBytes, headers) {
     if (!(bodyBytes instanceof Uint8Array) || bodyBytes.length === 0) return '';
     const contentType = getNormalizedHeaderValue(headers, 'content-type');
     let charset = extractCharsetFromContentType(contentType);
+    if (!charset && bodyBytes.length > 1) {
+      if (bodyBytes[0] === 0xff && bodyBytes[1] === 0xfe) charset = 'utf-16le';
+      else if (bodyBytes[0] === 0xfe && bodyBytes[1] === 0xff) charset = 'utf-16be';
+    }
     if (!charset && isHtmlLikeMime(contentType)) {
       let asciiPrefix = '';
       for (let index = 0; index < Math.min(bodyBytes.length, 1024); index++) {
@@ -7414,9 +7943,9 @@ const _NetworkPlus = (function () {
 
   // Either half may be missing: an aborted request has no response, and a
   // trimmed archive may have lost the request. What is missing stays empty.
-  function createSazHarEntry(clientBytes, serverBytes, startedDateTime, metadataBytes) {
-    const client = hasSazPayload(clientBytes) ? parseSazHttpMessage(clientBytes) : null;
-    const server = hasSazPayload(serverBytes) ? parseSazHttpMessage(serverBytes) : null;
+  function createSazHarEntry(clientBytes, serverBytes, startedDateTime, metadataBytes, decoder) {
+    const client = hasSazPayload(clientBytes) ? parseSazHttpMessage(clientBytes, decoder) : null;
+    const server = hasSazPayload(serverBytes) ? parseSazHttpMessage(serverBytes, decoder) : null;
     if (!client && !server) throw createImportError('SAZ HTTP payload is invalid.');
     const request = { method: '', url: '', httpVersion: '', headers: [], postData: null, bodySize: -1 };
     if (client) {
@@ -7448,11 +7977,15 @@ const _NetworkPlus = (function () {
       response.status = Number(responseParts.shift());
       response.statusText = responseParts.join(' ');
       response.headers = server.headers;
-      response.bodySize = getUtf8ByteLength(server.body);
+      // bodySize is what crossed the wire; the content is what it decodes to.
+      // Bytes that are not text stay bytes, to be shown as an image or in hex.
+      const { bytes, wireSize, inflated, binary } = server.content;
+      response.bodySize = wireSize;
       response.content = {
-        size: response.bodySize,
+        size: bytes.length,
         mimeType: getNormalizedHeaderValue(server.headers, 'content-type').split(';')[0],
-        text: server.body,
+        ...(inflated ? { compression: bytes.length - wireSize } : {}),
+        ...(binary ? { text: bytesToBase64(bytes), encoding: 'base64' } : { text: server.body }),
       };
       if (!client) request.httpVersion = response.httpVersion;
     }
@@ -7488,9 +8021,9 @@ const _NetworkPlus = (function () {
     }).sort(compareSazRequestIds);
   }
 
-  function createSazRow(extractedEntries, id, fallbackStart) {
+  function createSazRow(extractedEntries, id, fallbackStart, decoder) {
     const [client, server, metadata] = ['c.txt', 's.txt', 'm.xml'].map((name) => extractedEntries.get(`raw/${id}_${name}`));
-    const row = buildRowFromRequest(createSazHarEntry(client, server, fallbackStart, metadata), 0);
+    const row = buildRowFromRequest(createSazHarEntry(client, server, fallbackStart, metadata, decoder), 0);
     if (!hasSazPayload(server)) {
       // Blank, like any row without a response yet: 0 would read as a status.
       row.status = '';
@@ -8058,10 +8591,12 @@ const _NetworkPlus = (function () {
     };
     const rows = new Map();
     const changedRows = [];
+    // Set by resume: an entry of this memo is then checked against its row.
+    let recheck = false;
     const entryFor = (row) => {
       let entry = rows.get(row);
-      if (entry) return entry;
-      entry = reusable && reusable.get(row);
+      if (entry && (!recheck || hasSameSearchedRowFields(entry.fields, row))) return entry;
+      if (!entry) entry = reusable && reusable.get(row);
       if (entry && hasSameSearchedRowFields(entry.fields, row)) {
         if (!sameQueries) entry = carryAnswers(entry);
       } else {
@@ -8074,6 +8609,17 @@ const _NetworkPlus = (function () {
     return {
       memo: { contextKey, queries: wanted, rows },
       changedRows,
+      // Lets the refresh that follows a sliced search at once go on with its
+      // answers instead of copying every entry into a new memo. From then on
+      // an answer counts only while its row still holds the searched values,
+      // as it would in a new matcher. False when that refresh searches for
+      // something else, and it then starts a matcher of its own.
+      resume(nextScope, nextOptions, nextQueries) {
+        if (JSON.stringify([nextScope, nextOptions]) !== contextKey || nextQueries.length !== queries.length ||
+            nextQueries.some((query, index) => query !== queries[index])) return false;
+        recheck = true;
+        return true;
+      },
       matches(row, query) {
         const bit = wanted.indexOf(query);
         if (bit < 0) return deepSearchMatch(row, query, scope, options);
@@ -9029,6 +9575,8 @@ const _NetworkPlus = (function () {
       perKeyword: new Map(),
       // The last refresh's per-row answers (createSearchMatcher).
       matchMemo: null,
+      // The matcher of a sliced search, until the refresh that follows it.
+      preparedMatcher: null,
       // True while prepareSearchAnswers works on an edited search, and the
       // number that tells its run from later ones.
       preparing: false,
@@ -9725,6 +10273,7 @@ const _NetworkPlus = (function () {
     const sampleCaptureWasActive = state.sampleCaptureActive;
     const evictedRows = state.rows.filter((row) => removedSet.has(row));
     state.rows = state.rows.filter((row) => !removedSet.has(row));
+    if (state.rows.length === 0) forgetPlainUrlOrigins();
     cleanupEvictedRowReferences(evictedRows, countRetention);
     if (state.sampleCaptureActive && state.rows.length === 0 && exitSampleCaptureMode()) {
       setStatus(
@@ -9952,6 +10501,7 @@ const _NetworkPlus = (function () {
     cancelAutomaticResponsePrefetchRows(state.rows, true);
     for (const row of state.rows) state.activeRows.delete(row);
     state.rows = [];
+    forgetPlainUrlOrigins();
     state.filteredRows = [];
     state.requestScopeRows = null;
     state.visibleBytes = 0;
@@ -13104,6 +13654,70 @@ const _NetworkPlus = (function () {
     diagnosisRateLimitedHint: {
       en: 'Send fewer requests, and wait as long as Retry-After says when it is present.',
       ja: 'リクエストの頻度を下げ、Retry-After があればその時間だけ待ってください。',
+    },
+    diagnosisPayloadTooLarge: {
+      en: 'a request body larger than the server accepts',
+      ja: 'サーバーの上限を超えるリクエスト本文',
+    },
+    diagnosisPayloadTooLargeHint: {
+      en: 'Send a smaller body, or raise the limit of the server or of the proxy in front of it.',
+      ja: '本文を小さくするか、サーバーまたは手前のプロキシの上限を引き上げてください。',
+    },
+    diagnosisHeadersTooLarge: {
+      en: 'a URL or request headers larger than the server accepts',
+      ja: 'サーバーの上限を超える URL またはリクエストヘッダー',
+    },
+    diagnosisHeadersTooLargeHint: {
+      en: 'Shorten the URL, or clear the cookies of this site: many or large cookies are a common reason.',
+      ja: 'URL を短くするか、このサイトの Cookie を削除してください。Cookie の数や大きさが原因のことがよくあります。',
+    },
+    diagnosisAuthFlowDenied: {
+      en: 'the sign-in or the consent was refused at the identity provider (access_denied)',
+      ja: 'ID プロバイダーでのサインインまたは同意の拒否 (access_denied)',
+    },
+    diagnosisAuthFlowDeniedHint: {
+      en: 'A user who cancels causes this too. Otherwise check that the account is assigned to the app and that consent was given; error_description says more.',
+      ja: '利用者がキャンセルした場合にも起こります。それ以外では、アカウントがアプリに割り当てられているかと、同意が済んでいるかを確認してください。error_description に詳細があります。',
+    },
+    diagnosisAuthFlowError: {
+      en: 'the identity provider returned an error in place of a sign-in result',
+      ja: 'ID プロバイダーがサインイン結果の代わりにエラーを返したこと',
+    },
+    diagnosisAuthFlowErrorHint: {
+      en: 'Read the error and error_description parameters of the redirect, and check the client ID, redirect URI and scopes of the app registration.',
+      ja: 'リダイレクト先 URL の error と error_description パラメーターを確認し、アプリ登録のクライアント ID、リダイレクト URI、スコープを見直してください。',
+    },
+    diagnosisAuthSamlFailed: {
+      en: 'the identity provider reported a failed sign-in in its SAML response',
+      ja: 'ID プロバイダーが SAML 応答でサインインの失敗を伝えたこと',
+    },
+    diagnosisAuthSamlFailedHint: {
+      en: 'Decode the SAMLResponse of this request and read its StatusCode and StatusMessage. Check the user assignment and the SAML settings on both sides.',
+      ja: 'このリクエストの SAMLResponse をデコードし、StatusCode と StatusMessage を確認してください。ユーザーの割り当てと、双方の SAML 設定も確認してください。',
+    },
+    diagnosisAuthTokenRefused: {
+      en: 'the identity provider refused the token request',
+      ja: 'ID プロバイダーによるトークン要求の拒否',
+    },
+    diagnosisAuthTokenRefusedHint: {
+      en: 'The error field of the response body names the reason, such as an expired refresh token or code (invalid_grant) or wrong client credentials (invalid_client).',
+      ja: 'レスポンス本文の error に理由があります。更新トークンや認可コードの期限切れ (invalid_grant)、クライアント資格情報の誤り (invalid_client) などです。',
+    },
+    diagnosisAuthStepUp: {
+      en: 'the server asks for a stronger or more recent sign-in (claims challenge)',
+      ja: 'より強い、または新しいサインインをサーバーが求めていること (クレームチャレンジ)',
+    },
+    diagnosisAuthStepUpHint: {
+      en: 'Sign in again as the challenge asks, for example with multi-factor authentication. A conditional access policy or a revoked session can cause this.',
+      ja: '多要素認証など、チャレンジが求める方法でサインインし直してください。条件付きアクセスポリシーやセッションの失効が原因のことがあります。',
+    },
+    diagnosisAuthInsufficientScope: {
+      en: 'the access token lacks a scope or role that this request needs',
+      ja: 'アクセストークンに、このリクエストに必要なスコープやロールがないこと',
+    },
+    diagnosisAuthInsufficientScopeHint: {
+      en: 'Ask for the missing scope and get a new token. WWW-Authenticate may name the scope the API expects.',
+      ja: '不足しているスコープを要求し、トークンを取得し直してください。API が求めるスコープは WWW-Authenticate に示されることがあります。',
     },
     diagnosisAuthRequired: {
       en: 'the request was not signed in, or its credentials were rejected',
@@ -22567,7 +23181,8 @@ const _NetworkPlus = (function () {
     if (srch.fullResponses?.key !== key) {
       srch.fullResponses?.controller.abort();
       srch.fullResponses = key ? {
-        key, controller: new AbortController(), attempted: new WeakSet(), searched: new WeakSet(), matches: new WeakMap(),
+        key, controller: new AbortController(), attempted: createResponseSearchMarks('attemptedBy'),
+        searched: createResponseSearchMarks('searchedBy'), matches: new WeakMap(),
         reasons: new WeakMap(),
         running: false,
       } : null;
@@ -22579,17 +23194,22 @@ const _NetworkPlus = (function () {
     if (!rows.length) return;
     const options = { ...srch.options };
     const rules = queries.filter(Boolean).map(query => compileSearchQuery(query, options).regex);
+    const archiveRules = planArchiveSearchRules(queries.filter(Boolean), options);
+    const optionsKey = JSON.stringify(options);
     const current = () => srch.fullResponses === job && !job.controller.signal.aborted &&
       srch.scope.resBody && srch.keywords.every((kw, i) =>
         (isApplicableSearchKeyword(kw, srch.options) ? kw.query : '') === queries[i]) &&
-      srch.keywords.length === queries.length && JSON.stringify(srch.options) === JSON.stringify(options);
+      srch.keywords.length === queries.length && JSON.stringify(srch.options) === optionsKey;
     job.running = true;
     // Batch archive lookups by File. Re-reading from byte zero per request is
     // quadratic for large captures, especially when the body cache has evicted rows.
+    const NO_ARCHIVE_SEARCH_HITS = [];
     const run = async () => {
       const search = createPayloadSearcher(job.controller.signal);
-      const applyResult = (row, result, reason) => {
-        if (!current() || row._retentionDisposed) return;
+      const searchers = [search];
+      // Only for a row of a search that current() has just confirmed.
+      const recordResult = (row, result, reason) => {
+        if (row._retentionDisposed) return;
         job.attempted.add(row);
         if (!result) {
           job.reasons.set(row, reason || 'missing');
@@ -22597,13 +23217,18 @@ const _NetworkPlus = (function () {
         }
         job.searched.add(row);
         let index = 0;
-        const matches = new Set();
+        let matches = null;
         for (let i = 0; i < queries.length; i++) {
-          if (queries[i] && result[index++]) matches.add(i);
+          if (!queries[i] || !result[index++]) continue;
+          if (!matches) matches = new Set();
+          matches.add(i);
         }
-        if (matches.size) job.matches.set(row, matches);
+        if (matches) job.matches.set(row, matches);
       };
-      const scan = async (row, payload) => {
+      const applyResult = (row, result, reason) => {
+        if (current()) recordResult(row, result, reason);
+      };
+      const scan = async (row, payload, searcher = search) => {
         if (!current() || row._retentionDisposed) return;
         try {
           if (row._mirrorSearchResponse && !row._responseSearchSource && !payload) {
@@ -22617,7 +23242,7 @@ const _NetworkPlus = (function () {
             applyResult(row, null, reason);
             return;
           }
-          const result = await search.scanWithStatus(text, rules);
+          const result = await searcher.scanWithStatus(text, rules);
           applyResult(row, result.results, result.reason);
         } catch (_error) {
           applyResult(row, null, 'failed');
@@ -22626,12 +23251,13 @@ const _NetworkPlus = (function () {
       const archives = new Map();
       try {
         for (const row of rows) {
-          if (!current()) return;
           const source = row._responseSearchSource;
           if (source) {
             if (!archives.has(source.file)) archives.set(source.file, []);
             archives.get(source.file).push(row);
           } else {
+            // The search can only change while a scan waits.
+            if (!current()) return;
             await scan(row);
           }
         }
@@ -22643,26 +23269,57 @@ const _NetworkPlus = (function () {
               for (const row of group) {
                 if (!current()) return;
                 const { id } = row._responseSearchSource;
-                const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime);
+                const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime, undefined, { fflate: window.fflate });
                 await scan(row, { content: entry.response.content?.text, encoding: entry.response.content?.encoding });
               }
             } else if (group.every((row) => isHarByteRange(row._responseSearchSource.byteRange?.(), file.size))) {
-              for (const batch of planArchiveSearchBatches(group)) {
-                if (!current()) return;
-                const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
-                const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
-                  ? await search.scanArchive(file, batch.map((item) => item.range), rules)
-                  : null;
-                for (let i = 0; i < batch.length; i++) {
-                  if (!current()) return;
-                  const { row } = batch[i];
-                  const answer = answers?.[i];
-                  if (Array.isArray(answer)) applyResult(row, answer);
-                  // An encoded body needs the row's charset, so it comes back
-                  // to be decoded here. Without an answer the row is read alone.
-                  else await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined);
+              // Each reader takes the next batch on its own worker, so the
+              // file is read on several threads while this one applies the
+              // answers. A row's answer does not depend on the order.
+              const batches = planArchiveSearchBatches(group);
+              let next = 0;
+              let failure = null;
+              // A keyword typed and deleted again leaves this search current,
+              // but a reader that looked in between has dropped its batch.
+              // Once one has, every reader stops and the rows are read again.
+              let stale = false;
+              const isLive = () => {
+                if (!stale && !current()) stale = true;
+                return !stale;
+              };
+              const readBatches = (searcher) => (async () => {
+                while (!failure && next < batches.length && isLive()) {
+                  const batch = batches[next++];
+                  const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
+                  const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
+                    ? await searcher.scanArchive(
+                      file, batch.map((item) => item.range), archiveRules, describeArchiveSearchBodies(batch))
+                    : null;
+                  // The search can only change while this waits.
+                  let live = isLive();
+                  for (let i = 0; live && i < batch.length; i++) {
+                    const { row } = batch[i];
+                    const answer = answers?.[i];
+                    // Zero is a body that was searched and matched no keyword.
+                    if (answer === 0) recordResult(row, NO_ARCHIVE_SEARCH_HITS);
+                    else if (Array.isArray(answer)) recordResult(row, answer);
+                    else {
+                      // An encoded body needs the row's charset, so it comes back
+                      // to be decoded here. Without an answer the row is read alone.
+                      await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined, searcher);
+                      live = isLive();
+                    }
+                  }
                 }
-              }
+              })().catch((error) => {
+                // The other readers stop at their next batch.
+                failure = failure || { error };
+              });
+              const readerCount = planArchiveSearchReaders(batches.length, globalThis.navigator?.hardwareConcurrency);
+              while (searchers.length < readerCount) searchers.push(createPayloadSearcher(job.controller.signal));
+              await Promise.all(searchers.slice(0, readerCount).map(readBatches));
+              if (failure) throw failure.error;
+              if (stale || !current()) return;
             } else {
               const wanted = new Map(group.map(row => [row._responseSearchSource.index, row]));
               const queued = [];
@@ -22695,10 +23352,13 @@ const _NetworkPlus = (function () {
               if (!job.attempted.has(row)) applyResult(row, null, 'failed');
             }
           }
-          for (const row of group) job.attempted.add(row);
+          // A mark lies on the row itself, where a later search has put its own.
+          if (current()) {
+            for (const row of group) job.attempted.add(row);
+          }
         }
       } finally {
-        search.close();
+        for (const searcher of searchers) searcher.close();
         job.running = false;
         if (current()) refreshSearchForChangedRows(rows);
       }
@@ -22707,7 +23367,7 @@ const _NetworkPlus = (function () {
   }
 
   const SEARCH_SLICE_MIN_ROWS = 20000;
-  const SEARCH_SLICE_MS = 24;
+  const SEARCH_SLICE_MS = 8;
 
   function needsSlicedSearch() {
     return state.rows.length > SEARCH_SLICE_MIN_ROWS &&
@@ -22720,6 +23380,9 @@ const _NetworkPlus = (function () {
   // changed since. Returns false when a later search replaced this one.
   async function prepareSearchAnswers(isCurrent) {
     const srch = state.search;
+    // The bodies kept in the archive are read off this thread, so that read
+    // starts now and runs beside the slices instead of after them.
+    syncFullResponseSearch(srch);
     const queries = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options)).map((kw) => kw.query);
     const matcher = createSearchMatcher(srch.matchMemo, { ...srch.scope }, { ...srch.options }, queries);
     const rows = state.rows;
@@ -22734,6 +23397,7 @@ const _NetworkPlus = (function () {
     }
     for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
     srch.matchMemo = matcher.memo;
+    srch.preparedMatcher = matcher;
     return true;
   }
 
@@ -22772,6 +23436,7 @@ const _NetworkPlus = (function () {
       srch.currentIndex = -1;
       srch.perKeyword.clear();
       srch.matchMemo = null;
+      srch.preparedMatcher = null;
       srch.repaintCandidates.clear();
       syncDetailsKeywordHits();
       return;
@@ -22779,7 +23444,13 @@ const _NetworkPlus = (function () {
     srch.rowColors.clear();
     srch.rowKeywords.clear();
     const sorted = getSortedRows(state.rows);
-    const matcher = createSearchMatcher(srch.matchMemo, srch.scope, srch.options, activeKws.map((kw) => kw.query));
+    const queries = activeKws.map((kw) => kw.query);
+    // The sliced search that ended just before this refresh has the answers.
+    const prepared = srch.preparedMatcher;
+    srch.preparedMatcher = null;
+    const matcher = prepared && prepared.memo === srch.matchMemo && prepared.resume(srch.scope, srch.options, queries)
+      ? prepared
+      : createSearchMatcher(srch.matchMemo, srch.scope, srch.options, queries);
     const matchSet = new Set();
     // Build per-keyword match lists while retaining each navigated row when it still matches.
     for (let ki = 0; ki < srch.keywords.length; ki++) {
@@ -22813,7 +23484,12 @@ const _NetworkPlus = (function () {
     }
     srch.matchMemo = matcher.memo;
     for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
-    srch.matches = sorted.filter((row) => matchSet.has(row));
+    // A keyword that matched every matching row already lists them in order.
+    let allMatches = null;
+    for (const { matches } of srch.perKeyword.values()) {
+      if (matches.length === matchSet.size) allMatches = matches;
+    }
+    srch.matches = allMatches ? allMatches.slice() : sorted.filter((row) => matchSet.has(row));
     srch.currentIndex = preserveMatchingRowIndex(previousMatches, previousIndex, srch.matches);
     // The selected request's highlights follow an edited keyword or option.
     syncDetailsKeywordHits();
@@ -24163,18 +24839,20 @@ const _NetworkPlus = (function () {
     // Every painted match is out of date once the search gives up.
     if (!hadFailed && hasSearchFailed()) return -1;
     const currentMatch = search.currentIndex >= 0 ? search.matches[search.currentIndex] : null;
-    const candidates = new Set([...changedRows, ...search.repaintCandidates]);
-    search.repaintCandidates.clear();
     const restricted = search.matchesOnly && hasActiveSearchKeywords(search.keywords, search.options);
     const listed = restricted ? new Set(state.filteredRows) : null;
-    const isShown = (row) => !!document.getElementById('request-row-' + row.id);
-    const windowedRows = listed && gridWindow && candidates.size > 0 ? new Set(gridWindow.rows) : null;
-    // Only a painted row can be out of date, and a windowed list paints few.
-    if (gridWindow && !listed) {
-      for (const row of Array.from(candidates)) {
-        if (!gridWindow.elements.has(row)) candidates.delete(row);
+    // Only a painted row can be out of date, and a windowed list paints few:
+    // the rest are left out here, since a full body search names every row.
+    const paintedRows = gridWindow && !listed ? gridWindow.elements : null;
+    const candidates = new Set();
+    for (const rows of [changedRows, search.repaintCandidates]) {
+      for (const row of rows) {
+        if (!paintedRows || paintedRows.has(row)) candidates.add(row);
       }
     }
+    search.repaintCandidates.clear();
+    const isShown = (row) => !!document.getElementById('request-row-' + row.id);
+    const windowedRows = listed && gridWindow && candidates.size > 0 ? new Set(gridWindow.rows) : null;
     const repaint = new Set();
     for (const row of candidates) {
       const painted = isShown(row);
@@ -25174,9 +25852,15 @@ const _NetworkPlus = (function () {
   // same line always overlap vertically, however different their heights,
   // because the bar centres them on one line box. No height, line count or
   // label width is assumed — the same question at any font, in any language.
+  // The search controls are display:contents: the wrapper has no box, so its
+  // children are the flex items to read. Skipping them missed the wrap where
+  // the picker and the copy pair moved to the second row together.
   function paneSearchBarWraps(bar) {
     let bottom = null;
-    for (const child of Array.from(bar.children)) {
+    const items = Array.from(bar.children).flatMap((child) =>
+      child.classList.contains('pane-search-controls') ? Array.from(child.children) : [child],
+    );
+    for (const child of items) {
       const rect = child.getBoundingClientRect();
       if (rect.width === 0) continue;
       if (bottom !== null && rect.top >= bottom - 0.5) return true;
@@ -26926,7 +27610,7 @@ const _NetworkPlus = (function () {
       const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
       if (!isCurrent()) return {};
       const entry = /** @type {{ response: NetworkPlus.CapturedResponse }} */ (
-        createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime)
+        createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime, undefined, { fflate: window.fflate })
       );
       return { content: entry.response.content?.text, encoding: entry.response.content?.encoding };
     }
@@ -31170,7 +31854,7 @@ const _NetworkPlus = (function () {
           row.responseContentReason = reason;
         };
         let index = 0;
-        const totalCount = await readHarEntries(readFileInSlices(file), (rawEntry, metadataChars, metadataNodes, byteRange) => {
+        const totalCount = await readHarEntries(readFileInSlices(file), (rawEntry, metadataChars, metadataNodes, byteRange, bodyRange) => {
           const entry = normalizeHarEntry(rawEntry, pool);
           const row = buildRowFromRequest(entry, 0);
           row._reqObj = null;
@@ -31180,7 +31864,7 @@ const _NetworkPlus = (function () {
             row._originalHarHasBody = typeof entry.response.content.text === 'string' ||
               entry.response.content._networkPlus?.reason === HAR_OVERSIZED_BODY_REASON;
             if (row._originalHarHasBody || Array.isArray(rawEntry._webSocketMessages)) {
-              if (retainSource) attachImportedHarSource(row, file, index, byteRange, byteIndex);
+              if (retainSource) attachImportedHarSource(row, file, index, byteRange, byteIndex, bodyRange);
               else row._mirrorHarSource = { token: sourceToken, index, size: file.size, range: byteRange, byteIndex };
             }
           }
@@ -31272,9 +31956,10 @@ const _NetworkPlus = (function () {
         );
         const rows = [];
         const startedDateTime = new Date().toISOString();
+        const decoder = { fflate: window.fflate, remaining: MAX_SAZ_TOTAL_DECODED_BODY_BYTES };
         for (let index = importPlan.startIndex; index < sessionIds.length; index++) {
           const id = sessionIds[index];
-          const row = createSazRow(extractedEntries, id, startedDateTime);
+          const row = createSazRow(extractedEntries, id, startedDateTime, decoder);
           if (row.responseContentReason !== SAZ_RESPONSE_MISSING_REASON) row._responseSearchSource = { file, id };
           if (isWebSocketRow(row)) row._wsArchive = true;
           rows.push(row);
@@ -33990,6 +34675,7 @@ const _NetworkPlus = (function () {
     isClearNetworkLogShortcut,
     isPopoutShortcut,
     extractUrlParts,
+    forgetPlainUrlOrigins,
     splitUrlForTitle,
     planTitlePathText,
     longestFittingLength,
@@ -34059,6 +34745,11 @@ const _NetworkPlus = (function () {
     getGridScroll,
     planGridWindow,
     planArchiveSearchBatches,
+    planArchiveSearchReaders,
+    planArchiveSearchRules,
+    createResponseSearchMarks,
+    describeArchiveSearchBodies,
+    classifyHarBodyLiteral,
     createImportPool,
     estimateImportedRowBytes,
     getImportMemoryBudget,
@@ -34098,6 +34789,7 @@ const _NetworkPlus = (function () {
     normalizeHarHeaders,
     validateHarDocument,
     readHarEntries,
+    attachImportedHarSource,
     readImportedHarEntry,
     scheduleCaptureRender,
     normalizeHarEntry,
@@ -34134,6 +34826,8 @@ const _NetworkPlus = (function () {
     MAX_SAZ_ENTRY_BYTES,
     MAX_SAZ_TOTAL_UNCOMPRESSED_BYTES,
     MAX_SAZ_CONCURRENT_EXTRACTIONS,
+    MAX_SAZ_DECODED_BODY_BYTES,
+    MAX_SAZ_TOTAL_DECODED_BODY_BYTES,
     REDACTION_MARKER,
     OMISSION_MARKER,
     MAX_SANITIZED_BODY_BYTES,

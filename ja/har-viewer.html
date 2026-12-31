@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8"/>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"/>
+  <meta name="referrer" content="no-referrer"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>アップロードしないHARビューアー | Network+ Web</title>
+  <meta name="description" content="HARファイルをブラウザーのタブで開き、URL・ヘッダー・本文を検索できます。ファイルは端末の中で読み込み、アップロードしません。インストールもサインインも不要です。"/>
+  <link rel="canonical" href="https://studio344.github.io/network-plus-extension/ja/har-viewer.html"/>
+  <link rel="alternate" hreflang="en" href="https://studio344.github.io/network-plus-extension/har-viewer.html"/>
+  <link rel="alternate" hreflang="ja" href="https://studio344.github.io/network-plus-extension/ja/har-viewer.html"/>
+  <link rel="alternate" hreflang="x-default" href="https://studio344.github.io/network-plus-extension/har-viewer.html"/>
+  <meta property="og:type" content="website"/>
+  <meta property="og:site_name" content="Network+ Web"/>
+  <meta property="og:title" content="アップロードしないHARビューアー | Network+ Web"/>
+  <meta property="og:description" content="HARファイルをブラウザーのタブで開き、URL・ヘッダー・本文を検索できます。ファイルは端末の中で読み込み、アップロードしません。インストールもサインインも不要です。"/>
+  <meta property="og:url" content="https://studio344.github.io/network-plus-extension/ja/har-viewer.html"/>
+  <meta property="og:locale" content="ja_JP"/>
+  <meta property="og:locale:alternate" content="en_US"/>
+  <meta property="og:image" content="https://studio344.github.io/network-plus-extension/og/sample-detail.png"/>
+  <meta property="og:image:width" content="1280"/>
+  <meta property="og:image:height" content="800"/>
+  <meta property="og:image:alt" content="サンプルを開いた Network+ Web の画面。12件の通信の一覧と、その横に失敗した注文リクエストのヘッダーが表示されています。"/>
+  <meta name="twitter:card" content="summary_large_image"/>
+  <link rel="icon" type="image/png" sizes="48x48" href="../icons/icon48.png"/>
+  <link rel="stylesheet" href="../web.css"/>
+  <link rel="stylesheet" href="../pages.css"/>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://studio344.github.io/network-plus-extension/ja/har-viewer.html","url":"https://studio344.github.io/network-plus-extension/ja/har-viewer.html","name":"アップロードしないHARビューアー | Network+ Web","description":"HARファイルをブラウザーのタブで開き、URL・ヘッダー・本文を検索できます。ファイルは端末の中で読み込み、アップロードしません。インストールもサインインも不要です。","inLanguage":"ja","isPartOf":{"@id":"https://studio344.github.io/network-plus-extension/#app"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://studio344.github.io/network-plus-extension/og/sample-detail.png"}},{"@type":"WebApplication","@id":"https://studio344.github.io/network-plus-extension/#app","name":"Network+ Web","url":"https://studio344.github.io/network-plus-extension/","description":"Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted.","inLanguage":["en","ja"],"applicationCategory":"DeveloperApplication","operatingSystem":"Any","browserRequirements":"Requires JavaScript.","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/license/mit","sameAs":["https://github.com/Studio344/network-plus-extension","https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo","https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal"]},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"どのファイルを開けますか？","acceptedAnswer":{"@type":"Answer","text":"HARファイル（.har）と、Fiddlerのセッションアーカイブ（.saz）です。"}},{"@type":"Question","name":"ファイルはどこかにアップロードされますか？","acceptedAnswer":{"@type":"Answer","text":"いいえ。ファイルはブラウザーのタブの中で読み込みます。ビューアーのページにはコンテンツセキュリティポリシーがあり、ページからの fetch・XHR・WebSocket・ビーコン・フォーム送信をブラウザーが拒否します。アクセス解析、広告、アカウントもありません。"}},{"@type":"Question","name":"インストールやサインインは必要ですか？","acceptedAnswer":{"@type":"Answer","text":"いいえ。Network+ Web は静的なページで、無料で使えます。ソースはMITライセンスで公開しています。"}}]}]}</script>
+</head>
+<body class="web-landing web-page">
+  <header class="web-head">
+    <p class="web-brand"><a href="../?lang=ja"><img src="../icons/icon48.png" width="24" height="24" alt=""/><span>Network<span class="web-plus">+</span> Web</span></a></p>
+    <nav class="web-lang" aria-label="表示言語">
+      <a href="../har-viewer.html" lang="en" hreflang="en">English</a>
+      <a href="../ja/har-viewer.html" lang="ja" aria-current="page">日本語</a>
+    </nav>
+  </header>
+  <main class="web-main">
+    <section class="web-open" aria-labelledby="pageTitle">
+      <h1 id="pageTitle">HARファイルをアップロードせずに開く</h1>
+      <p class="web-lead">Network+ Web は、ブラウザーのDevToolsで保存したHARを、このブラウザーのタブの中で開きます。通信の一覧を検索と絞り込みで探し、各通信のヘッダー・本文・タイミングを読めます。</p>
+      <div class="web-drop-actions">
+        <a class="web-button web-primary" href="../?lang=ja">HARファイルを開く</a>
+        <a class="web-button web-quiet" href="../?lang=ja&amp;sample=1">サンプルで試す</a>
+      </div>
+      <p class="web-small web-drop-note">どちらも、このタブで Network+ Web に移動します。ファイルは移動先で選びます。ブラウザーの中で読み込み、アップロードしません。</p>
+    </section>
+    <figure class="web-shot">
+      <img src="../og/sample-detail.png" width="1280" height="800" alt="サンプルを開いた Network+ Web の画面。12件の通信の一覧と、その横に失敗した注文リクエストのヘッダーが表示されています。"/>
+      <figcaption class="web-small">サンプルを開いた Network+ Web の画面です。DevTools拡張機能と同じパネルです。</figcaption>
+    </figure>
+    <section class="web-steps" aria-labelledby="pageStepsTitle">
+      <h2 id="pageStepsTitle">手順</h2>
+      <ol>
+          <li>ChromeまたはEdgeのDevToolsで「ネットワーク」タブを開き、問題を再現してから、通信をHARファイルとしてエクスポートします。</li>
+          <li>Network+ Web を開き、ページのどこかにファイルをドロップするか、「ファイルを選ぶ」で選びます。</li>
+          <li>キーワードで検索し、ステータスで絞り込み、通信を選んでヘッダー・本文・タイミングを読みます。</li>
+      </ol>
+    </section>
+    <section class="web-facts" aria-labelledby="pageFactsTitle">
+      <h2 id="pageFactsTitle">HARを開いてできること</h2>
+      <dl>
+          <div>
+            <dt>記録全体を検索する</dt>
+            <dd>URL・ヘッダー・本文を複数のキーワードで同時に検索し、列ごとに絞り込めます。</dd>
+          </div>
+          <div>
+            <dt>通信を詳しく読む</dt>
+            <dd>ヘッダー、整形済みJSON、タイムライン上のタイミング、WebSocketのメッセージを読み、2件の通信を横に並べて比較できます。</dd>
+          </div>
+          <div>
+            <dt>秘密を伏せて渡す</dt>
+            <dd>コピーとエクスポートはサニタイズ済みが既定なので、共有する内容ではトークンやCookieが伏せられます。</dd>
+          </div>
+      </dl>
+    </section>
+    <section class="web-steps" aria-labelledby="pageLimitsTitle">
+      <h2 id="pageLimitsTitle">できないこと</h2>
+      <ul>
+          <li>通信の記録はできません。記録には下のDevTools拡張機能が必要です。</li>
+          <li>開いたファイルの内容は保存しません。メモリー上にだけあり、タブを閉じると消えます。</li>
+          <li>非常に大きなファイルは、ブラウザーのタブが使えるメモリーの範囲に限られます。</li>
+      </ul>
+    </section>
+    <section class="web-faq" aria-labelledby="pageFaqTitle">
+      <h2 id="pageFaqTitle">よくある質問</h2>
+      <dl>
+          <div>
+            <dt>どのファイルを開けますか？</dt>
+            <dd>HARファイル（.har）と、Fiddlerのセッションアーカイブ（.saz）です。</dd>
+          </div>
+          <div>
+            <dt>ファイルはどこかにアップロードされますか？</dt>
+            <dd>いいえ。ファイルはブラウザーのタブの中で読み込みます。ビューアーのページにはコンテンツセキュリティポリシーがあり、ページからの fetch・XHR・WebSocket・ビーコン・フォーム送信をブラウザーが拒否します。アクセス解析、広告、アカウントもありません。</dd>
+          </div>
+          <div>
+            <dt>インストールやサインインは必要ですか？</dt>
+            <dd>いいえ。Network+ Web は静的なページで、無料で使えます。ソースはMITライセンスで公開しています。</dd>
+          </div>
+      </dl>
+    </section>
+    <section class="web-extension" aria-labelledby="pageExtTitle">
+      <h2 id="pageExtTitle">ライブ通信を記録するには</h2>
+      <p>Network+ Web で開けるのは保存済みの記録だけです。通信をその場で記録するには、同じ画面をChromeとEdgeのDevToolsで使える Network+ for DevTools をインストールしてください。</p>
+      <p class="web-store-actions">
+        <a class="web-button web-quiet" href="https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo" target="_blank" rel="noopener noreferrer">Chrome ウェブストアで入手</a>
+        <a class="web-button web-quiet" href="https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal" target="_blank" rel="noopener noreferrer">Edge アドオンで入手</a>
+      </p>
+    </section>
+    <section class="web-guides" aria-labelledby="pageGuidesTitle">
+      <h2 id="pageGuidesTitle">ほかのガイド</h2>
+      <dl>
+          <div>
+            <dt><a href="../ja/har-sanitizer.html">HARサニタイザー</a></dt>
+            <dd>HARをチケットに添付する前に、トークン・Cookie・クエリ値を伏せます。</dd>
+          </div>
+          <div>
+            <dt><a href="../ja/saz-viewer.html">SAZビューアー</a></dt>
+            <dd>Fiddlerのセッションアーカイブを、Fiddlerなしでブラウザーで読みます。</dd>
+          </div>
+          <div>
+            <dt><a href="../?lang=ja">Network+ Web: 記録を開く</a></dt>
+            <dd>ファイルをドロップするか選びます。</dd>
+          </div>
+      </dl>
+    </section>
+    <section class="web-support" aria-labelledby="pageSupportTitle">
+      <h2 id="pageSupportTitle">Network+ を支援する</h2>
+      <p>Network+ は全機能を無料で使えます。支援の有無で使える機能は変わりません。役に立ったと感じたら、GitHub Sponsors または Gumroad Coffee から開発を支援できます。支払いは各サイトで行われます。</p>
+      <p class="web-links">
+        <a href="https://github.com/sponsors/himiyosh" target="_blank" rel="noopener noreferrer">GitHub Sponsors</a>
+        <a href="https://himiyosh.gumroad.com/coffee" target="_blank" rel="noopener noreferrer">Gumroad Coffee</a>
+      </p>
+    </section>
+  </main>
+  <footer class="web-foot">
+    <a href="https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md" target="_blank" rel="noopener noreferrer">プライバシー通知</a>
+    <a href="https://github.com/Studio344/network-plus-extension" target="_blank" rel="noopener noreferrer">GitHubのソース</a>
+    <a href="https://github.com/Studio344/network-plus-extension/issues/new/choose" target="_blank" rel="noopener noreferrer">不具合を報告</a>
+    <a href="../ja/team.html">チーム版（検討中）</a>
+    <span>MITライセンス</span>
+  </footer>
+</body>
+</html>

@@ -28,16 +28,26 @@
     ['blocked-by-response', 'blocked', /^ERR_BLOCKED_BY_(?:RESPONSE|ORB)$/],
     ['timeout-connection', 'timeout', /^ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)$/],
     ['connection-refused', 'connection', /^ERR_CONNECTION_REFUSED$/],
-    ['connection-dropped', 'connection', /^ERR_(?:CONNECTION_(?:RESET|CLOSED|ABORTED)|EMPTY_RESPONSE)$/],
+    // The last two: the body ended before its length or its last chunk.
+    ['connection-dropped', 'connection', /^ERR_(?:CONNECTION_(?:RESET|CLOSED|ABORTED)|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING|CONTENT_LENGTH_MISMATCH)$/],
     ['connection-failed', 'connection', /^ERR_(?:ADDRESS_UNREACHABLE|CONNECTION_FAILED)$/],
     ['offline', 'connection', /^ERR_INTERNET_DISCONNECTED$/],
     ['network-changed', 'connection', /^ERR_NETWORK_CHANGED$/],
     ['protocol-error', 'connection', /^ERR_(?:HTTP2|QUIC|SPDY)_[A-Z_]+$/],
     ['redirect-loop', 'redirect', /^ERR_TOO_MANY_REDIRECTS$/],
+    // Firefox names its failures another way. A HAR that Playwright records
+    // with Firefox holds these codes.
+    ['dns-lookup', 'dns', /^NS_ERROR_UNKNOWN_HOST$/],
+    ['proxy-connection', 'proxy', /^NS_ERROR_(?:UNKNOWN_PROXY_HOST|PROXY_CONNECTION_REFUSED)$/],
+    ['timeout-connection', 'timeout', /^NS_ERROR_NET_TIMEOUT$/],
+    ['connection-refused', 'connection', /^NS_ERROR_CONNECTION_REFUSED$/],
+    ['connection-dropped', 'connection', /^NS_ERROR_NET_(?:RESET|INTERRUPT|PARTIAL_TRANSFER)$/],
+    ['offline', 'connection', /^NS_ERROR_OFFLINE$/],
+    ['redirect-loop', 'redirect', /^NS_ERROR_REDIRECT_LOOP$/],
   ];
 
   const DIAGNOSIS_IDS = Object.freeze([
-    ...ERROR_CODE_RULES.map(([id]) => id),
+    ...new Set(ERROR_CODE_RULES.map(([id]) => id)),
     'proxy-response',
     'captive-portal',
     'cors-blocked',
@@ -49,6 +59,14 @@
     'server-bad-gateway',
     'server-unavailable',
     'rate-limited',
+    'payload-too-large',
+    'headers-too-large',
+    'auth-flow-denied',
+    'auth-flow-error',
+    'auth-saml-failed',
+    'auth-token-refused',
+    'auth-step-up',
+    'auth-insufficient-scope',
     'auth-required',
     'access-denied',
     'auth-redirect',
@@ -99,7 +117,43 @@
   ];
   const SIGN_IN_PATH_PATTERN = /\/(?:login|log-in|logon|signin|sign-in|sso|saml2?|adfs|oauth2?|authorize|auth)(?:[/.]|$)/i;
   const SIGN_OUT_PATH_PATTERN = /\/(?:logout|log-out|logoff|signout|sign-out|signoff)(?:[/.]|$)/i;
+  // RFC 6749 section 5.2: a token endpoint answers a refused request with 400,
+  // or with 401 when the client itself failed to authenticate.
+  const TOKEN_PATH_PATTERN = /\/(?:oauth2?|connect|openid-connect)\/(?:[\w.-]+\/){0,3}token$/i;
+  const TOKEN_HOSTS = new Set(['oauth2.googleapis.com']);
+  // The errors an authorization server may send back to the app (RFC 6749
+  // section 4.1.2.1, OpenID Connect Core section 3.1.2.6). The four that answer
+  // a silent check (login_required, interaction_required, consent_required,
+  // account_selection_required) are left out: an app that asks without a
+  // prompt expects them and signs in the usual way next.
+  const DENIED_FLOW_ERROR = 'access_denied';
+  const FLOW_ERRORS = new Set([
+    DENIED_FLOW_ERROR, 'invalid_request', 'unauthorized_client', 'unsupported_response_type', 'invalid_scope',
+    'server_error', 'temporarily_unavailable', 'invalid_request_uri', 'invalid_request_object',
+    'request_not_supported', 'request_uri_not_supported', 'registration_not_supported',
+  ]);
+  // RFC 6750 section 3.1, and the challenges that ask for a step up: RFC 9470
+  // and the claims challenge of Microsoft Entra.
+  const BEARER_PATTERN = /(?:^|,\s*)bearer\b/i;
+  const SCOPE_ERROR_PATTERN = /\berror\s*=\s*"?insufficient_scope\b/i;
+  const STEP_UP_ERROR_PATTERN = /\berror\s*=\s*"?(?:insufficient_claims|insufficient_user_authentication)\b/i;
+  // SAML 2.0 core section 3.2.2.2: the first status code of a response is
+  // Success, or says which side failed.
+  const SAML_STATUS_PREFIX = 'urn:oasis:names:tc:SAML:2.0:status:';
+  const SAML_RESPONSE_PATTERN = /^\s*(?:<\?xml[^>]*\?>\s*)?<(?:[\w.-]+:)?Response[\s>]/;
+  const SAML_STATUS_PATTERN = /<(?:[\w.-]+:)?StatusCode\b[^<>]*?\bValue\s*=\s*["']urn:oasis:names:tc:SAML:2\.0:status:([A-Za-z]+)["']/;
+  const FORM_BODY_MAX_CHARS = 512 * 1024;
+  // The status follows the issuer and the signature, which holds a certificate.
+  const SAML_HEAD_MAX_CHARS = 64 * 1024;
+  // One request for a token. A device or a back-channel sign-in polls instead.
+  const SINGLE_GRANT_PATTERN = /^(?:authorization_code|refresh_token|client_credentials|password|urn:ietf:params:oauth:grant-type:(?:jwt-bearer|token-exchange|saml2-bearer))$/;
+  // Azure AD B2C sends this code when the user follows the link to reset a
+  // password, and the app then starts that flow.
+  const EXPECTED_DENIAL_PATTERN = /^AADB2C90118\b/;
   const LONG_POLL_PATTERN = /long-?poll|\/(?:poll|polling|comet|signalr|subscribe|events)(?:[/.?]|$)/i;
+  // Schemes a browser answers by itself after a 401 or 407 asked for them. A
+  // redacted challenge may be one, so it counts.
+  const HANDSHAKE_SCHEME_PATTERN = /(?:^|,\s*)(?:basic|digest)\b|\b(?:negotiate|ntlm|redacted)\b/i;
 
   const SLOW_DNS_MS = 1000;
   const SLOW_CONNECT_MS = 3000;
@@ -150,7 +204,8 @@
   // Only a code counts, since an imported HAR may hold any text there. Chromium
   // appends a reason to some codes (ERR_BLOCKED_BY_RESPONSE.NotSameOrigin).
   function getErrorCode(row) {
-    const match = /^(?:net::)?(ERR_[A-Z0-9_]{1,64})(?:\.[A-Za-z]{1,80})?$/.exec(typeof row.failureReason === 'string' ? row.failureReason : '');
+    const text = typeof row.failureReason === 'string' ? row.failureReason : '';
+    const match = /^(?:net::)?(ERR_[A-Z0-9_]{1,64})(?:\.[A-Za-z]{1,80})?$/.exec(text) || /^(NS_ERROR_[A-Z0-9_]{1,64})$/.exec(text);
     return match ? match[1] : '';
   }
 
@@ -174,13 +229,19 @@
     return ['WS', 'SSE'].includes(row.method) || getStatus(row) === 101 ||
       ['eventsource', 'websocket', 'webtransport', 'media'].includes(row.resourceType) ||
       /^(?:text\/event-stream|multipart\/x-mixed-replace|application\/grpc|audio\/|video\/)/i.test(String(row.type || '')) ||
-      LONG_POLL_PATTERN.test(String(row.url || ''));
+      LONG_POLL_PATTERN.test(String(row.url || '')) ||
+      // RFC 7240 section 4.3: the client asks the server to hold the answer.
+      // A redacted preference may be that one, so it counts.
+      /(?:^|[,;]\s*)wait\s*=\s*\d|\bredacted\b/i.test(getHeader(row.requestHeaders, 'prefer'));
   }
 
   function isSignInUrl(url) {
     const host = url.hostname.toLowerCase();
     return SIGN_IN_HOSTS.has(host) || SIGN_IN_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)) ||
-      SIGN_IN_PATH_PATTERN.test(url.pathname);
+      SIGN_IN_PATH_PATTERN.test(url.pathname) ||
+      // RFC 6749 section 4.1.1: these two make an authorization request,
+      // whatever the host and the path are called.
+      (url.searchParams.has('response_type') && url.searchParams.has('client_id'));
   }
 
   // The sign-in page a request was sent to, or null. A step inside the sign-in
@@ -189,13 +250,103 @@
     if (!REDIRECT_STATUSES.has(getStatus(row))) return null;
     const source = parseUrl(row.url);
     const target = source && parseUrl(row.redirectURL || getHeader(row.responseHeaders, 'location'), source);
-    if (!target || !isSignInUrl(target)) return null;
+    // An identity provider keeps its sign-out page next to its sign-in page.
+    if (!target || !isSignInUrl(target) || SIGN_OUT_PATH_PATTERN.test(target.pathname)) return null;
     return isSignInUrl(source) || SIGN_OUT_PATH_PATTERN.test(source.pathname) ? null : target;
   }
 
-  function getEndpointKey(row) {
+  // The error an authorization server wrote into a query, a fragment or a form.
+  function readFlowError(text) {
+    const params = new URLSearchParams(text.replace(/^[?#]/, ''));
+    const error = params.get('error') || '';
+    if (!FLOW_ERRORS.has(error) || params.has('code') || EXPECTED_DENIAL_PATTERN.test(params.get('error_description') || '')) return '';
+    return params.has('state') || params.has('error_description') ? error : '';
+  }
+
+  function getRedirectTarget(row, source) {
+    return REDIRECT_STATUSES.has(getStatus(row)) ? parseUrl(row.redirectURL || getHeader(row.responseHeaders, 'location'), source) : null;
+  }
+
+  // The page on another origin that sent a form here, when it is a sign-in page.
+  function getSignInSender(row, source) {
+    const sender = row.method === 'POST' ? parseUrl(getHeader(row.requestHeaders, 'origin') || getHeader(row.requestHeaders, 'referer')) : null;
+    return sender && sender.origin !== source.origin && isSignInUrl(sender) ? sender : null;
+  }
+
+  // The form a POST sent, or '' for another body and for one too long to read.
+  function getPostedForm(row) {
+    const text = row.method === 'POST' && row.requestPostData ? row.requestPostData.text : '';
+    return typeof text === 'string' && text.length <= FORM_BODY_MAX_CHARS && /^[^\s<{[]*=/.test(text) ? text : '';
+  }
+
+  // The error a sign-in page wrote into the address it redirects to.
+  function getReturnedFlowError(row, source) {
+    const target = isSignInUrl(source) ? getRedirectTarget(row, source) : null;
+    return target ? { error: readFlowError(target.search) || readFlowError(target.hash), target } : { error: '', target: null };
+  }
+
+  // The error an authorization server sends back to the app in place of a
+  // code or a token, and the host that reported it. An app may use the same
+  // words in its own addresses and forms, so the error counts only where it
+  // comes from a sign-in page: in the redirect that leaves that page, in the
+  // request such a redirect led to, and in the form that such a page posted
+  // (the form_post response mode).
+  function getFlowError(row, context) {
+    const source = parseUrl(row.url);
+    if (!source) return null;
+    const returned = getReturnedFlowError(row, source).error;
+    if (returned) return { error: returned, host: source.host };
+    const arrived = readFlowError(source.search);
+    if (arrived) {
+      const sent = context.getRows().some((other) => {
+        const from = other && other !== row ? parseUrl(other.url) : null;
+        const { error, target } = from ? getReturnedFlowError(other, from) : { error: '' };
+        return error === arrived && target.origin === source.origin && target.pathname === source.pathname;
+      });
+      return sent ? { error: arrived, host: source.host } : null;
+    }
+    const posted = getSignInSender(row, source) ? readFlowError(getPostedForm(row)) : '';
+    return posted ? { error: posted, host: source.host } : null;
+  }
+
+  function isTokenRequest(row, url) {
+    if (row.method !== 'POST' || !url) return false;
+    const host = url.hostname.toLowerCase();
+    return TOKEN_PATH_PATTERN.test(url.pathname) ||
+      (/\/token$/i.test(url.pathname) && (TOKEN_HOSTS.has(host) || SIGN_IN_HOSTS.has(host)));
+  }
+
+  // Whether a refused token request asked for a token once. A device or a
+  // back-channel sign-in polls the endpoint, which answers 400 until the user
+  // has confirmed (RFC 8628 section 3.5), so a poll and a request whose grant
+  // cannot be read are left unnamed.
+  function isSingleTokenRequest(row) {
+    return SINGLE_GRANT_PATTERN.test(new URLSearchParams(getPostedForm(row)).get('grant_type') || '');
+  }
+
+  // Whether a form post hands the app a SAML response that reports a failure.
+  // The status stands outside the assertion, so encryption does not hide it.
+  // NoPassive answers a request that asked not to show a sign-in page, as an
+  // app does to check for a session. The answer to a sign-out is no sign-in
+  // result, and a comment could hold a status that is none.
+  function carriesFailedSamlResponse(row) {
+    const text = getPostedForm(row);
+    if (!text.includes('SAMLResponse=')) return false;
+    try {
+      const xml = atob((new URLSearchParams(text).get('SAMLResponse') || '').replace(/\s+/g, '')).slice(0, SAML_HEAD_MAX_CHARS);
+      if (!SAML_RESPONSE_PATTERN.test(xml) || xml.includes('<!--') || xml.includes('<![CDATA[')) return false;
+      const status = SAML_STATUS_PATTERN.exec(xml);
+      return Boolean(status) && status[1] !== 'Success' && !xml.includes(SAML_STATUS_PREFIX + 'NoPassive');
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  // A tunnel request names a host and a port, not a URL.
+  function getEndpointKey(row, method = row.method) {
     const url = parseUrl(row.url);
-    return url ? String(row.method || '') + ' ' + url.origin + url.pathname : '';
+    if (url) return String(method || '') + ' ' + url.origin + url.pathname;
+    return method === 'CONNECT' && typeof row.url === 'string' && row.url ? 'CONNECT ' + row.url.toLowerCase() : '';
   }
 
   // Rules that compare requests read this index. It is built on first use, so
@@ -203,7 +354,7 @@
   function createDiagnosticContext(rows) {
     let index = null;
     return {
-      getEndpointRows(row) {
+      getEndpointRows(row, method) {
         if (!index) {
           index = new Map();
           for (const candidate of Array.isArray(rows) ? rows : []) {
@@ -213,7 +364,10 @@
             index.get(key).push(candidate);
           }
         }
-        return index.get(getEndpointKey(row)) || [];
+        return index.get(getEndpointKey(row, method)) || [];
+      },
+      getRows() {
+        return Array.isArray(rows) ? rows : [];
       },
     };
   }
@@ -224,23 +378,68 @@
     return from._overviewUnknownStart || to._overviewUnknownStart ? NaN : to.clientStartEpoch - from.clientStartEpoch;
   }
 
-  // Windows authentication answers 401 once or twice before it succeeds. A
-  // redacted challenge may be one, so it counts; a missing or other one does not.
-  function isAuthenticationHandshake(row, context) {
-    const challenges = getHeaders(row.responseHeaders, 'www-authenticate');
-    if (!challenges.some((value) => /\b(?:negotiate|ntlm|redacted)\b/i.test(value))) return false;
+  // Whether one request came soon after another. Requests of the same
+  // millisecond, and sessions without timers, are told apart by their order.
+  function isSoonAfter(from, to) {
+    const delay = getDelay(from, to);
+    return Number.isNaN(delay) || delay === 0 ? to.id > from.id : delay > 0 && delay <= HANDSHAKE_WINDOW_MS;
+  }
+
+  // Windows authentication answers 401 once or twice before it succeeds, and
+  // Basic and Digest once: the client learns from the challenge what to send.
+  // A proxy asks the same way with 407, and has let the request through once
+  // any other answer follows. A missing or other challenge is no handshake.
+  // A wrong password that the next try corrects looks the same and stays
+  // unnamed: requests that run side by side each get a challenge of their own.
+  function isAuthenticationHandshake(row, status, context) {
+    const proxy = status === 407;
+    const challenges = getHeaders(row.responseHeaders, proxy ? 'proxy-authenticate' : 'www-authenticate');
+    if (!challenges.some((value) => HANDSHAKE_SCHEME_PATTERN.test(value))) return false;
     return context.getEndpointRows(row).some((other) => {
-      const status = getStatus(other);
-      if (other === row || status < 200 || status >= 400) return false;
-      const delay = getDelay(row, other);
-      return Number.isNaN(delay) ? other.id > row.id : delay >= 0 && delay <= HANDSHAKE_WINDOW_MS;
+      const answer = getStatus(other);
+      return other !== row && (proxy ? answer && answer !== 407 : answer >= 200 && answer < 400) && isSoonAfter(row, other);
     });
+  }
+
+  // Browsers fail a request whose preflight was refused, and record no status
+  // for it. DevTools may list either of the two first. A 407 comes from a
+  // proxy that asks to sign in, and where one preflight for the method was
+  // accepted in that time the failure may have another reason.
+  function getRefusedPreflight(row, context) {
+    const method = String(row.method || '').toUpperCase();
+    const preflights = context.getEndpointRows(row, 'OPTIONS').filter((other) =>
+      other !== row && isPreflight(other) && !(Math.abs(getDelay(other, row)) > HANDSHAKE_WINDOW_MS) &&
+      getHeader(other.requestHeaders, 'access-control-request-method').toUpperCase() === method);
+    const isRefused = (answer) => answer !== 407 && (answer >= 400 || REDIRECT_STATUSES.has(answer));
+    if (preflights.some((other) => !isRefused(getStatus(other)))) return null;
+    return preflights[0] || null;
   }
 
   function countSignInRedirects(row, context) {
     return context.getEndpointRows(row).filter((other) =>
       Math.abs(getDelay(row, other)) <= LOOP_WINDOW_MS && !isApiCall(other) && getSignInTarget(other),
     ).length;
+  }
+
+  // A page that loops comes back from the sign-in page each time: by a
+  // redirect to the app, or by a form that the sign-in page posts to it. A
+  // script that keeps calling after the session ended never comes back, and a
+  // capture without resource types cannot tell the two apart otherwise.
+  // The way back starts where the row was sent: on that origin, and on that
+  // very page when the app signs in on its own origin. It ends on a page of
+  // the app that is no sign-in or sign-out page itself.
+  function returnsFromSignIn(row, signIn, context) {
+    const app = parseUrl(row.url);
+    return context.getRows().some((other) => {
+      const source = other && other !== row && Math.abs(getDelay(row, other)) <= LOOP_WINDOW_MS ? parseUrl(other.url) : null;
+      if (!source) return false;
+      if (source.origin === signIn.origin && (source.origin !== app.origin || source.pathname === signIn.pathname)) {
+        const target = getRedirectTarget(other, source);
+        return Boolean(target) && target.origin === app.origin && !isSignInUrl(target) && !SIGN_OUT_PATH_PATTERN.test(target.pathname);
+      }
+      const sender = source.origin === app.origin ? getSignInSender(other, source) : null;
+      return Boolean(sender) && sender.origin === signIn.origin;
+    });
   }
 
   // DevTools counts the whole time as blocked when no response arrived; other
@@ -261,12 +460,32 @@
       // A CORS block keeps the status the server sent. Without the headers
       // that show the mismatch the cause stays unnamed. Browsers also send
       // Origin on a same-origin POST, which CORS does not cover.
-      const origin = readOrigin(getHeader(row.requestHeaders, 'origin'));
+      // The browser compares the two header values as text, so an allowed
+      // origin with a trailing slash does not match.
+      const sent = getHeader(row.requestHeaders, 'origin');
+      const origin = readOrigin(sent);
       const allowed = getHeader(row.responseHeaders, 'access-control-allow-origin');
-      const allowedOrigin = readOrigin(allowed);
-      if (origin && origin !== readOrigin(row.url) && (!allowed || (allowedOrigin && allowedOrigin !== origin))) {
-        return finding('cors-blocked', 'cors', LIKELY, { ...evidence, header: 'Access-Control-Allow-Origin' });
+      // A form, a beacon and a no-cors request send Origin and cookies too,
+      // and no CORS check reads their answer.
+      const mode = getHeader(row.requestHeaders, 'sec-fetch-mode').toLowerCase();
+      if (origin && origin !== readOrigin(row.url) && (!mode || mode === 'cors')) {
+        if (!allowed || (readOrigin(allowed) && allowed !== sent)) {
+          return finding('cors-blocked', 'cors', LIKELY, { ...evidence, header: 'Access-Control-Allow-Origin' });
+        }
+        // A cross-origin request carries cookies only when the page asked for
+        // credentials, and such a request accepts neither "*" nor an answer
+        // without Access-Control-Allow-Credentials: true.
+        if (getHeader(row.requestHeaders, 'cookie')) {
+          if (allowed === '*') return finding('cors-blocked', 'cors', LIKELY, { ...evidence, header: 'Access-Control-Allow-Origin' });
+          if (allowed === sent && getHeader(row.responseHeaders, 'access-control-allow-credentials') !== 'true') {
+            return finding('cors-blocked', 'cors', LIKELY, { ...evidence, header: 'Access-Control-Allow-Credentials' });
+          }
+        }
       }
+    }
+    if (code === 'ERR_FAILED' && !status) {
+      const refused = getRefusedPreflight(row, context);
+      if (refused) return finding('cors-preflight', 'cors', LIKELY, { code, status: getStatus(refused) });
     }
     if (code === 'ERR_ABORTED' && gaveUpWithoutAnswer(row, status)) {
       return finding('timeout-client', 'timeout', POSSIBLE, { ...evidence, durationMs: row.duration });
@@ -274,12 +493,14 @@
     return null;
   }
 
-  function diagnoseIntermediary(row, status) {
+  function diagnoseIntermediary(row, status, context) {
     if (status >= 500) {
       const failure = FIDDLER_FAILURES.find(([, , pattern]) => pattern.test(String(row.statusText || '').trim()));
       if (failure) return finding(failure[0], failure[1], LIKELY, { status });
     }
-    if (status === 407) return finding('proxy-authentication', 'proxy', LIKELY, { status });
+    if (status === 407) {
+      return isAuthenticationHandshake(row, status, context) ? null : finding('proxy-authentication', 'proxy', LIKELY, { status });
+    }
     if (status === 511) return finding('captive-portal', 'proxy', LIKELY, { status });
     if (status < 400) return null;
     if (row.method === 'CONNECT') return finding('proxy-tunnel', 'proxy', LIKELY, { status });
@@ -293,11 +514,24 @@
   }
 
   function diagnoseStatus(row, status, context) {
-    const intermediary = diagnoseIntermediary(row, status);
-    if (intermediary) return intermediary;
+    const intermediary = diagnoseIntermediary(row, status, context);
+    // A 407 says nothing about the server, so no later rule reads it: a
+    // preflight that the proxy first asked to sign in is no CORS failure.
+    if (intermediary || status === 407) return intermediary;
     // Browsers refuse a redirected preflight and one without a 2xx status.
     if (isPreflight(row) && (status >= 400 || REDIRECT_STATUSES.has(status))) {
       return finding('cors-preflight', 'cors', LIKELY, { status });
+    }
+    // What the identity provider told the app comes before the answer of the
+    // app, which is a consequence of it.
+    const flow = getFlowError(row, context);
+    if (flow) {
+      return finding(flow.error === DENIED_FLOW_ERROR ? 'auth-flow-denied' : 'auth-flow-error', 'auth', LIKELY, { status, host: flow.host });
+    }
+    const url = parseUrl(row.url);
+    if (url && carriesFailedSamlResponse(row)) return finding('auth-saml-failed', 'auth', LIKELY, { status, host: url.host });
+    if ((status === 400 || status === 401) && isTokenRequest(row, url) && isSingleTokenRequest(row)) {
+      return finding('auth-token-refused', 'auth', LIKELY, { status, host: url.host });
     }
     if (GATEWAY_TIMEOUT_STATUSES.has(status)) return finding('timeout-gateway', 'timeout', LIKELY, { status });
     if (BAD_GATEWAY_STATUSES.has(status)) return finding('server-bad-gateway', 'server', LIKELY, { status });
@@ -308,20 +542,30 @@
     if (status >= 500 && status < 600) return finding('server-error', 'server', LIKELY, { status });
     if (status === 408) return finding('timeout-request', 'timeout', LIKELY, { status });
     if (status === 429) return finding('rate-limited', 'server', LIKELY, { status });
+    if (status === 413) return finding('payload-too-large', 'request', LIKELY, { status });
+    if (status === 414 || status === 431) return finding('headers-too-large', 'request', LIKELY, { status });
+    const bearer = status === 401 || status === 403
+      ? getHeaders(row.responseHeaders, 'www-authenticate').filter((value) => BEARER_PATTERN.test(value)) : [];
+    if (status === 403 && bearer.some((value) => SCOPE_ERROR_PATTERN.test(value))) {
+      return finding('auth-insufficient-scope', 'auth', LIKELY, { status, header: 'WWW-Authenticate' });
+    }
+    if (status === 401 && bearer.some((value) => STEP_UP_ERROR_PATTERN.test(value))) {
+      return finding('auth-step-up', 'auth', LIKELY, { status, header: 'WWW-Authenticate' });
+    }
     if (status === 403) return finding('access-denied', 'auth', POSSIBLE, { status });
     if (status === 401) {
-      return isAuthenticationHandshake(row, context) ? null : finding('auth-required', 'auth', LIKELY, { status });
+      return isAuthenticationHandshake(row, status, context) ? null : finding('auth-required', 'auth', LIKELY, { status });
     }
     const target = getSignInTarget(row);
     if (!target) return null;
     const evidence = { status, host: target.host };
     if (isApiCall(row)) return finding('auth-redirect-api', 'auth', LIKELY, evidence);
     const count = countSignInRedirects(row, context);
-    if (count >= LOOP_MIN_REDIRECTS) return finding('auth-redirect-loop', 'auth', LIKELY, { ...evidence, count });
+    if (count >= LOOP_MIN_REDIRECTS && returnsFromSignIn(row, target, context)) return finding('auth-redirect-loop', 'auth', LIKELY, { ...evidence, count });
     return finding('auth-redirect', 'auth', POSSIBLE, evidence);
   }
 
-  function diagnoseDelay(row) {
+  function diagnoseDelay(row, status) {
     if (row.servedFrom || isLongLived(row)) return [];
     const findings = [];
     const add = (id, durationMs) => findings.push(finding(id, 'performance', LIKELY, { durationMs }));
@@ -330,8 +574,9 @@
     const wait = getPhase(row, 'wait');
     if (dns >= SLOW_DNS_MS) add('slow-dns', dns);
     if (connect >= SLOW_CONNECT_MS) add('slow-connect', connect);
-    // An unknown duration is stored as 0, which any wait would exceed.
-    if (!row._overviewUnknownDuration && wait >= SLOW_SERVER_MS && wait >= row.duration * WAIT_SHARE) add('slow-server', wait);
+    // An unknown duration is stored as 0, which any wait would exceed. Without
+    // a status no answer arrived, so the wait does not show a slow one.
+    if (status && !row._overviewUnknownDuration && wait >= SLOW_SERVER_MS && wait >= row.duration * WAIT_SHARE) add('slow-server', wait);
     return findings;
   }
 
@@ -345,7 +590,7 @@
       return failure ? [failure] : [];
     }
     const failure = diagnoseStatus(row, status, context);
-    return failure ? [failure] : diagnoseDelay(row);
+    return failure ? [failure] : diagnoseDelay(row, status);
   }
 
   publish(Object.freeze({ DIAGNOSIS_IDS, createDiagnosticContext, diagnoseRequest }));

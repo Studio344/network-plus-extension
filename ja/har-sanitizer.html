@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8"/>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"/>
+  <meta name="referrer" content="no-referrer"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>HARサニタイザー: 共有前に秘密の値を伏せる | Network+ Web</title>
+  <meta name="description" content="HARファイルを共有する前に、トークン・Cookie・APIキー・クエリ値を伏せます。ブラウザーのタブの中で動き、ファイルはアップロードしません。"/>
+  <link rel="canonical" href="https://studio344.github.io/network-plus-extension/ja/har-sanitizer.html"/>
+  <link rel="alternate" hreflang="en" href="https://studio344.github.io/network-plus-extension/har-sanitizer.html"/>
+  <link rel="alternate" hreflang="ja" href="https://studio344.github.io/network-plus-extension/ja/har-sanitizer.html"/>
+  <link rel="alternate" hreflang="x-default" href="https://studio344.github.io/network-plus-extension/har-sanitizer.html"/>
+  <meta property="og:type" content="website"/>
+  <meta property="og:site_name" content="Network+ Web"/>
+  <meta property="og:title" content="HARサニタイザー: 共有前に秘密の値を伏せる | Network+ Web"/>
+  <meta property="og:description" content="HARファイルを共有する前に、トークン・Cookie・APIキー・クエリ値を伏せます。ブラウザーのタブの中で動き、ファイルはアップロードしません。"/>
+  <meta property="og:url" content="https://studio344.github.io/network-plus-extension/ja/har-sanitizer.html"/>
+  <meta property="og:locale" content="ja_JP"/>
+  <meta property="og:locale:alternate" content="en_US"/>
+  <meta property="og:image" content="https://studio344.github.io/network-plus-extension/og/sample-export.png"/>
+  <meta property="og:image:width" content="1280"/>
+  <meta property="og:image:height" content="800"/>
+  <meta property="og:image:alt" content="サンプルを開いた Network+ Web のエクスポートダイアログ。主ボタンは「Export sanitized HAR」（サニタイズ済み HAR をエクスポート）です。"/>
+  <meta name="twitter:card" content="summary_large_image"/>
+  <link rel="icon" type="image/png" sizes="48x48" href="../icons/icon48.png"/>
+  <link rel="stylesheet" href="../web.css"/>
+  <link rel="stylesheet" href="../pages.css"/>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://studio344.github.io/network-plus-extension/ja/har-sanitizer.html","url":"https://studio344.github.io/network-plus-extension/ja/har-sanitizer.html","name":"HARサニタイザー: 共有前に秘密の値を伏せる | Network+ Web","description":"HARファイルを共有する前に、トークン・Cookie・APIキー・クエリ値を伏せます。ブラウザーのタブの中で動き、ファイルはアップロードしません。","inLanguage":"ja","isPartOf":{"@id":"https://studio344.github.io/network-plus-extension/#app"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://studio344.github.io/network-plus-extension/og/sample-export.png"}},{"@type":"WebApplication","@id":"https://studio344.github.io/network-plus-extension/#app","name":"Network+ Web","url":"https://studio344.github.io/network-plus-extension/","description":"Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted.","inLanguage":["en","ja"],"applicationCategory":"DeveloperApplication","operatingSystem":"Any","browserRequirements":"Requires JavaScript.","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/license/mit","sameAs":["https://github.com/Studio344/network-plus-extension","https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo","https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal"]},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"SAZもサニタイズできますか？","acceptedAnswer":{"@type":"Answer","text":"はい。同じ手順で開いてエクスポートしてください。エクスポートされるのはサニタイズ済みのHARです。"}},{"@type":"Question","name":"ファイルはどこかにアップロードされますか？","acceptedAnswer":{"@type":"Answer","text":"いいえ。ファイルはブラウザーのタブの中で読み込みます。ビューアーのページにはコンテンツセキュリティポリシーがあり、ページからの fetch・XHR・WebSocket・ビーコン・フォーム送信をブラウザーが拒否します。アクセス解析、広告、アカウントもありません。"}},{"@type":"Question","name":"インストールやサインインは必要ですか？","acceptedAnswer":{"@type":"Answer","text":"いいえ。Network+ Web は静的なページで、無料で使えます。ソースはMITライセンスで公開しています。"}}]}]}</script>
+</head>
+<body class="web-landing web-page">
+  <header class="web-head">
+    <p class="web-brand"><a href="../?lang=ja"><img src="../icons/icon48.png" width="24" height="24" alt=""/><span>Network<span class="web-plus">+</span> Web</span></a></p>
+    <nav class="web-lang" aria-label="表示言語">
+      <a href="../har-sanitizer.html" lang="en" hreflang="en">English</a>
+      <a href="../ja/har-sanitizer.html" lang="ja" aria-current="page">日本語</a>
+    </nav>
+  </header>
+  <main class="web-main">
+    <section class="web-open" aria-labelledby="pageTitle">
+      <h1 id="pageTitle">HARファイルを共有する前にサニタイズする</h1>
+      <p class="web-lead">HARには、セッションCookie、Bearerトークン、APIキーなど、ブラウザーが送った内容がそのまま入っています。Network+ Web は、エクスポートするファイルからこれらの値をブラウザーのタブの中で伏せます。チケットに添付する前に、内容を確認してください。</p>
+      <div class="web-drop-actions">
+        <a class="web-button web-primary" href="../?lang=ja">HARファイルを開く</a>
+        <a class="web-button web-quiet" href="../?lang=ja&amp;sample=1">サンプルで試す</a>
+      </div>
+      <p class="web-small web-drop-note">どちらも、このタブで Network+ Web に移動します。ファイルは移動先で選びます。ブラウザーの中で読み込み、アップロードしません。</p>
+    </section>
+    <figure class="web-shot">
+      <img src="../og/sample-export.png" width="1280" height="800" alt="サンプルを開いた Network+ Web のエクスポートダイアログ。主ボタンは「Export sanitized HAR」（サニタイズ済み HAR をエクスポート）です。"/>
+      <figcaption class="web-small">サンプルを開いた Network+ Web の画面です。DevTools拡張機能と同じパネルです。</figcaption>
+    </figure>
+    <section class="web-steps" aria-labelledby="pageStepsTitle">
+      <h2 id="pageStepsTitle">手順</h2>
+      <ol>
+          <li>Network+ Web を開き、ページのどこかにHARをドロップします。</li>
+          <li>ツールバーの「ネットワークデータをエクスポート」を選び、既定の「サニタイズ済み HAR をエクスポート」を選びます。</li>
+          <li>共有する前に、エクスポートしたファイルの内容を確認します。</li>
+      </ol>
+    </section>
+    <section class="web-facts" aria-labelledby="pageFactsTitle">
+      <h2 id="pageFactsTitle">サニタイズ済みエクスポートで変わること</h2>
+      <dl>
+          <div>
+            <dt>形から見つける秘密</dt>
+            <dd>トークン、APIキー、秘密鍵、カード番号、メールアドレスの形をした値を伏せます。</dd>
+          </div>
+          <div>
+            <dt>項目ごと伏せるもの</dt>
+            <dd>Cookieの値、URLの認証情報、大半のクエリ値とヘッダー値を伏せます。プレーンテキスト・HTML・XMLの本文は含めません。</dd>
+          </div>
+          <div>
+            <dt>調査のために残すもの</dt>
+            <dd>リクエストID、リトライやレート制限のヘッダー、CORSヘッダーは残るので、不具合の調査は続けられます。</dd>
+          </div>
+      </dl>
+    </section>
+      <section class="web-evidence" aria-labelledby="pageIllustrationTitle">
+        <h2 id="pageIllustrationTitle">サニタイズの前と後</h2>
+        <div class="web-evidence-pair">
+          <figure>
+            <figcaption>開いた記録</figcaption>
+            <pre><code>GET /v1/orders?session=<mark>5f2a9c1e7d4b</mark>
+authorization: Bearer <mark>eyJhbGciOi…</mark>
+cookie: <mark>sid=s%3A8c1f…</mark>
+x-request-id: 7b1e-44c0</code></pre>
+          </figure>
+          <figure>
+            <figcaption>共有するファイル</figcaption>
+            <pre><code>GET /v1/orders?session=<b>[REDACTED]</b>
+authorization: <b>[REDACTED]</b>
+cookie: <b>[REDACTED]</b>
+x-request-id: 7b1e-44c0</code></pre>
+          </figure>
+        </div>
+        <p class="web-small">これは説明用の例で、実際のデータではありません。</p>
+      </section>
+    <section class="web-steps" aria-labelledby="pageLimitsTitle">
+      <h2 id="pageLimitsTitle">サニタイズで保証できないこと</h2>
+      <ul>
+          <li>秘密の値は形から見つけるため、すべては検出できません。短いコード、名前、普通の単語で書かれた秘密は残ることがあります。</li>
+          <li>完全版のエクスポートも警告を挟んで選べます。完全版はサニタイズされません。</li>
+      </ul>
+    </section>
+    <section class="web-faq" aria-labelledby="pageFaqTitle">
+      <h2 id="pageFaqTitle">よくある質問</h2>
+      <dl>
+          <div>
+            <dt>SAZもサニタイズできますか？</dt>
+            <dd>はい。同じ手順で開いてエクスポートしてください。エクスポートされるのはサニタイズ済みのHARです。</dd>
+          </div>
+          <div>
+            <dt>ファイルはどこかにアップロードされますか？</dt>
+            <dd>いいえ。ファイルはブラウザーのタブの中で読み込みます。ビューアーのページにはコンテンツセキュリティポリシーがあり、ページからの fetch・XHR・WebSocket・ビーコン・フォーム送信をブラウザーが拒否します。アクセス解析、広告、アカウントもありません。</dd>
+          </div>
+          <div>
+            <dt>インストールやサインインは必要ですか？</dt>
+            <dd>いいえ。Network+ Web は静的なページで、無料で使えます。ソースはMITライセンスで公開しています。</dd>
+          </div>
+      </dl>
+    </section>
+    <section class="web-extension" aria-labelledby="pageExtTitle">
+      <h2 id="pageExtTitle">ライブ通信を記録するには</h2>
+      <p>Network+ Web で開けるのは保存済みの記録だけです。通信をその場で記録するには、同じ画面をChromeとEdgeのDevToolsで使える Network+ for DevTools をインストールしてください。</p>
+      <p class="web-store-actions">
+        <a class="web-button web-quiet" href="https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo" target="_blank" rel="noopener noreferrer">Chrome ウェブストアで入手</a>
+        <a class="web-button web-quiet" href="https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal" target="_blank" rel="noopener noreferrer">Edge アドオンで入手</a>
+      </p>
+    </section>
+    <section class="web-guides" aria-labelledby="pageGuidesTitle">
+      <h2 id="pageGuidesTitle">ほかのガイド</h2>
+      <dl>
+          <div>
+            <dt><a href="../ja/har-viewer.html">HARビューアー</a></dt>
+            <dd>ブラウザーのDevToolsで保存したHARを開き、失敗した通信を見つけます。</dd>
+          </div>
+          <div>
+            <dt><a href="../ja/saz-viewer.html">SAZビューアー</a></dt>
+            <dd>Fiddlerのセッションアーカイブを、Fiddlerなしでブラウザーで読みます。</dd>
+          </div>
+          <div>
+            <dt><a href="../?lang=ja">Network+ Web: 記録を開く</a></dt>
+            <dd>ファイルをドロップするか選びます。</dd>
+          </div>
+      </dl>
+    </section>
+    <section class="web-support" aria-labelledby="pageSupportTitle">
+      <h2 id="pageSupportTitle">Network+ を支援する</h2>
+      <p>Network+ は全機能を無料で使えます。支援の有無で使える機能は変わりません。役に立ったと感じたら、GitHub Sponsors または Gumroad Coffee から開発を支援できます。支払いは各サイトで行われます。</p>
+      <p class="web-links">
+        <a href="https://github.com/sponsors/himiyosh" target="_blank" rel="noopener noreferrer">GitHub Sponsors</a>
+        <a href="https://himiyosh.gumroad.com/coffee" target="_blank" rel="noopener noreferrer">Gumroad Coffee</a>
+      </p>
+    </section>
+  </main>
+  <footer class="web-foot">
+    <a href="https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md" target="_blank" rel="noopener noreferrer">プライバシー通知</a>
+    <a href="https://github.com/Studio344/network-plus-extension" target="_blank" rel="noopener noreferrer">GitHubのソース</a>
+    <a href="https://github.com/Studio344/network-plus-extension/issues/new/choose" target="_blank" rel="noopener noreferrer">不具合を報告</a>
+    <a href="../ja/team.html">チーム版（検討中）</a>
+    <span>MITライセンス</span>
+  </footer>
+</body>
+</html>

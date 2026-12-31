@@ -5,8 +5,22 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src data:; worker-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"/>
   <meta name="referrer" content="no-referrer"/>
   <meta name="description" content="Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted."/>
+  <link rel="canonical" href="https://studio344.github.io/network-plus-extension/"/>
+  <meta property="og:type" content="website"/>
+  <meta property="og:site_name" content="Network+ Web"/>
+  <meta property="og:title" content="Network+ Web: HAR, SAZ and Playwright trace viewer in your browser"/>
+  <meta property="og:description" content="Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted."/>
+  <meta property="og:url" content="https://studio344.github.io/network-plus-extension/"/>
+  <meta property="og:locale" content="en_US"/>
+  <meta property="og:locale:alternate" content="ja_JP"/>
+  <meta property="og:image" content="https://studio344.github.io/network-plus-extension/og/sample-detail.png"/>
+  <meta property="og:image:width" content="1280"/>
+  <meta property="og:image:height" content="800"/>
+  <meta property="og:image:alt" content="Network+ Web with the sample capture open: twelve requests in a list, and the headers of the failed order request beside it."/>
+  <meta name="twitter:card" content="summary_large_image"/>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","@id":"https://studio344.github.io/network-plus-extension/#app","name":"Network+ Web","url":"https://studio344.github.io/network-plus-extension/","description":"Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted.","inLanguage":["en","ja"],"applicationCategory":"DeveloperApplication","operatingSystem":"Any","browserRequirements":"Requires JavaScript.","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/license/mit","sameAs":["https://github.com/Studio344/network-plus-extension","https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo","https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal"]}</script>
   <link rel="icon" type="image/png" sizes="48x48" href="icons/icon48.png"/>
-  <title>Network+ Web: open HAR, SAZ and Playwright traces in your browser</title>
+  <title>Network+ Web: HAR, SAZ and Playwright trace viewer in your browser</title>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <link rel="stylesheet" href="panel.css"/>
   <link rel="stylesheet" href="web.css"/>
@@ -29,10 +43,17 @@
           <p class="web-drop-formats"><code>.har</code> <code>.saz</code> <code>trace.zip</code></p>
           <div class="web-drop-actions">
             <button type="button" id="webChoose" class="web-primary" data-web="choose">Choose a file</button>
+            <button type="button" id="webSample" class="web-quiet" data-web="sample">Try a sample capture</button>
             <button type="button" id="webSkip" class="web-quiet" data-web="skip">Open the empty viewer</button>
           </div>
+          <p class="web-small web-drop-note" data-web="sampleNote">The sample is a made-up checkout session: a slow request, a failed order and an expired token. It ships with this page; nothing is downloaded.</p>
           <p id="webNotice" class="web-notice" role="alert" hidden></p>
         </div>
+        <p class="web-store-line">
+          <span data-web="storeLine">To record live traffic, install the DevTools extension:</span>
+          <a href="https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo" target="_blank" rel="noopener noreferrer" data-web="storeNameChrome">Chrome Web Store</a>
+          <a href="https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal" target="_blank" rel="noopener noreferrer" data-web="storeNameEdge">Edge Add-ons</a>
+        </p>
       </section>
       <section class="web-evidence" aria-labelledby="webEvidenceTitle">
         <h2 id="webEvidenceTitle" data-web="evidenceTitle">What a sanitized export looks like</h2>
@@ -71,6 +92,23 @@ x-request-id: 7b1e-44c0</code></pre>
           </div>
         </dl>
       </section>
+      <section class="web-guides" aria-labelledby="webGuidesTitle">
+        <h2 id="webGuidesTitle" data-web="guidesTitle">Guides by task</h2>
+        <dl>
+          <div>
+            <dt><a href="har-viewer.html" data-web-page="har-viewer" data-web="guideHarViewerTitle">HAR viewer</a></dt>
+            <dd data-web="guideHarViewer">Open a HAR saved from browser DevTools and find the request that failed.</dd>
+          </div>
+          <div>
+            <dt><a href="har-sanitizer.html" data-web-page="har-sanitizer" data-web="guideHarSanitizerTitle">HAR sanitizer</a></dt>
+            <dd data-web="guideHarSanitizer">Redact tokens, cookies and query values before a HAR goes into a ticket.</dd>
+          </div>
+          <div>
+            <dt><a href="saz-viewer.html" data-web-page="saz-viewer" data-web="guideSazViewerTitle">SAZ viewer</a></dt>
+            <dd data-web="guideSazViewer">Read a Fiddler session archive in the browser, without Fiddler.</dd>
+          </div>
+        </dl>
+      </section>
       <section class="web-privacy" aria-labelledby="webPrivacyTitle">
         <h2 id="webPrivacyTitle" data-web="privacyTitle">What leaves your browser</h2>
         <p data-web="privacyBody">Nothing from your file. This page is a set of static files with no code that sends data, and its content security policy makes the browser refuse fetch, XHR, WebSocket, beacon and form requests from the page, and scripts, styles or images from any other site. The only outgoing links are ones you choose to open, and they carry nothing from your file. There are no analytics, advertising, cookies or accounts. Preferences such as theme and language are kept in this browser's local storage; the capture itself is held in memory and is gone when you close the tab.</p>
@@ -79,9 +117,24 @@ x-request-id: 7b1e-44c0</code></pre>
       <section class="web-extension" aria-labelledby="webExtTitle">
         <h2 id="webExtTitle" data-web="extTitle">Recording live traffic</h2>
         <p data-web="extBody">This page opens saved captures only. To record requests as they happen, install Network+ for DevTools, the same workbench as a panel in Chrome and Edge DevTools.</p>
+        <p class="web-store-actions">
+          <a class="web-button web-quiet" href="https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo" target="_blank" rel="noopener noreferrer" data-web="storeChrome">Get it on the Chrome Web Store</a>
+          <a class="web-button web-quiet" href="https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal" target="_blank" rel="noopener noreferrer" data-web="storeEdge">Get it on Edge Add-ons</a>
+        </p>
+      </section>
+      <section class="web-team" aria-labelledby="webTeamTitle">
+        <h2 id="webTeamTitle" data-web="teamTitle">For support desks</h2>
+        <p data-web="teamBody">An edition for support desks is under consideration. It does not exist yet. If your team would use it, you can say so.</p>
         <p class="web-links">
-          <a href="https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo" target="_blank" rel="noopener noreferrer">Chrome Web Store</a>
-          <a href="https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal" target="_blank" rel="noopener noreferrer">Edge Add-ons</a>
+          <a href="team.html" data-web-page="team" data-web="teamLink">About the team edition</a>
+        </p>
+      </section>
+      <section class="web-support" aria-labelledby="webSupportTitle">
+        <h2 id="webSupportTitle" data-web="supportTitle">Support Network+</h2>
+        <p data-web="supportBody">Every feature of Network+ is free, with or without a contribution. If it has been useful to you, you can support its development through GitHub Sponsors or Gumroad Coffee. Any payment is handled on those sites.</p>
+        <p class="web-links">
+          <a href="https://github.com/sponsors/himiyosh" target="_blank" rel="noopener noreferrer" data-web="supportSponsors">GitHub Sponsors</a>
+          <a href="https://himiyosh.gumroad.com/coffee" target="_blank" rel="noopener noreferrer" data-web="supportGumroad">Gumroad Coffee</a>
         </p>
       </section>
     </main>
@@ -611,6 +664,7 @@ x-request-id: 7b1e-44c0</code></pre>
   <script src="diagnostics.js"></script>
   <script src="panel.js"></script>
   <script src="trace-import.js"></script>
+  <script src="sample-capture.js"></script>
   <script src="web-app.js"></script>
 </body>
 </html>
