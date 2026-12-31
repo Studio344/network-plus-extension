@@ -168,7 +168,18 @@ declare namespace NetworkPlus {
   interface SearchMemo {
     /** The scope and options the answers hold for. */
     contextKey: string;
-    rows: Map<RequestRow, SearchMemoEntry>;
+    /** The keywords the bits of an entry stand for. */
+    queries: string[];
+    rows: SearchMemoRows;
+  }
+
+  /** The entries of a memo by row: see createRowTable. */
+  interface SearchMemoRows {
+    readonly size: number;
+    get(row: RequestRow): SearchMemoEntry | undefined;
+    set(row: RequestRow, entry: SearchMemoEntry): void;
+    delete(row: RequestRow): boolean;
+    keys(): IterableIterator<RequestRow>;
   }
 
   /** What createSearchMatcher returns. */
@@ -180,9 +191,31 @@ declare namespace NetworkPlus {
   }
 
   interface SearchMemoEntry {
+    row: RequestRow;
     /** The searched values, to tell whether the row changed. */
-    fields: unknown[];
-    results: Map<string, boolean>;
+    fields: SearchedRowFields;
+    /** One bit per keyword: whether its answer is known, and whether it was a match. */
+    known: number;
+    hits: number;
+  }
+
+  /** The values of a row that a search reads: see readSearchedRowFields. */
+  interface SearchedRowFields {
+    url: unknown;
+    domain: unknown;
+    path: unknown;
+    method: unknown;
+    status: unknown;
+    type: unknown;
+    failureReason: unknown;
+    post: unknown;
+    postText: unknown;
+    requestHeaders: unknown;
+    responseHeaders: unknown;
+    contentState: unknown;
+    contentEncoding: unknown;
+    content: unknown;
+    contentText: unknown;
   }
 
   /** Why a response body was not searched, as the end of its explanation's key. */
@@ -201,6 +234,8 @@ declare namespace NetworkPlus {
     key: string;
     controller: AbortController;
     running: boolean;
+    /** Settles when the read that is running ends, however it ends. */
+    done?: Promise<void> | null;
     attempted: RowMarks;
     searched: RowMarks;
     /** The indexes of the keywords found in each body. */

@@ -558,7 +558,7 @@ browserTest(
       window.__bodies = { located: 0, parsed: 0 };
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (message, ...rest) {
-        for (let entry = 0; message?.file && entry < message.ranges.length; entry += 1) {
+        for (let entry = 0; message?.file && entry < message.ranges.length / 2; entry += 1) {
           window.__bodies[message.bodies?.[entry * 3 + 2] ? 'located' : 'parsed'] += 1;
         }
         return post.call(this, message, ...rest);

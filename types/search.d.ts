@@ -36,7 +36,8 @@ declare namespace NetworkPlus {
   /** HAR entries to search in one read of their file: see scanArchive in payload-search.js. */
   interface ArchiveSearchRequest {
     file: Blob;
-    ranges: ByteRange[];
+    /** The first byte and the end of each entry. */
+    ranges: Float64Array;
     rules: ArchiveSearchRule[];
     /** Offset, length and kind of the response text of each entry. */
     bodies: Uint32Array | null;

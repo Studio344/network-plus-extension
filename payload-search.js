@@ -132,6 +132,8 @@ const BODY_VERBATIM = 1;
 // its content object, because decoding it needs the row's charset. Null asks
 // the panel to read row by row.
 //
+// ranges holds two numbers per entry: its first byte and its end.
+//
 // bodies holds three numbers per entry for the bodies the import located: the
 // offset of the opening quote inside the entry, the length of the string with
 // its quotes, and its kind. Such a body is searched in the bytes of the file,
@@ -142,31 +144,34 @@ const BODY_VERBATIM = 1;
 // do the bytes. A find in a verbatim body is a match of an exact rule; every
 // other find is checked against the decoded text, which also answers the
 // rules without a needle.
-/** @param {{ data: NetworkPlus.ArchiveSearchRequest }} event */
-async function scanArchive({ data }) {
-  const { file, ranges, rules, bodies } = data;
+/**
+ * @param {NetworkPlus.ArchiveSearchRequest} data
+ * @param {Promise<ArrayBuffer>} reading the bytes from the first entry to the end of the last
+ */
+async function scanArchive({ ranges, rules, bodies }, reading) {
   let results;
   try {
-    const start = ranges[0][0];
-    const bytes = new Uint8Array(await file.slice(start, ranges[ranges.length - 1][1]).arrayBuffer());
+    const count = ranges.length / 2;
+    const start = ranges[0];
+    const bytes = new Uint8Array(await reading);
     const decoder = new TextDecoder();
     const regexes = rules.map(({ source, flags }) => new RegExp(source, flags));
     /** @type {NetworkPlus.ArchiveSearchAnswer[]} */
-    const answers = new Array(ranges.length).fill(0);
+    const answers = new Array(count).fill(0);
     const mark = (/** @type {number} */ entry, /** @type {number} */ rule) => {
       if (answers[entry] === 0) answers[entry] = new Array(rules.length).fill(false);
       /** @type {boolean[]} */ (answers[entry])[rule] = true;
     };
     /** @type {number[]} */
     const located = [];
-    for (let entry = 0; bodies && entry < ranges.length; entry += 1) {
+    for (let entry = 0; bodies && entry < count; entry += 1) {
       if (bodies[entry * 3 + 2]) located.push(entry);
     }
     if (bodies && located.length) {
       // A body that starts with U+FEFF keeps it, as it does inside its entry.
       const bodyDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
       // The text of a body lies between these two places of the read.
-      const from = (/** @type {number} */ entry) => ranges[entry][0] - start + bodies[entry * 3] + 1;
+      const from = (/** @type {number} */ entry) => ranges[entry * 2] - start + bodies[entry * 3] + 1;
       const to = (/** @type {number} */ entry) => from(entry) + bodies[entry * 3 + 1] - 2;
       // A place that does not lie between two quotes is not a body: the catch
       // below then leaves every entry of the read to be searched alone.
@@ -217,12 +222,11 @@ async function scanArchive({ data }) {
         }
       });
     }
-    for (let entry = 0; entry < ranges.length; entry += 1) {
+    for (let entry = 0; entry < count; entry += 1) {
       if (bodies && bodies[entry * 3 + 2]) continue;
-      const [first, last] = ranges[entry];
       // The panel has read this entry before, so it has a response.
       const parsed = /** @type {{ response: { content?: Record<string, unknown> | null } }} */ (
-        JSON.parse(decoder.decode(bytes.subarray(first - start, last - start)))
+        JSON.parse(decoder.decode(bytes.subarray(ranges[entry * 2] - start, ranges[entry * 2 + 1] - start)))
       );
       const content = parsed.response.content;
       const text = content?.text;
@@ -245,6 +249,25 @@ async function scanArchive({ data }) {
 const payloadSearch = Object.freeze({ splitWsJsonRecord, decodeWsJsonDisplayEscapes });
 if (typeof module !== 'undefined' && module.exports) module.exports = payloadSearch;
 else if (typeof document === 'undefined') {
-  self.onmessage = (event) => (event.data.file ? scanArchive(event) : scanPayload(event));
+  // Answers go back in the order of the questions, which can come while the
+  // file is read for an earlier one. The next read then runs beside its scan.
+  let turn = Promise.resolve();
+  let queued = 0;
+  self.onmessage = (event) => {
+    const { data } = event;
+    if (!data.file && !queued) {
+      scanPayload(event);
+      return;
+    }
+    queued += 1;
+    /** @type {Promise<ArrayBuffer> | null} */
+    const reading = data.file ? data.file.slice(data.ranges[0], data.ranges[data.ranges.length - 1]).arrayBuffer() : null;
+    // scanArchive reports a failed read when its turn comes.
+    reading?.catch(() => {});
+    turn = turn.then(() => (reading ? scanArchive(data, reading) : scanPayload(event)))
+      // The panel hears of a scan that throws through the worker's error event.
+      .catch((error) => { setTimeout(() => { throw error; }); })
+      .then(() => { queued -= 1; });
+  };
 }
 else globalThis.NetworkPlusPayloadSearch = payloadSearch;
