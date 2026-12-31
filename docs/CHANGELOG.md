@@ -2,7 +2,7 @@
 
 All notable changes to Network+ for DevTools. Versions follow [Semantic Versioning](https://semver.org/); `version` is bumped once per release rather than per commit. Published builds are listed under [GitHub Releases](https://github.com/Studio344/network-plus-extension/releases).
 
-## Unreleased
+## v1.26.0 - 2026-12-31
 
 - ⚡ **Search in a large import** — Search across a very large imported HAR finishes about 30% sooner: the import notes where each body lies, so the search reads those bytes directly.
 - ✨ **Sign-in flow causes** — The diagnosis names a sign-in or token request that the identity provider refused (OAuth, OpenID Connect, SAML), a missing scope, and a request for a stronger sign-in.
