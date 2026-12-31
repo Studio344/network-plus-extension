@@ -151,6 +151,32 @@
   // password, and the app then starts that flow.
   const EXPECTED_DENIAL_PATTERN = /^AADB2C90118\b/;
   const LONG_POLL_PATTERN = /long-?poll|\/(?:poll|polling|comet|signalr|subscribe|events)(?:[/.?]|$)/i;
+  // A feed of news and a word for waiting: the server holds such an answer until
+  // there is something to tell. A list of the same news is no such address, and
+  // an answer that came sooner than a server usually holds one was slow.
+  const HELD_ANSWER_PATTERN = /\/(?:notifications?|messages?|updates?|changes|jobs?|tasks?|queues?)\/(?:next|wait|listen|watch)\/?$|\/(?:_changes|getupdates)\/?$/i;
+  const HELD_ANSWER_MS = 20 * 1000;
+  // A duration that the client wrote into the query, such as wait=60s,
+  // timeout=30 or timeout=30000.
+  const DURATION_PATTERN = /^(\d{1,7})(ms|s|m)?$/;
+  const DURATION_UNITS_MS = { ms: 1, s: 1000, m: 60 * 1000 };
+  // Without a unit a number from here on is read as milliseconds.
+  const BARE_MILLISECONDS_FROM = 1000;
+  // Requests in a row that a page keeps open one at a time, and how much their
+  // times and the gaps between them may differ.
+  const POLL_CHAIN_LENGTH = 3;
+  const POLL_CHAIN_GAP_MS = 1000;
+  const POLL_CHAIN_SPREAD = 0.02;
+  // An address that answers who is signed in.
+  const IDENTITY_PATH_PATTERN = /\/(?:me|user|whoami|userinfo|current[-_]?user|session)\/?$|\/(?:users?|accounts?|sessions?|auth)\/(?:current|self|status)\/?$/i;
+  const CREDENTIAL_HEADERS = ['authorization', 'x-auth-token', 'x-access-token', 'x-api-key'];
+  // Where frameworks and sign-in proxies take the answer of an identity
+  // provider. A callback of another kind, such as a payment, is none.
+  const SIGN_IN_CALLBACK_PATTERN = /\/signin-[\w-]+\/?$|\/(?:auth|oauth2?|oidc|sso|login|signin|authorization-code)\/(?:[\w.-]+\/){0,2}(?:callback|code|idpresponse)(?:\/[\w.-]+)?\/?$|^\/callback\/?$/i;
+  // How an app itself answers a sign-in result it cannot use. A status of a
+  // gateway has a cause of its own.
+  const CALLBACK_FAILURE_STATUSES = new Set([400, 401, 403, 500]);
+  const REDACTED_VALUE = '[REDACTED]';
   // Schemes a browser answers by itself after a 401 or 407 asked for them. A
   // redacted challenge may be one, so it counts.
   const HANDSHAKE_SCHEME_PATTERN = /(?:^|,\s*)(?:basic|digest)\b|\b(?:negotiate|ntlm|redacted)\b/i;
@@ -235,6 +261,53 @@
       /(?:^|[,;]\s*)wait\s*=\s*\d|\bredacted\b/i.test(getHeader(row.requestHeaders, 'prefer'));
   }
 
+  // Whether the client asked for an answer that is held this long. "wait" says
+  // so by itself. "timeout" may also limit a slow query, so it counts only when
+  // the answer came at that limit: a query that runs out of time fails instead.
+  function asksForHeldAnswer(url, wait) {
+    return ['wait', 'timeout'].some((name) => {
+      const value = url.searchParams.get(name) || '';
+      if (value === REDACTED_VALUE) return wait >= HELD_ANSWER_MS;
+      const [, amount, unit] = DURATION_PATTERN.exec(value) || [];
+      if (!amount) return false;
+      const limit = Number(amount) * DURATION_UNITS_MS[unit || (Number(amount) < BARE_MILLISECONDS_FROM ? 's' : 'ms')];
+      return wait <= limit * 1.1 && (name === 'wait' || wait >= limit * 0.9);
+    });
+  }
+
+  // Whether the request is one of several that follow each other without a
+  // pause and all take almost the same time. The times of a slow server vary;
+  // one that holds its answers up to a limit keeps to it. Only GET counts, as
+  // a page also sends slow work one after the other.
+  function isInPollChain(row, context) {
+    if (row.method !== 'GET') return false;
+    const alike = context.getEndpointRows(row).filter((other) =>
+      getStatus(other) === getStatus(row) && Math.abs(other.duration - row.duration) <= row.duration * POLL_CHAIN_SPREAD);
+    const follows = (from, to) => {
+      const gap = getDelay(from, to) - from.duration;
+      return gap >= 0 && gap <= POLL_CHAIN_GAP_MS;
+    };
+    const count = (isNext) => {
+      let found = 0;
+      for (let current = row; current && found < POLL_CHAIN_LENGTH; found += 1) {
+        const from = current;
+        current = alike.find((other) => isNext(from, other));
+      }
+      return found;
+    };
+    // Both counts hold the request itself.
+    const length = count(follows) + count((from, other) => follows(other, from)) - 1;
+    return length >= POLL_CHAIN_LENGTH;
+  }
+
+  // Whether a server held a finished answer until it had news.
+  function isHeldAnswer(row, wait, context) {
+    const url = parseUrl(row.url);
+    if (!url) return false;
+    if (asksForHeldAnswer(url, wait)) return true;
+    return wait >= HELD_ANSWER_MS && (HELD_ANSWER_PATTERN.test(url.pathname) || isInPollChain(row, context));
+  }
+
   function isSignInUrl(url) {
     const host = url.hostname.toLowerCase();
     return SIGN_IN_HOSTS.has(host) || SIGN_IN_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)) ||
@@ -256,10 +329,11 @@
   }
 
   // The error an authorization server wrote into a query, a fragment or a form.
+  // A sanitized capture still shows that there was one, but not which.
   function readFlowError(text) {
     const params = new URLSearchParams(text.replace(/^[?#]/, ''));
     const error = params.get('error') || '';
-    if (!FLOW_ERRORS.has(error) || params.has('code') || EXPECTED_DENIAL_PATTERN.test(params.get('error_description') || '')) return '';
+    if ((!FLOW_ERRORS.has(error) && error !== REDACTED_VALUE) || params.has('code') || EXPECTED_DENIAL_PATTERN.test(params.get('error_description') || '')) return '';
     return params.has('state') || params.has('error_description') ? error : '';
   }
 
@@ -290,7 +364,9 @@
   // words in its own addresses and forms, so the error counts only where it
   // comes from a sign-in page: in the redirect that leaves that page, in the
   // request such a redirect led to, and in the form that such a page posted
-  // (the form_post response mode).
+  // (the form_post response mode). A capture may start after that redirect. The
+  // error then counts at an address made for sign-in results, when the app
+  // could not use what it got.
   function getFlowError(row, context) {
     const source = parseUrl(row.url);
     if (!source) return null;
@@ -298,6 +374,7 @@
     if (returned) return { error: returned, host: source.host };
     const arrived = readFlowError(source.search);
     if (arrived) {
+      if (SIGN_IN_CALLBACK_PATTERN.test(source.pathname) && CALLBACK_FAILURE_STATUSES.has(getStatus(row))) return { error: arrived, host: source.host };
       const sent = context.getRows().some((other) => {
         const from = other && other !== row ? parseUrl(other.url) : null;
         const { error, target } = from ? getReturnedFlowError(other, from) : { error: '' };
@@ -314,6 +391,11 @@
     const host = url.hostname.toLowerCase();
     return TOKEN_PATH_PATTERN.test(url.pathname) ||
       (/\/token$/i.test(url.pathname) && (TOKEN_HOSTS.has(host) || SIGN_IN_HOSTS.has(host)));
+  }
+
+  function isAcceptedSignIn(row) {
+    const url = row.method === 'POST' && getStatus(row) >= 200 && getStatus(row) < 400 ? parseUrl(row.url) : null;
+    return Boolean(url) && !SIGN_OUT_PATH_PATTERN.test(url.pathname) && (isSignInUrl(url) || isTokenRequest(row, url));
   }
 
   // Whether a refused token request asked for a token once. A device or a
@@ -353,6 +435,8 @@
   // a diagnosis that needs one row alone costs nothing extra.
   function createDiagnosticContext(rows) {
     let index = null;
+    let signIns = null;
+    let signOuts = null;
     return {
       getEndpointRows(row, method) {
         if (!index) {
@@ -369,6 +453,18 @@
       getRows() {
         return Array.isArray(rows) ? rows : [];
       },
+      // Redirects to a sign-in page, and sign-ins that were sent and accepted.
+      getSignIns() {
+        if (!signIns) signIns = this.getRows().filter((row) => row && (getSignInTarget(row) || isAcceptedSignIn(row)));
+        return signIns;
+      },
+      getSignOuts() {
+        if (!signOuts) signOuts = this.getRows().filter((row) => {
+          const url = row ? parseUrl(row.url) : null;
+          return Boolean(url) && SIGN_OUT_PATH_PATTERN.test(url.pathname);
+        });
+        return signOuts;
+      },
     };
   }
 
@@ -380,9 +476,9 @@
 
   // Whether one request came soon after another. Requests of the same
   // millisecond, and sessions without timers, are told apart by their order.
-  function isSoonAfter(from, to) {
+  function isSoonAfter(from, to, windowMs = HANDSHAKE_WINDOW_MS) {
     const delay = getDelay(from, to);
-    return Number.isNaN(delay) || delay === 0 ? to.id > from.id : delay > 0 && delay <= HANDSHAKE_WINDOW_MS;
+    return Number.isNaN(delay) || delay === 0 ? to.id > from.id : delay > 0 && delay <= windowMs;
   }
 
   // Windows authentication answers 401 once or twice before it succeeds, and
@@ -399,6 +495,24 @@
       const answer = getStatus(other);
       return other !== row && (proxy ? answer && answer !== 407 : answer >= 200 && answer < 400) && isSoonAfter(row, other);
     });
+  }
+
+  // A page asks who is signed in, and 401 is how many servers say "nobody". It
+  // is a failure only when something shows that a user was expected: a
+  // challenge, a credential that was sent (a cookie is none, since visitors
+  // have cookies too), a redirect to a sign-in page at that time, or a session
+  // that began before and that no sign-out ended. A session may last for hours,
+  // so its age does not matter.
+  function isSessionProbe(row, context) {
+    const url = parseUrl(row.url);
+    if (!url || !['GET', 'HEAD'].includes(row.method) || !IDENTITY_PATH_PATTERN.test(url.pathname)) return false;
+    if (row.resourceType === 'document' || getHeader(row.requestHeaders, 'sec-fetch-dest') === 'document') return false;
+    if (getHeaders(row.responseHeaders, 'www-authenticate').length || CREDENTIAL_HEADERS.some((name) => getHeader(row.requestHeaders, name))) return false;
+    const isBefore = (from, to) => isSoonAfter(from, to, Infinity);
+    const hadSession = (other) => isBefore(other, row) &&
+      !context.getSignOuts().some((signOut) => isBefore(other, signOut) && isBefore(signOut, row));
+    return !context.getEndpointRows(row).some((other) => getStatus(other) >= 200 && getStatus(other) < 300 && hadSession(other)) &&
+      !context.getSignIns().some((other) => (getSignInTarget(other) ? !(Math.abs(getDelay(other, row)) > LOOP_WINDOW_MS) : hadSession(other)));
   }
 
   // Browsers fail a request whose preflight was refused, and record no status
@@ -525,7 +639,11 @@
     // What the identity provider told the app comes before the answer of the
     // app, which is a consequence of it.
     const flow = getFlowError(row, context);
-    if (flow) {
+    if (flow && flow.error === REDACTED_VALUE) {
+      // The provider sent an error that can no longer be read, so the failure
+      // that follows it is not the cause, and the cause cannot be named.
+      if (CALLBACK_FAILURE_STATUSES.has(status)) return null;
+    } else if (flow) {
       return finding(flow.error === DENIED_FLOW_ERROR ? 'auth-flow-denied' : 'auth-flow-error', 'auth', LIKELY, { status, host: flow.host });
     }
     const url = parseUrl(row.url);
@@ -554,7 +672,7 @@
     }
     if (status === 403) return finding('access-denied', 'auth', POSSIBLE, { status });
     if (status === 401) {
-      return isAuthenticationHandshake(row, status, context) ? null : finding('auth-required', 'auth', LIKELY, { status });
+      return isAuthenticationHandshake(row, status, context) || isSessionProbe(row, context) ? null : finding('auth-required', 'auth', LIKELY, { status });
     }
     const target = getSignInTarget(row);
     if (!target) return null;
@@ -565,7 +683,7 @@
     return finding('auth-redirect', 'auth', POSSIBLE, evidence);
   }
 
-  function diagnoseDelay(row, status) {
+  function diagnoseDelay(row, status, context) {
     if (row.servedFrom || isLongLived(row)) return [];
     const findings = [];
     const add = (id, durationMs) => findings.push(finding(id, 'performance', LIKELY, { durationMs }));
@@ -576,7 +694,7 @@
     if (connect >= SLOW_CONNECT_MS) add('slow-connect', connect);
     // An unknown duration is stored as 0, which any wait would exceed. Without
     // a status no answer arrived, so the wait does not show a slow one.
-    if (status && !row._overviewUnknownDuration && wait >= SLOW_SERVER_MS && wait >= row.duration * WAIT_SHARE) add('slow-server', wait);
+    if (status && !row._overviewUnknownDuration && wait >= SLOW_SERVER_MS && wait >= row.duration * WAIT_SHARE && !isHeldAnswer(row, wait, context)) add('slow-server', wait);
     return findings;
   }
 
@@ -590,7 +708,7 @@
       return failure ? [failure] : [];
     }
     const failure = diagnoseStatus(row, status, context);
-    return failure ? [failure] : diagnoseDelay(row, status);
+    return failure ? [failure] : diagnoseDelay(row, status, context);
   }
 
   publish(Object.freeze({ DIAGNOSIS_IDS, createDiagnosticContext, diagnoseRequest }));

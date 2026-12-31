@@ -11,6 +11,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - ✨ **Network+ Web guides and sample** — Add HAR viewer, HAR sanitizer and SAZ viewer pages in English and Japanese, a built-in sample capture, and store links beside the drop area.
 - ✨ **Team edition interest** — Network+ Web has a page about a team edition for support desks that is only under consideration, with a public GitHub form to register interest.
 - 📝 **Support links** — Network+ Web and the store listing drafts now link to GitHub Sponsors and Gumroad Coffee, and say that every feature is free.
+- 🐛 **Fewer wrong causes** — The diagnosis no longer names a sign-in check by a signed-out visitor or an answer held on purpose, and names the sign-in error behind a failed callback.
 
 ## v1.25.0 - 2026-12-30
 
