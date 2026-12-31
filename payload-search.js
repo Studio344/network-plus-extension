@@ -121,26 +121,121 @@ function scanPayload({ data }) {
   self.postMessage(results);
 }
 
+// A body the import found in the file: the bytes between its quotes are the
+// text itself (BODY_VERBATIM) or hold the plain escapes of JSON.stringify
+// (BODY_ESCAPED). Zero stands for a body that was not located.
+const BODY_VERBATIM = 1;
+
 // Searches the response bodies of HAR entries the panel has already validated,
-// reading their byte ranges in one go. Each entry gets one hit flag per rule;
-// a body that is encoded or absent comes back as its content object, because
-// decoding it needs the row's charset. Null asks the panel to read row by row.
+// reading their byte ranges in one go. Each entry gets one hit flag per rule,
+// or 0 when no rule matched; a body that is encoded or absent comes back as
+// its content object, because decoding it needs the row's charset. Null asks
+// the panel to read row by row.
+//
+// bodies holds three numbers per entry for the bodies the import located: the
+// offset of the opening quote inside the entry, the length of the string with
+// its quotes, and its kind. Such a body is searched in the bytes of the file,
+// without parsing its entry. A rule with a needle is looked for in the whole
+// read at once: the needle is printable ASCII without a quote or a backslash,
+// so it cannot reach across the quotes around a body, each of its characters
+// stands for itself in the file, and wherever the decoded text holds it, so
+// do the bytes. A find in a verbatim body is a match of an exact rule; every
+// other find is checked against the decoded text, which also answers the
+// rules without a needle.
+/** @param {{ data: NetworkPlus.ArchiveSearchRequest }} event */
 async function scanArchive({ data }) {
-  const { file, ranges, rules } = data;
+  const { file, ranges, rules, bodies } = data;
   let results;
   try {
     const start = ranges[0][0];
     const bytes = new Uint8Array(await file.slice(start, ranges[ranges.length - 1][1]).arrayBuffer());
     const decoder = new TextDecoder();
     const regexes = rules.map(({ source, flags }) => new RegExp(source, flags));
-    results = ranges.map(([from, to]) => {
-      const content = JSON.parse(decoder.decode(bytes.subarray(from - start, to - start))).response.content;
-      if (typeof content?.text !== 'string' || content.encoding === 'base64') return content || {};
-      return regexes.map((regex) => {
-        regex.lastIndex = 0;
-        return regex.test(content.text);
+    /** @type {NetworkPlus.ArchiveSearchAnswer[]} */
+    const answers = new Array(ranges.length).fill(0);
+    const mark = (/** @type {number} */ entry, /** @type {number} */ rule) => {
+      if (answers[entry] === 0) answers[entry] = new Array(rules.length).fill(false);
+      /** @type {boolean[]} */ (answers[entry])[rule] = true;
+    };
+    /** @type {number[]} */
+    const located = [];
+    for (let entry = 0; bodies && entry < ranges.length; entry += 1) {
+      if (bodies[entry * 3 + 2]) located.push(entry);
+    }
+    if (bodies && located.length) {
+      // A body that starts with U+FEFF keeps it, as it does inside its entry.
+      const bodyDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+      // The text of a body lies between these two places of the read.
+      const from = (/** @type {number} */ entry) => ranges[entry][0] - start + bodies[entry * 3] + 1;
+      const to = (/** @type {number} */ entry) => from(entry) + bodies[entry * 3 + 1] - 2;
+      // A place that does not lie between two quotes is not a body: the catch
+      // below then leaves every entry of the read to be searched alone.
+      for (const entry of located) {
+        if (bytes[from(entry) - 1] !== 34 || bytes[to(entry)] !== 34) throw new Error('body position');
+      }
+      /** @type {Map<number, string>} */
+      const texts = new Map();
+      const matches = (/** @type {number} */ entry, /** @type {number} */ rule) => {
+        let text = texts.get(entry);
+        if (text === undefined) {
+          text = bodies[entry * 3 + 2] === BODY_VERBATIM
+            ? bodyDecoder.decode(bytes.subarray(from(entry), to(entry)))
+            : /** @type {string} */ (JSON.parse(bodyDecoder.decode(bytes.subarray(from(entry) - 1, to(entry) + 1))));
+          texts.set(entry, text);
+        }
+        regexes[rule].lastIndex = 0;
+        return regexes[rule].test(text);
+      };
+      // One character for each byte, so a place in it is a place in the read.
+      let raw = '';
+      rules.forEach(({ needle, flags, exact }, rule) => {
+        if (typeof needle !== 'string') {
+          for (const entry of located) {
+            if (matches(entry, rule)) mark(entry, rule);
+          }
+          return;
+        }
+        if (!raw) raw = new TextDecoder('latin1').decode(bytes);
+        const probe = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+        let next = 0;
+        probe.lastIndex = from(located[0]);
+        for (let found = probe.exec(raw); found; found = probe.exec(raw)) {
+          const end = found.index + needle.length;
+          while (next < located.length && to(located[next]) < end) next += 1;
+          if (next === located.length) break;
+          const entry = located[next];
+          if (found.index < from(entry)) {
+            // Between two bodies: the search goes on at the next one.
+            probe.lastIndex = from(entry);
+            continue;
+          }
+          if ((exact && bodies[entry * 3 + 2] === BODY_VERBATIM) || matches(entry, rule)) mark(entry, rule);
+          probe.lastIndex = to(entry);
+          next += 1;
+          // Nothing after the last body can count.
+          if (next === located.length) break;
+        }
       });
-    });
+    }
+    for (let entry = 0; entry < ranges.length; entry += 1) {
+      if (bodies && bodies[entry * 3 + 2]) continue;
+      const [first, last] = ranges[entry];
+      // The panel has read this entry before, so it has a response.
+      const parsed = /** @type {{ response: { content?: Record<string, unknown> | null } }} */ (
+        JSON.parse(decoder.decode(bytes.subarray(first - start, last - start)))
+      );
+      const content = parsed.response.content;
+      const text = content?.text;
+      if (typeof text !== 'string' || content?.encoding === 'base64') {
+        answers[entry] = content || {};
+        continue;
+      }
+      regexes.forEach((regex, rule) => {
+        regex.lastIndex = 0;
+        if (regex.test(text)) mark(entry, rule);
+      });
+    }
+    results = answers;
   } catch (_error) {
     results = null;
   }

@@ -137,6 +137,8 @@ interface Window {
   readonly fflate: NetworkPlus.Fflate;
   /** Set by web/trace-import.js on the web build. */
   readonly NetworkPlusTrace: NetworkPlus.TraceImportApi;
+  /** Set by web/sample-capture.js on the web build: a made-up capture a visitor can open without a file. */
+  NetworkPlusSample?: { readonly fileName: string; readonly har: unknown };
 }
 
 interface Navigator {

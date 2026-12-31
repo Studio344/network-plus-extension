@@ -341,6 +341,7 @@ function toHarEntry(request) {
     request: {
       method: request.method, url: request.url, httpVersion: 'HTTP/1.1', headers: listHeaders(request.requestHeaders),
       queryString: [], cookies: [], headersSize: -1, bodySize: 0,
+      ...(request.postData ? { postData: { mimeType: 'application/x-www-form-urlencoded', text: request.postData } } : {}),
     },
     response: {
       status: request.status, statusText: request.status ? request.statusText : '', httpVersion: 'HTTP/1.1',
@@ -390,7 +391,10 @@ function toSazSession(request) {
   const lines = (first, headers) => [first, ...Object.entries(headers).map(([name, value]) => name + ': ' + value), '', ''].join('\r\n');
   const host = request.method === 'CONNECT' ? request.url : new URL(request.url).host;
   return {
-    client: lines(request.method + ' ' + request.url + ' HTTP/1.1', { Host: host, ...request.requestHeaders }),
+    client: lines(request.method + ' ' + request.url + ' HTTP/1.1', {
+      Host: host, ...request.requestHeaders,
+      ...(request.postData ? { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': String(request.postData.length) } : {}),
+    }) + (request.postData || ''),
     server: lines('HTTP/1.1 ' + request.status + ' ' + request.statusText, { 'Content-Type': request.mimeType, 'Content-Length': '0', ...request.responseHeaders }),
     metadata: '<?xml version="1.0" encoding="utf-8"?>\r\n<Session SID="1" BitFlags="0">\r\n  <SessionTimers ' +
       Object.entries(timers).map(([name, value]) => name + '="' + value + '"').join(' ') + ' />\r\n  <SessionFlags />\r\n</Session>',
@@ -400,18 +404,28 @@ function toSazSession(request) {
 // A SAZ holds what crossed the proxy: no browser error code, no cache hit.
 const fitsSaz = (testCase) => testCase.requests.every((request) => !request.error && request.only !== 'har' && (request.status ?? 200) > 0);
 
-function listCases() {
-  return CASES.map((testCase) => ({ ...testCase, requests: testCase.requests.map(expand) }));
+function listCases(cases = CASES) {
+  return cases.map((testCase) => ({ ...testCase, requests: testCase.requests.map(expand) }));
 }
 
 const isOther = (cause) => typeof cause === 'string' && cause.startsWith('other:');
+
+// A finding that is true of the request and says less than its cause: the
+// rule for the cause reads a challenge or a body, and without that evidence
+// the rule for the bare status answers. It is neither a hit nor a false claim.
+const COARSER = {
+  'auth-step-up': ['auth-required'],
+  'auth-token-refused': ['auth-required'],
+  'auth-insufficient-scope': ['access-denied'],
+};
 
 /**
  * Judges the first finding of every labelled request.
  * `judged` is one item per labelled request: { name, rule, kind, cause, top, verdict }.
  * Verdicts: correct, silent (nothing is wrong and nothing was named), missed
- * (a cause exists and nothing was named), wrong-likely and wrong-possible (a
- * cause was named that is not the cause, or nothing is wrong at all).
+ * (a cause exists and nothing was named), coarser (see COARSER), wrong-likely
+ * and wrong-possible (a cause was named that is not the cause, or nothing is
+ * wrong at all).
  */
 function judge(testCase, findingsPerRequest) {
   return testCase.requests.flatMap((request, index) => {
@@ -420,6 +434,7 @@ function judge(testCase, findingsPerRequest) {
     let verdict;
     if (!top) verdict = request.cause === null ? 'silent' : 'missed';
     else if (top.id === request.cause || (request.also || []).includes(top.id)) verdict = 'correct';
+    else if ((COARSER[request.cause] || []).includes(top.id)) verdict = 'coarser';
     else verdict = top.confidence === 'likely' ? 'wrong-likely' : 'wrong-possible';
     return [{ name: testCase.name, rule: testCase.rule, kind: testCase.kind, cause: request.cause, top: top && top.id, verdict }];
   });
@@ -442,6 +457,7 @@ function score(judged) {
     unnameable: withCause.filter((item) => isOther(item.cause)).length,
     correct,
     missed: count('missed'),
+    coarser: count('coarser'),
     silent: count('silent'),
     wrongLikely: count('wrong-likely'),
     wrongPossible: count('wrong-possible'),
@@ -451,4 +467,7 @@ function score(judged) {
   };
 }
 
-module.exports = { CASES, listCases, toHarText, toSazSession, fitsSaz, judge, score };
+module.exports = {
+  CASES, APP, API, SIGN_IN, STATUS_TEXT, problem, normal, confusing, failed, preflight, challenge, corsRequest,
+  listCases, toHarEntry, toHarText, toSazSession, fitsSaz, judge, score,
+};

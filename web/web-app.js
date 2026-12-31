@@ -14,7 +14,13 @@
       lead: 'Network+ Web reads the capture inside this browser tab. Nothing is uploaded, and there is nothing to install or sign in to.',
       dropTitle: 'Drop a capture anywhere on this page',
       choose: 'Choose a file',
+      sample: 'Try a sample capture',
+      sampleNote:
+        'The sample is a made-up checkout session: a slow request, a failed order and an expired token. It ships with this page; nothing is downloaded.',
       skip: 'Open the empty viewer',
+      storeLine: 'To record live traffic, install the DevTools extension:',
+      storeNameChrome: 'Chrome Web Store',
+      storeNameEdge: 'Edge Add-ons',
       evidenceTitle: 'What a sanitized export looks like',
       evidenceBefore: 'In the capture you open',
       evidenceAfter: 'In the file you share',
@@ -30,6 +36,13 @@
       factShareTitle: 'Share it with secrets removed',
       factShare:
         'Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Plain-text, HTML and XML bodies are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.',
+      guidesTitle: 'Guides by task',
+      guideHarViewerTitle: 'HAR viewer',
+      guideHarViewer: 'Open a HAR saved from browser DevTools and find the request that failed.',
+      guideHarSanitizerTitle: 'HAR sanitizer',
+      guideHarSanitizer: 'Redact tokens, cookies and query values before a HAR goes into a ticket.',
+      guideSazViewerTitle: 'SAZ viewer',
+      guideSazViewer: 'Read a Fiddler session archive in the browser, without Fiddler.',
       privacyTitle: 'What leaves your browser',
       privacyBody:
         "Nothing from your file. This page is a set of static files with no code that sends data, and its content security policy makes the browser refuse fetch, XHR, WebSocket, beacon and form requests from the page, and scripts, styles or images from any other site. The only outgoing links are ones you choose to open, and they carry nothing from your file. There are no analytics, advertising, cookies or accounts. Preferences such as theme and language are kept in this browser's local storage; the capture itself is held in memory and is gone when you close the tab.",
@@ -38,6 +51,17 @@
       extTitle: 'Recording live traffic',
       extBody:
         'This page opens saved captures only. To record requests as they happen, install Network+ for DevTools, the same workbench as a panel in Chrome and Edge DevTools.',
+      storeChrome: 'Get it on the Chrome Web Store',
+      storeEdge: 'Get it on Edge Add-ons',
+      teamTitle: 'For support desks',
+      teamBody:
+        'An edition for support desks is under consideration. It does not exist yet. If your team would use it, you can say so.',
+      teamLink: 'About the team edition',
+      supportTitle: 'Support Network+',
+      supportBody:
+        'Every feature of Network+ is free, with or without a contribution. If it has been useful to you, you can support its development through GitHub Sponsors or Gumroad Coffee. Any payment is handled on those sites.',
+      supportSponsors: 'GitHub Sponsors',
+      supportGumroad: 'Gumroad Coffee',
       footPrivacy: 'Privacy notice',
       footSource: 'Source on GitHub',
       footIssue: 'Report a problem',
@@ -49,6 +73,7 @@
       errUnsupported: 'Network+ Web opens .har, .saz and Playwright trace .zip files. This file is none of those.',
       errOneFile: 'Only the first file was opened. Drop one capture at a time.',
       errBusy: 'Another file is still being opened.',
+      errSample: 'The sample could not be loaded. Reload the page and try again.',
       'errTrace.not-a-zip': 'This file is not a readable ZIP archive.',
       'errTrace.not-a-trace': 'This ZIP is not a Playwright trace: it has no network log.',
       'errTrace.no-requests': 'This Playwright trace has no recorded network requests.',
@@ -61,7 +86,13 @@
       lead: 'Network+ Web は、このブラウザーのタブの中でファイルを読み込みます。アップロードは行わず、インストールもサインインも不要です。',
       dropTitle: 'このページのどこにでもファイルをドロップできます',
       choose: 'ファイルを選ぶ',
+      sample: 'サンプルで試す',
+      sampleNote:
+        'サンプルは架空の購入手続きの記録で、遅い通信、失敗した注文、期限切れのトークンを含みます。このページに含まれており、ダウンロードは発生しません。',
       skip: '空のビューアーを開く',
+      storeLine: 'ライブ通信を記録するには、DevTools拡張機能をインストールしてください。',
+      storeNameChrome: 'Chrome ウェブストア',
+      storeNameEdge: 'Edge アドオン',
       evidenceTitle: 'サニタイズ済みでエクスポートするとこうなります',
       evidenceBefore: '開いた記録',
       evidenceAfter: '共有するファイル',
@@ -77,6 +108,13 @@
       factShareTitle: '秘密を伏せて共有する',
       factShare:
         'コピーとエクスポートはサニタイズ済みが既定です。トークン、APIキー、秘密鍵、カード番号、メールアドレスの形をした値と、Cookieの値、URLの認証情報、大半のクエリ値とヘッダー値を伏せます。プレーンテキスト・HTML・XMLの本文は含めません。リクエストID、リトライやレート制限のヘッダー、CORSヘッダーは残るので、不具合の調査は続けられます。',
+      guidesTitle: '用途別ガイド',
+      guideHarViewerTitle: 'HARビューアー',
+      guideHarViewer: 'ブラウザーのDevToolsで保存したHARを開き、失敗した通信を見つけます。',
+      guideHarSanitizerTitle: 'HARサニタイザー',
+      guideHarSanitizer: 'HARをチケットに添付する前に、トークン・Cookie・クエリ値を伏せます。',
+      guideSazViewerTitle: 'SAZビューアー',
+      guideSazViewer: 'Fiddlerのセッションアーカイブを、Fiddlerなしでブラウザーで読みます。',
       privacyTitle: 'ブラウザーの外に出るもの',
       privacyBody:
         '開いたファイルの内容は外に出ません。このページは静的ファイルだけでできており、データを送信するコードを含みません。コンテンツセキュリティポリシーにより、ページからの fetch・XHR・WebSocket・ビーコン・フォーム送信と、他サイトのスクリプト・スタイル・画像の読み込みをブラウザーが拒否します。外部へのリンクはあなたが選んだときだけ開き、ファイルの内容は含みません。アクセス解析、広告、Cookie、アカウントはありません。テーマや表示言語などの設定はこのブラウザーのローカルストレージに保存します。記録そのものはメモリー上にだけあり、タブを閉じると消えます。',
@@ -85,6 +123,17 @@
       extTitle: 'ライブ通信を記録するには',
       extBody:
         'このページで開けるのは保存済みの記録だけです。通信をその場で記録するには、同じ画面をChromeとEdgeのDevToolsで使える Network+ for DevTools をインストールしてください。',
+      storeChrome: 'Chrome ウェブストアで入手',
+      storeEdge: 'Edge アドオンで入手',
+      teamTitle: 'サポート窓口の方へ',
+      teamBody:
+        'サポート窓口向けのチーム版を検討しています。まだ提供していません。使ってみたいチームの声を集めています。',
+      teamLink: 'チーム版について',
+      supportTitle: 'Network+ を支援する',
+      supportBody:
+        'Network+ は全機能を無料で使えます。支援の有無で使える機能は変わりません。役に立ったと感じたら、GitHub Sponsors または Gumroad Coffee から開発を支援できます。支払いは各サイトで行われます。',
+      supportSponsors: 'GitHub Sponsors',
+      supportGumroad: 'Gumroad Coffee',
       footPrivacy: 'プライバシー通知',
       footSource: 'GitHubのソース',
       footIssue: '不具合を報告',
@@ -97,6 +146,7 @@
         'Network+ Web で開けるのは .har、.saz、Playwrightのトレース（.zip）です。このファイルはどれでもありません。',
       errOneFile: '最初の1件だけを開きました。記録は1件ずつドロップしてください。',
       errBusy: '別のファイルを開いている途中です。',
+      errSample: 'サンプルを読み込めませんでした。ページを再読み込みして、もう一度お試しください。',
       'errTrace.not-a-zip': 'このファイルはZIPとして読み込めません。',
       'errTrace.not-a-trace': 'このZIPはPlaywrightのトレースではありません（通信ログがありません）。',
       'errTrace.no-requests': 'このPlaywrightのトレースには通信の記録がありません。',
@@ -143,6 +193,10 @@
     });
     /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-web-aria]')).forEach((element) => {
       element.setAttribute('aria-label', text(/** @type {CopyKey} */ (element.dataset.webAria)));
+    });
+    // Each guide, and the team-edition page, has a page per language.
+    /** @type {NodeListOf<HTMLAnchorElement>} */ (document.querySelectorAll('a[data-web-page]')).forEach((link) => {
+      link.setAttribute('href', (language === 'ja' ? 'ja/' : '') + link.dataset.webPage + '.html');
     });
     for (const code of /** @type {Language[]} */ (Object.keys(langButtons))) {
       if (langButtons[code]) langButtons[code].setAttribute('aria-pressed', String(code === language));
@@ -319,6 +373,17 @@
     }
   }
 
+  // The sample takes the same path as a dropped file, so what a visitor sees
+  // is the real import, search and export.
+  function openSample() {
+    const sample = window.NetworkPlusSample;
+    if (!sample) {
+      showNotice('errSample');
+      return;
+    }
+    open([new File([JSON.stringify(sample.har)], sample.fileName, { type: 'application/json' })]);
+  }
+
   /**
    * @param {DragEvent} event
    * @returns {boolean}
@@ -393,6 +458,7 @@
   /** @type {HTMLElement} */ (document.getElementById('webChoose')).addEventListener('click', () => {
     if (!importFile.disabled) importFile.click();
   });
+  /** @type {HTMLElement} */ (document.getElementById('webSample')).addEventListener('click', openSample);
   /** @type {HTMLElement} */ (document.getElementById('webSkip')).addEventListener('click', showViewer);
   for (const code of /** @type {Language[]} */ (Object.keys(langButtons))) {
     if (langButtons[code]) langButtons[code].addEventListener('click', () => chooseLanguage(code));
@@ -415,4 +481,24 @@
   language = /^ja\b/i.test(root.lang || '') ? 'ja' : 'en';
   root.setAttribute('data-web-state', 'landing');
   render();
+
+  // Links from the guide pages: ?lang=ja keeps the language of the page the
+  // visitor came from, and ?sample=1 opens the sample straight away. Both wait
+  // for the load event, by which time the panel has wired its controls.
+  const query = new URLSearchParams(window.location.search);
+  const linkedLanguage = query.get('lang');
+  const linkedSample = query.get('sample') === '1';
+  const followLink = () => {
+    if (linkedLanguage === 'en' || linkedLanguage === 'ja') chooseLanguage(linkedLanguage);
+    // A link is followed once. Left in the address, it would undo a later
+    // language choice and reopen the sample on every reload.
+    if (query.has('lang') || query.has('sample')) {
+      query.delete('lang');
+      query.delete('sample');
+      window.history.replaceState(null, '', '?' + query.toString() + window.location.hash);
+    }
+    if (linkedSample) openSample();
+  };
+  if (document.readyState === 'complete') followLink();
+  else window.addEventListener('load', followLink, { once: true });
 })();

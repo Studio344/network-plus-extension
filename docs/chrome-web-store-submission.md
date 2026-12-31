@@ -1,6 +1,6 @@
 # Chrome Web Store submission dossier (en-US)
 
-Last reviewed: 2026-12-30
+Last reviewed: 2026-12-31
 
 ## Submission status and evidence boundary
 
@@ -8,17 +8,17 @@ This dossier is a repository-local recommendation for a future Chrome Web Store 
 
 ### Upload artifact
 
-- **Release candidate** — `v1.25.0` (cut 2026-12-30)
-- **ZIP** — `network-plus-extension-1.25.0.zip`
-- **Size** — `532258 bytes`
-- **SHA-256** — `400c63f16f1d2891894c761e9f88390db020a6354caf2daaf4e94c60bd1b4420`
-- **Download after publication** — https://github.com/Studio344/network-plus-extension/releases/download/v1.25.0/network-plus-extension-1.25.0.zip
+- **Release candidate** — `v1.26.0` (cut 2026-12-31)
+- **ZIP** — `network-plus-extension-1.26.0.zip`
+- **Size** — `541334 bytes`
+- **SHA-256** — `9045cb65d96577a894bc4818ca646c212e81e250c3780d6e7f693be78aa45eb3`
+- **Download after publication** — https://github.com/Studio344/network-plus-extension/releases/download/v1.26.0/network-plus-extension-1.26.0.zip
 
-Two `TZ=UTC npm run extension:package` builds produced identical bytes. The archive was built from reviewed commit `b3282d353c2655c57f7353544fd5d94b1232d1d6` with the version update applied. Public observation of the release is a post-merge step and is not claimed here. Verify the downloaded GitHub asset against this archive after publication. The digest is safe to publish and is useful for integrity checking, but it is not a publisher signature. Only upload after obtaining the ZIP from the trusted release route and comparing the complete digest.
+Two `TZ=UTC npm run extension:package` builds produced identical bytes. The archive was built from reviewed commit `65157d1e9ce638f5a18291e66f42479082e55a55` with the version update applied. Public observation of the release is a post-merge step and is not claimed here. Verify the downloaded GitHub asset against this archive after publication. The digest is safe to publish and is useful for integrity checking, but it is not a publisher signature. Only upload after obtaining the ZIP from the trusted release route and comparing the complete digest.
 
 ### Observed repository facts
 
-- The `manifest.json` identifies a Manifest V3 DevTools extension named `Network+ for DevTools`, version `1.25.0`, with one required permission (`storage`), optional scripting and per-origin access for user-initiated resend, packaged 16, 48, and 128 pixel PNG icons, and the extension-page CSP `script-src 'self'; object-src 'self'`.
+- The `manifest.json` identifies a Manifest V3 DevTools extension named `Network+ for DevTools`, version `1.26.0`, with one required permission (`storage`), optional scripting and per-origin access for user-initiated resend, packaged 16, 48, and 128 pixel PNG icons, and the extension-page CSP `script-src 'self'; object-src 'self'`.
 - The package guard allows only the seventeen audited runtime files and rejects remote resources, inline scripts, unexpected privileged manifest surfaces, and permission drift. The browser action opens a packaged launcher for the local offline workspace or live recording setup. The background service worker minimizes undocked DevTools when the pop-out opens. These operations require no additional permission, read no current-tab URLs or page data, and do not override New Tab.
 - The same runtime uses Chromium extension APIs without an Edge-only code path. Historical pre-v1.16.0 verification used Chrome 151: it loaded the manifest without extension errors, all 98 real-browser regression scenarios passed, and the Network+ DevTools panel was confirmed manually. This is not a new manual verification of the candidate release.
 
@@ -70,7 +70,7 @@ Captured traffic stays on your device. The extension runs from packaged code wit
 
 Choose Report a problem in the toolbar menu to open Google Forms. The link includes the selected display language and fills in the available Network+ version, browser and major version, and OS family. Describe what happened in one field and review the optional system details before sending. Captured traffic stays outside the report link.
 
-Every feature is free. Optional GitHub Sponsors and Gumroad Coffee links open in ordinary browser tabs. The destination site handles any payment.
+Every feature is free, with or without a contribution. If Network+ is useful to you, you can support its development through GitHub Sponsors (https://github.com/sponsors/himiyosh) or Gumroad Coffee (https://himiyosh.gumroad.com/coffee). Both links are optional and open in ordinary browser tabs. The destination site handles any payment.
 <!-- chrome-store-description:end -->
 
 Do not add unrelated search phrases to the description. Chrome Web Store metadata must describe the extension naturally and comply with the keyword-spam policy.
@@ -160,8 +160,8 @@ No account, credentials, subscription, remote service, or live customer traffic 
 
 The sections above describe a first submission. When a Chrome Web Store item already exists for this extension, the work is a package update against that item: the account prerequisites are already satisfied and no new item is created.
 
-- The `manifest.json` version must be strictly higher than the version the store currently carries. v1.25.0 is higher than v1.24.0; the operator must still confirm the current store version before upload, and the release workflow refuses to publish a version that already has a GitHub release, so a version cannot be silently reused.
-- After publication, upload `network-plus-extension-1.25.0.zip` obtained from the trusted release route as a new package on the existing item, and compare the complete 64-character SHA-256 recorded above against the downloaded file before submitting.
+- The `manifest.json` version must be strictly higher than the version the store currently carries. v1.26.0 is higher than v1.25.0; the operator must still confirm the current store version before upload, and the release workflow refuses to publish a version that already has a GitHub release, so a version cannot be silently reused.
+- After publication, upload `network-plus-extension-1.26.0.zip` obtained from the trusted release route as a new package on the existing item, and compare the complete 64-character SHA-256 recorded above against the downloaded file before submitting.
 - Re-check the listing text, screenshots, and privacy answers against this dossier. The listing is not versioned in the dashboard, so a stale screenshot or description stays live until it is replaced; the four 1280 x 800 screenshots in `docs/store-assets/` show the current inspector, timeline, WebSocket messages, and sanitized export using synthetic traffic. Compare the live detailed description with this dossier every release, since portal text remains unchanged until separately edited. The image swap itself is scripted: `npm run store:pages -- chrome` compares each listing image with `docs/store-assets/`, replaces only the ones that differ, and saves a draft, submitting nothing. It runs on the operator's machine, not in CI. The slot-by-slot procedure below remains the fallback when a console changes shape under it.
 - An update is a fresh review. Distribution and visibility settings carry over from the existing item unless the operator changes them, and the previously reviewed package stays live until the new one is approved.
 - Field labels and the navigation path for package updates must be confirmed in the live dashboard, which can change independently of this repository.

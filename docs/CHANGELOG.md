@@ -4,7 +4,17 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.25.0.
+- No changes have been recorded since v1.26.0.
+
+## v1.26.0 - 2026-12-31
+
+- ⚡ **Search in a large import** — Search across a very large imported HAR finishes about 30% sooner: the import notes where each body lies, so the search reads those bytes directly.
+- ✨ **Sign-in flow causes** — The diagnosis names a sign-in or token request that the identity provider refused (OAuth, OpenID Connect, SAML), a missing scope, and a request for a stronger sign-in.
+- ✨ **More named causes** — A request too large for the server (413, 414, 431), Firefox error codes in an imported HAR, and two more CORS blocks now get a likely cause.
+- 🐛 **Sign-in loop** — Repeated redirects to a sign-in page are called a loop only when a request also comes back from it.
+- ✨ **Network+ Web guides and sample** — Add HAR viewer, HAR sanitizer and SAZ viewer pages in English and Japanese, a built-in sample capture, and store links beside the drop area.
+- ✨ **Team edition interest** — Network+ Web has a page about a team edition for support desks that is only under consideration, with a public GitHub form to register interest.
+- 📝 **Support links** — Network+ Web and the store listing drafts now link to GitHub Sponsors and Gumroad Coffee, and say that every feature is free.
 
 ## v1.25.0 - 2026-12-30
 

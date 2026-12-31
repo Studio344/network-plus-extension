@@ -26,6 +26,7 @@ const TYPED_SCRIPTS = [
   'background.js',
   'devtools.js',
   'launcher.js',
+  'web/sample-capture.js',
   'web/trace-import.js',
   'web/web-app.js',
   'web/web-boot.js',

@@ -4448,6 +4448,85 @@ describe('scale trust helpers', () => {
       const matcher = np.createSearchMatcher(null, scope, options, queries);
       expect(queries.filter((query) => matcher.matches(row, query))).toEqual(['q3', 'q4', 'q40']);
     });
+
+    test('a resumed matcher keeps its memo and searches only the rows that changed since', () => {
+      const kept = makeRow();
+      const changed = makeRow();
+      const matcher = np.createSearchMatcher(null, scope, options, ['alpha', 'beta']);
+      for (const row of [kept, changed]) expect(matcher.matches(row, 'alpha')).toBe(true);
+      const memo = matcher.memo;
+      const keptEntry = memo.rows.get(kept);
+      // Until it is resumed, an answer stands whatever happens to the row.
+      changed.responseContent = '{"token":"beta"}';
+      changed.responseContentText = '{"token":"beta"}';
+      expect(matcher.matches(changed, 'alpha')).toBe(true);
+      expect(matcher.resume({ ...scope }, { ...options }, ['alpha', 'beta'])).toBe(true);
+      expect(matcher.memo).toBe(memo);
+      expect(matcher.matches(kept, 'alpha')).toBe(true);
+      expect(memo.rows.get(kept)).toBe(keptEntry);
+      expect(matcher.changedRows).toEqual([]);
+      expect(matcher.matches(changed, 'alpha')).toBe(false);
+      expect(matcher.matches(changed, 'beta')).toBe(true);
+      expect(matcher.changedRows).toEqual([changed]);
+      // A row first asked about after the resume is searched as usual.
+      const late = makeRow({ responseContent: 'beta', responseContentText: 'beta' });
+      expect(matcher.matches(late, 'beta')).toBe(true);
+      expect(memo.rows.size).toBe(3);
+      // It answers like a matcher started from its memo.
+      const fresh = np.createSearchMatcher(memo, scope, options, ['alpha', 'beta']);
+      for (const row of [kept, changed, late]) {
+        for (const query of ['alpha', 'beta']) expect(fresh.matches(row, query)).toBe(matcher.matches(row, query));
+      }
+    });
+
+    test('a matcher is not resumed for another scope, option or list of keywords', () => {
+      const row = makeRow();
+      const others = [
+        [{ ...scope, resBody: false }, options, ['alpha']],
+        [scope, { ...options, caseSensitive: true }, ['alpha']],
+        [scope, options, ['alpha', 'beta']],
+        [scope, options, ['beta']],
+        [scope, options, []],
+      ];
+      for (const [nextScope, nextOptions, nextQueries] of others) {
+        const matcher = np.createSearchMatcher(null, scope, options, ['alpha']);
+        expect(matcher.matches(row, 'alpha')).toBe(true);
+        expect(matcher.resume(nextScope, nextOptions, nextQueries)).toBe(false);
+      }
+    });
+  });
+
+  describe('rows a search of the uncached bodies has dealt with', () => {
+    test('an archive row carries the mark on its source and any other row is kept in a set', () => {
+      const attempted = np.createResponseSearchMarks('attemptedBy');
+      const searched = np.createResponseSearchMarks('searchedBy');
+      const archived = { _responseSearchSource: { attemptedBy: null, searchedBy: null } };
+      const live = {};
+      for (const row of [archived, live]) {
+        expect([attempted.has(row), searched.has(row)]).toEqual([false, false]);
+        attempted.add(row);
+        expect([attempted.has(row), searched.has(row)]).toEqual([true, false]);
+        searched.add(row);
+        expect([attempted.has(row), searched.has(row)]).toEqual([true, true]);
+      }
+      expect(Object.keys(live)).toEqual([]);
+      // The next search starts with no row dealt with.
+      const next = np.createResponseSearchMarks('searchedBy');
+      expect([next.has(archived), next.has(live)]).toEqual([false, false]);
+      next.add(archived);
+      expect([next.has(archived), searched.has(archived), attempted.has(archived)]).toEqual([true, false, true]);
+    });
+
+    test('the coverage note reads the marks as it reads a set', () => {
+      const searched = np.createResponseSearchMarks('searchedBy');
+      const row = (extra = {}) => ({ responseContentState: 'unavailable', _responseSearchSource: { searchedBy: null }, ...extra });
+      const rows = [row(), row(), row({ _responseSearchSource: null, _reqObj: { getContent() {} } })];
+      const reasons = new WeakMap();
+      expect(np.getUnsearchedResponseBodyReasons(rows, { searched, reasons })).toEqual({ queued: 3 });
+      searched.add(rows[0]);
+      searched.add(rows[2]);
+      expect(np.getUnsearchedResponseBodyReasons(rows, { searched, reasons })).toEqual({ queued: 1 });
+    });
   });
 
   test('returns only missing rows for one append batch', () => {
@@ -5894,15 +5973,15 @@ describe('outbound sensitive-data policy', () => {
 
   test('reads HAR creator versions from the extension runtime with a Node-test fallback', () => {
     expect(np.getExtensionVersion({ getManifest: () => ({ version: '9.8.7' }) })).toBe('9.8.7');
-    expect(np.getExtensionVersion({ getManifest: () => { throw new Error('runtime-failed'); } })).toBe('1.25.0');
-    expect(np.getExtensionVersion(null)).toBe('1.25.0');
+    expect(np.getExtensionVersion({ getManifest: () => { throw new Error('runtime-failed'); } })).toBe('1.26.0');
+    expect(np.getExtensionVersion(null)).toBe('1.26.0');
   });
 
   test('uses the current extension version for full and sanitized HAR creators', () => {
     const row = makeSensitiveRow();
     const fullHar = np.buildHarLogFromRows([row], new Map([[row, np.buildHarResponseContent(row)]]));
-    expect(fullHar.log.creator.version).toBe('1.25.0');
-    expect(np.sanitizeHar(fullHar).log.creator.version).toBe('1.25.0');
+    expect(fullHar.log.creator.version).toBe('1.26.0');
+    expect(np.sanitizeHar(fullHar).log.creator.version).toBe('1.26.0');
   });
 });
 
@@ -13146,8 +13225,175 @@ describe('fast paths of the list search', () => {
     };
     const encoded = { text: 'bmVlZGxl', encoding: 'base64', mimeType: 'text/plain' };
     expect(await scan([{ text: 'a NEEDLE' }, { text: 'caf\u00e9 "needle"' }, { text: '' }, encoded, { size: 3 }, null])).toEqual([
-      [true, false], [true, true], [false, false], encoded, { size: 3 }, {},
+      [true, false], [true, true], 0, encoded, { size: 3 }, {},
     ]);
     expect(await scan([{ text: 'needle' }], true)).toBeNull();
+  });
+
+  describe('bodies the import located are searched in the bytes of the file', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'payload-search.js'), 'utf8');
+    const { Blob: NodeBlob } = require('node:buffer'); // tests/setup.js mocks the global one
+    // Letters beyond ASCII before a body: its place is counted in bytes.
+    const entryOf = (content) => JSON.stringify({ request: { url: 'https://a.test/needle/name/\u00e9\u65e5\u672c\ud83d\ude80' }, response: { status: 200, content } });
+    const textEntry = (text) => entryOf({ mimeType: 'text/plain', text });
+    // Bodies as other writers spell them: these are entries, not texts.
+    const raw = (literal, rest = '') =>
+      '{"request":{"url":"https://a.test/needle"},"response":{"content":{"text":' + literal + rest + '}}}';
+    const entries = [
+      textEntry('a NEEDLE in plain text'),
+      textEntry('caf\u00e9 "needle" in quotes'),
+      textEntry(''),
+      textEntry('line one\nneedle on line two'),
+      textEntry('x\name is a line break and then ame'),
+      textEntry('tab\tname'),
+      textEntry('back\\slash and back\\needle and \\\\'),
+      textEntry('path a/b/c and https://a.test/x?y=1'),
+      textEntry('\ufeffneedle after a byte order mark'),
+      textEntry('\u00e9needle\u00e9 between letters beyond ASCII'),
+      textEntry('needles and pins'),
+      textEntry('NeEdLe \ud83d\ude80 \u65e5\u672c\u8a9e K\u212a \u017f'),
+      textEntry('{"text":"needle","nested":{"text":"x"}}'),
+      textEntry('","text":"needle'),
+      textEntry('control \u0001 and \u001f and del \u007f needle'),
+      textEntry('n'),
+      textEntry('NAME'.repeat(500) + ' name'),
+      raw('"\\u006eeedle spelled with an escape"'),
+      raw('"a\\/b with an escaped slash, needle"'),
+      raw('"first needle"', ',"text":"second name"'),
+      raw('"needle then not a string"', ',"text":42'),
+      raw('"needle  with  spaces"').replace('"text":', '"text" :\n  '),
+      entryOf({ text: 'bmVlZGxl', encoding: 'base64', mimeType: 'text/plain' }),
+      entryOf({ size: 3 }),
+      textEntry('the last needle'),
+    ];
+    const archive = '{"log":{"version":"1.2","entries":[' + entries.join(',\n') + ']}}';
+    const archiveBytes = new TextEncoder().encode(archive);
+
+    // What the import keeps for each entry, from the reader itself.
+    const index = async (chunkBytes) => {
+      const items = [];
+      const byteIndex = { usable: true };
+      await np.readHarEntries((function* () {
+        for (let at = 0; at < archiveBytes.length; at += chunkBytes) yield archiveBytes.subarray(at, at + chunkBytes);
+      })(), (entry, _chars, _nodes, range, bodyRange) => {
+        const row = { _originalHarHasBody: true };
+        np.attachImportedHarSource(row, new NodeBlob([archiveBytes]), items.length, range, byteIndex, bodyRange);
+        items.push({ row, range, entry });
+      }, undefined, byteIndex);
+      expect(byteIndex.usable).toBe(true);
+      return items;
+    };
+    const scan = async (items, rules, bodies) => {
+      const self = {};
+      const answer = new Promise((resolve) => { self.postMessage = resolve; });
+      vm.runInNewContext(source, { self, TextDecoder, Uint8Array });
+      self.onmessage({ data: { file: new NodeBlob([archiveBytes]), ranges: items.map((item) => item.range), rules, bodies } });
+      return JSON.parse(JSON.stringify(await answer));
+    };
+
+    test('the reader says where a text lies and how it is written, and only for an entry read whole', async () => {
+      const whole = await index(archiveBytes.length);
+      const kinds = whole.map((item) => item.row._responseSearchSource.bodyKind);
+      expect(kinds).toEqual([1, 2, 1, 2, 2, 2, 2, 1, 1, 1, 1, 1, 2, 2, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 1]);
+      const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+      whole.forEach(({ row, range, entry }) => {
+        const { bodyOffset, bodyLength, bodyKind } = row._responseSearchSource;
+        if (!bodyKind) {
+          expect([bodyOffset, bodyLength]).toEqual([0, 0]);
+          return;
+        }
+        const literal = decoder.decode(archiveBytes.subarray(range[0] + bodyOffset, range[0] + bodyOffset + bodyLength));
+        expect(JSON.parse(literal)).toBe(entry.response.content.text);
+        if (bodyKind === 1) expect(literal).toBe('"' + entry.response.content.text + '"');
+      });
+      const pieces = await index(7);
+      expect(pieces.map((item) => item.range)).toEqual(whole.map((item) => item.range));
+      expect(pieces.every((item) => item.row._responseSearchSource.bodyKind === 0)).toBe(true);
+      // Without positions that can be trusted, nothing is kept.
+      const row = { _originalHarHasBody: true };
+      np.attachImportedHarSource(row, new NodeBlob([]), 0, null, { usable: false }, [1, 9, 1]);
+      expect(row._responseSearchSource).toMatchObject({ bodyOffset: 0, bodyLength: 0, bodyKind: 0 });
+    });
+
+    test('a text is classified by what lies between its quotes', () => {
+      expect(np.classifyHarBodyLiteral('plain / text', 'plain / text')).toBe(1);
+      expect(np.classifyHarBodyLiteral('', '')).toBe(1);
+      expect(np.classifyHarBodyLiteral('a\\nb\\"c\\\\', 'a\nb"c\\')).toBe(2);
+      expect(np.classifyHarBodyLiteral('\\u0041', 'A')).toBe(0);
+      expect(np.classifyHarBodyLiteral('a\\\\u0041', 'a\\u0041')).toBe(0);
+      expect(np.classifyHarBodyLiteral('a\\/b', 'a/b')).toBe(0);
+      // A string that is not the one JSON.parse kept.
+      expect(np.classifyHarBodyLiteral('first', 'second one')).toBe(0);
+    });
+
+    test('a query is looked for in the bytes only when it is written there as typed', () => {
+      const rule = (query, options = {}) => np.planArchiveSearchRules([query], options)[0];
+      expect(rule('a.b/c d')).toEqual({ source: 'a\\.b\\/c d', flags: 'gi', needle: 'a.b/c d', exact: true });
+      expect(rule('Word', { wholeWord: true, caseSensitive: true }))
+        .toEqual({ source: '\\b(?:Word)\\b', flags: 'g', needle: 'Word', exact: false });
+      for (const query of ['say "x"', 'back\\slash', 'caf\u00e9', 'tab\there', 'line\nbreak', '\u007f']) {
+        expect(rule(query)).toEqual({ source: expect.any(String), flags: 'gi' });
+      }
+      expect(rule('a+', { regex: true })).toEqual({ source: 'a+', flags: 'gi' });
+      expect(np.planArchiveSearchRules([], {})).toEqual([]);
+    });
+
+    test('the rows of a batch are described to the worker, or not at all when none was located', () => {
+      const row = (bodyOffset, bodyLength, bodyKind) => ({ row: { _responseSearchSource: { bodyOffset, bodyLength, bodyKind } } });
+      expect(np.describeArchiveSearchBodies([row(0, 0, 0), row(0, 0, 0)])).toBeNull();
+      // A row evicted after the batches were planned is read by its entry.
+      const evicted = { row: { _responseSearchSource: null } };
+      expect(np.describeArchiveSearchBodies([evicted])).toBeNull();
+      expect(Array.from(np.describeArchiveSearchBodies([evicted, row(40, 9, 1)]))).toEqual([0, 0, 0, 40, 9, 1]);
+      expect(Array.from(np.describeArchiveSearchBodies([row(0, 0, 0), row(40, 9, 1), row(7, 3, 2)])))
+        .toEqual([0, 0, 0, 40, 9, 1, 7, 3, 2]);
+    });
+
+    test('every keyword and option finds the same entries with the positions as without them', async () => {
+      const queries = [
+        'needle', 'NEEDLE', 'Needle', 'name', 'ame', 'n', 'N', ' ', 'a/b', '/', '://', 'x?y=1', 'k', 's', 'K', '\u212a',
+        '"', '\\', '\\n', '"needle"', 'caf\u00e9', '\u00e9', '\u00c9', '\ud83d\ude80', '\ufeff', 'text', '{', '}', ',', ':',
+        'needle\n', '\tname', '\u0001', '\u007f', 'second', 'first', 'bmVlZGxl', 'slash and', 'back\\needle', '$', '^', '.',
+        'ne+dle', 'n.*e', '^needle', 'needle$', '\\bname\\b', '[a-c]/', '(?:needle|name)', '\\\\', '\\u006e', '\\S+\\s', '(',
+      ];
+      const optionSets = [
+        {}, { caseSensitive: true }, { wholeWord: true }, { wholeWord: true, caseSensitive: true },
+        { regex: true }, { regex: true, caseSensitive: true }, { regex: true, wholeWord: true },
+      ];
+      // The second read cuts some entries, which then have no position.
+      for (const chunkBytes of [archiveBytes.length, 600]) {
+        const items = await index(chunkBytes);
+        const bodies = np.describeArchiveSearchBodies(items);
+        expect(bodies.filter((_value, at) => at % 3 === 2 && _value > 0).length).toBeGreaterThan(5);
+        let compared = 0;
+        for (const options of optionSets) {
+          const usable = queries.filter((query) => np.compileSearchQuery(query, options).regex);
+          const rules = np.planArchiveSearchRules(usable, options);
+          const expected = await scan(items, rules.map(({ source, flags }) => ({ source, flags })), null);
+          // What the panel itself would answer for a text it holds.
+          items.forEach(({ entry }, at) => {
+            const content = entry.response.content;
+            if (typeof content.text !== 'string' || content.encoding === 'base64') return;
+            const flags = rules.map(({ source, flags }) => new RegExp(source, flags).test(content.text));
+            expect(expected[at]).toEqual(flags.some(Boolean) ? flags : 0);
+          });
+          expect(await scan(items, rules, bodies)).toEqual(expected);
+          // One keyword at a time takes the other branches of the scan.
+          for (const rule of rules) {
+            const alone = await scan(items, [rule], bodies);
+            expect(alone).toEqual(await scan(items, [{ source: rule.source, flags: rule.flags }], null));
+            compared += 1;
+          }
+        }
+        expect(compared).toBeGreaterThan(300);
+      }
+    }, 30000);
+
+    test('a position that does not hold a JSON string sends the batch back to be read row by row', async () => {
+      const items = (await index(archiveBytes.length)).slice(0, 4);
+      const bodies = np.describeArchiveSearchBodies(items);
+      bodies[3 * 1 + 1] -= 1;
+      expect(await scan(items, np.planArchiveSearchRules(['needle'], {}), bodies)).toBeNull();
+    });
   });
 });
