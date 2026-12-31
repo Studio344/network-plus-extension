@@ -3854,6 +3854,51 @@ describe('getRowFilterValue [U3]', () => {
   });
 });
 
+describe('rules the list filter leaves out', () => {
+  test('a rule is left out only when it accepts every value', () => {
+    const values = ['', ' ', 'GET', 'purge', 'https://a.test/x', '09:30', '200', '0', '404', 'x', null, undefined, 200, 0, NaN];
+    const blanks = ['', '  ', null, undefined];
+    const rules = [{}, { mode: 'unknown' }, ...Object.values(np.deserializeFilterState(null))];
+    for (const op of [undefined, 'contains', 'notcontains', 'equals', 'notequals', 'startswith', 'endswith', 'regex', 'empty', 'notempty', 'gt', 'lte', 'odd']) {
+      for (const value of [...blanks, 'x', '200', 0]) {
+        rules.push({ op, value }, { mode: 'multiText', conditions: [{ op, value }, { op: 'contains', value: '' }] });
+      }
+    }
+    rules.push(
+      { mode: 'multiText' }, { mode: 'multiText', conditions: [] },
+      { mode: 'methodSet' }, { mode: 'methodSet', include: { GET: true } },
+      { mode: 'statusSet' }, { mode: 'statusSet', include: { 404: false } }, { mode: 'statusSet', excludedFamilies: ['4xx'] },
+      { mode: 'timeRange' }, { mode: 'timeRange', start: '09:00', end: '' }, { mode: 'timeRange', start: '', end: '10:00' },
+      { mode: 'urlAdvanced' }, { mode: 'urlAdvanced', includeAny: ' ', includeAll: '', excludeAny: null },
+      { mode: 'urlAdvanced', includeAny: ',' }, { mode: 'urlAdvanced', includeAll: 'x' }, { mode: 'urlAdvanced', excludeAny: 'x' },
+    );
+    let left = 0;
+    for (const rule of rules) {
+      if (!np.acceptsEveryValue(rule)) continue;
+      left += 1;
+      for (const value of values) {
+        for (const isNumeric of [false, true]) expect([rule, value, np.evaluateFilterRule(value, rule, isNumeric)]).toEqual([rule, value, true]);
+      }
+    }
+    expect(left).toBeGreaterThan(40);
+    // Every column starts with a rule that is left out.
+    for (const rule of Object.values(np.deserializeFilterState(null))) expect(np.acceptsEveryValue(rule)).toBe(true);
+    for (const rule of [{ op: 'empty', value: '' }, { op: 'contains', value: 'x' }, { mode: 'multiText', conditions: [{ op: 'notempty', value: '' }] }]) {
+      expect(np.acceptsEveryValue(rule)).toBe(false);
+    }
+  });
+
+  test('status classes come from whole codes alone', () => {
+    const classOf = (status) => {
+      const name = Number.isInteger(status) ? Math.floor(status / 100) + 'xx' : '';
+      return ['2xx', '3xx', '4xx', '5xx'].includes(name) ? name : 'other';
+    };
+    for (const status of [...Array.from({ length: 800 }, (_, code) => code), -200, 2000, 200.5, NaN, '200', null, undefined]) {
+      expect([status, np.classifyStatusClass(status)]).toEqual([status, classOf(status)]);
+    }
+  });
+});
+
 describe('evaluateFilterRule', () => {
   test('supports contains and notcontains', () => {
     expect(np.evaluateFilterRule('hello world', { op: 'contains', value: 'world' }, false)).toBe(true);
@@ -4477,6 +4522,35 @@ describe('scale trust helpers', () => {
       for (const row of [kept, changed, late]) {
         for (const query of ['alpha', 'beta']) expect(fresh.matches(row, query)).toBe(matcher.matches(row, query));
       }
+    });
+
+    test('the rows of a memo are kept apart whatever their ids', () => {
+      const ids = [undefined, null, 'x', -1, 1.5, NaN, 0, 1, 1, 1023, 1024, 5000000, 2 ** 31, 2 ** 40, 7, 7, 7];
+      const rows = ids.map((id, index) => makeRow({ id, url: 'https://example.test/row-' + index + '-' }));
+      const queries = rows.map((_row, index) => 'row-' + index + '-');
+      const matcher = np.createSearchMatcher(null, scope, options, queries);
+      for (let pass = 0; pass < 2; pass += 1) {
+        rows.forEach((row, at) => queries.forEach((query, index) => expect(matcher.matches(row, query)).toBe(index === at)));
+        expect(matcher.memo.rows.size).toBe(rows.length);
+      }
+      expect(new Set(matcher.memo.rows.keys())).toEqual(new Set(rows));
+      const { rows: table } = matcher.memo;
+      expect(table.get(makeRow({ id: 7 }))).toBeUndefined();
+      expect(table.delete(makeRow({ id: 7 }))).toBe(false);
+      rows.forEach((row, at) => {
+        expect([table.delete(row), table.delete(row), table.get(row), table.size]).toEqual([true, false, undefined, rows.length - at - 1]);
+        for (const other of rows.slice(at + 1)) expect(table.get(other).row).toBe(other);
+      });
+      expect([...table.keys()]).toEqual([]);
+      // The second row of an id keeps its entry when the first one leaves and comes back.
+      const [first, second] = [makeRow({ id: 3 }), makeRow({ id: 3 })];
+      for (const row of [first, second]) matcher.matches(row, queries[0]);
+      const kept = table.get(second);
+      table.delete(first);
+      matcher.matches(second, queries[1]);
+      matcher.matches(first, queries[1]);
+      expect(table.get(second)).toBe(kept);
+      expect(table.size).toBe(2);
     });
 
     test('a matcher is not resumed for another scope, option or list of keywords', () => {
@@ -13183,6 +13257,74 @@ describe('fast paths of the list search', () => {
     expect(matches('https://example.test/abc', 'a.c')).toBe(false);
   });
 
+  // The scan a row search has to agree with, written without any shortcut.
+  const plainSearch = (row, query, scope, options) => {
+    let test;
+    if (options.regex || options.wholeWord || options.caseSensitive) {
+      const { regex } = np.compileSearchQuery(query, options);
+      if (!regex) return false;
+      test = (value) => { regex.lastIndex = 0; return regex.test(value); };
+    } else test = (value) => value.toLowerCase().includes(query.toLowerCase());
+    const found = (values) => values.some((value) => !!value && test(value));
+    const headers = (list) => (list || []).flatMap((header) => [header.name, header.value]);
+    return found([
+      ...(scope.url ? [row.url, row.domain, row.path, row.method, String(row.status || ''), row.type, row.failureReason] : []),
+      ...(scope.reqBody && row.requestPostData ? [row.requestPostData.text] : []),
+      ...(scope.resBody ? [row.responseContentText ?? row.responseContent] : []),
+      ...(scope.reqHeaders ? headers(row.requestHeaders) : []),
+      ...(scope.resHeaders ? headers(row.responseHeaders) : []),
+    ]);
+  };
+
+  test('one matcher over many rows answers like a scan of every field of every row', () => {
+    const shared = [
+      Object.freeze({ name: 'Accept', value: '*/*' }), Object.freeze({ name: 'x-kind', value: 'K\u212a \u0130' }),
+      Object.freeze({ name: 'needle', value: '' }),
+    ];
+    const urls = [
+      ['https://needle.test/a/b?c=1', 'needle.test', '/a/b?c=1'],
+      ['http://host.test:8080/GET/404', 'host.test:8080', '/GET/404'],
+      ['https://host.test/plain', 'host.test', '/plain'],
+      // Parts that are not written in the URL are searched for themselves.
+      ['https://xn--caf-dma.test/%6Eeedle', 'caf\u00e9.test', '/needle'],
+      ['', 'needle.test', '/only/parts'],
+      [undefined, undefined, undefined],
+      ['https://\u0130.test/\u212a', '\u0130.test', '/\u212a'],
+    ];
+    const rows = Array.from({ length: 420 }, (_, index) => {
+      const [url, domain, path] = urls[index % urls.length];
+      return {
+        id: index + 1, url, domain, path, method: ['GET', 'POST', 'needle'][index % 3],
+        status: [200, 404, 0, undefined][index % 4], type: ['json', 'css', ''][index % 3],
+        failureReason: index % 50 === 0 ? 'net::ERR_FAILED' : undefined,
+        requestPostData: index % 11 === 0 ? { text: 'post ' + index } : null,
+        responseContentState: 'cached', responseContentText: index % 13 === 0 ? 'body needle' : null, responseContent: 'raw ' + index,
+        requestHeaders: [shared[index % 2], { name: 'x-id', value: 'id-' + index }],
+        responseHeaders: index % 17 === 0 ? undefined : index % 5 === 0 ? [shared[2], shared[0]] : [shared[0], shared[1]],
+      };
+    });
+    const queries = [
+      'needle', 'NEEDLE', 'n', 'get', '404', '20', 'json', 'host.test', ':8080', '/a', 'test/a', 'i', 'k', '\u0130', 'i\u0307',
+      'caf\u00e9', 'id-41', 'accept', '*/*', 'err_failed', 'post 1', 'raw 4', '^/', 'test$', '^needle', '\\d{3}', '.', ' ', 'absent anywhere at all',
+    ];
+    const optionSets = [{}, { caseSensitive: true }, { wholeWord: true }, { regex: true }, { regex: true, wholeWord: true, caseSensitive: true }];
+    const all = { url: true, reqBody: true, resBody: true, reqHeaders: true, resHeaders: true };
+    const none = { url: false, reqBody: false, resBody: false, reqHeaders: false, resHeaders: false };
+    let hits = 0;
+    for (const scope of [all, ...Object.keys(all).map((key) => ({ ...none, [key]: true }))]) {
+      for (const options of optionSets) {
+        const matcher = np.createSearchMatcher(null, scope, options, queries);
+        for (const query of queries) {
+          const expected = rows.filter((row) => plainSearch(row, query, scope, options)).map((row) => row.id);
+          expect([query, options, rows.filter((row) => matcher.matches(row, query)).map((row) => row.id)]).toEqual([query, options, expected]);
+          expect(rows.filter((row) => np.deepSearchMatch(row, query, scope, options)).map((row) => row.id)).toEqual(expected);
+          hits += expected.length;
+        }
+      }
+    }
+    expect(hits).toBeGreaterThan(10000);
+  });
+
   test('archive reads are grouped by position, size and gap', () => {
     const MIB = 1024 * 1024;
     const row = (from, to) => ({ _responseSearchSource: { byteRange: () => [from, to] } });
@@ -13190,6 +13332,136 @@ describe('fast paths of the list search', () => {
     const batches = np.planArchiveSearchBatches(rows);
     expect(batches.map((batch) => batch.map((item) => rows.indexOf(item.row)))).toEqual([[1, 2], [3], [0], [4]]);
     expect(np.planArchiveSearchBatches([])).toEqual([]);
+    expect(Array.from(np.describeArchiveSearchRanges(batches[0]))).toEqual([0, 100, 101, 200]);
+    // Without a usable place for every row, the file is read from its start.
+    expect(np.planArchiveSearchBatches([row(0, 100), row(100, 201)], 201)).toHaveLength(1);
+    expect(np.planArchiveSearchBatches([row(0, 100), row(100, 201)], 200)).toBeNull();
+    for (const range of [null, [5, 5], [-1, 5], [0, 1.5], [0], [NaN, 5]]) {
+      expect(np.planArchiveSearchBatches([row(0, 100), { _responseSearchSource: { byteRange: () => range } }])).toBeNull();
+    }
+    expect(np.planArchiveSearchBatches([{ _responseSearchSource: {} }])).toBeNull();
+  });
+
+  describe('questions to a search worker', () => {
+    const originalWorker = global.Worker;
+    let workers;
+    beforeEach(() => {
+      jest.useFakeTimers();
+      workers = [];
+      global.Worker = class {
+        constructor() {
+          this.asked = [];
+          this.terminated = false;
+          workers.push(this);
+        }
+        postMessage(message) { this.asked.push(message.text); }
+        terminate() { this.terminated = true; }
+      };
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      global.Worker = originalWorker;
+    });
+    const ask = (searcher, answers, text) =>
+      searcher.scanWithStatus(text, [/x/g]).then((answer) => { answers.push([text, answer.results, answer.reason]); });
+    const settle = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); };
+
+    test('two at a time are both sent at once and answered in their order', async () => {
+      const searcher = np.createPayloadSearcher();
+      const answers = [];
+      ask(searcher, answers, 'a');
+      ask(searcher, answers, 'b');
+      expect(workers.map((worker) => worker.asked)).toEqual([['a', 'b']]);
+      workers[0].onmessage({ data: [true] });
+      workers[0].onmessage({ data: [false] });
+      await settle();
+      expect(answers).toEqual([['a', [true], undefined], ['b', [false], undefined]]);
+      searcher.close();
+      expect(workers[0].terminated).toBe(true);
+    });
+
+    test('a question that takes too long is given up and the next one gets a new worker and its full time', async () => {
+      const searcher = np.createPayloadSearcher();
+      const answers = [];
+      ask(searcher, answers, 'slow');
+      ask(searcher, answers, 'next');
+      jest.advanceTimersByTime(3999);
+      await settle();
+      expect(answers).toEqual([]);
+      jest.advanceTimersByTime(1);
+      await settle();
+      expect(answers).toEqual([['slow', null, 'timeout']]);
+      expect(workers.map((worker) => [worker.asked, worker.terminated])).toEqual([[['slow', 'next'], true], [['next'], false]]);
+      jest.advanceTimersByTime(3999);
+      workers[1].onmessage({ data: [true] });
+      await settle();
+      expect(answers[1]).toEqual(['next', [true], undefined]);
+      // Nothing is left to time out.
+      jest.advanceTimersByTime(10000);
+      expect(workers).toHaveLength(2);
+      expect(workers[1].terminated).toBe(false);
+    });
+
+    test('a failed scan, an unreadable file and an abort leave no question open', async () => {
+      const controller = new AbortController();
+      const searcher = np.createPayloadSearcher(controller.signal);
+      const answers = [];
+      for (const text of ['throws', 'unread', 'open', 'behind']) ask(searcher, answers, text);
+      workers[0].onerror({ preventDefault() {} });
+      workers[1].onmessage({ data: null });
+      await settle();
+      expect(answers).toEqual([['throws', null, 'failed'], ['unread', null, undefined]]);
+      expect(workers.map((worker) => worker.asked)).toEqual([['throws', 'unread', 'open', 'behind'], ['unread', 'open', 'behind'], ['open', 'behind']]);
+      controller.abort();
+      await settle();
+      expect(answers.slice(2)).toEqual([['open', null, 'queued'], ['behind', null, 'queued']]);
+      expect(workers.every((worker) => worker.terminated)).toBe(true);
+      ask(searcher, answers, 'late');
+      await settle();
+      expect(answers[4]).toEqual(['late', null, 'queued']);
+      expect(workers).toHaveLength(3);
+    });
+
+    test('a worker that cannot be started answers every question', async () => {
+      global.Worker = class { constructor() { throw new Error('blocked'); } };
+      const searcher = np.createPayloadSearcher();
+      const answers = [];
+      ask(searcher, answers, 'a');
+      ask(searcher, answers, 'b');
+      await settle();
+      expect(answers).toEqual([['a', null, 'failed'], ['b', null, 'failed']]);
+    });
+  });
+
+  test('the worker answers in the order it was asked and reports a scan that throws', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'payload-search.js'), 'utf8');
+    const thrown = [];
+    const answers = [];
+    const self = { postMessage: (answer) => answers.push(JSON.parse(JSON.stringify(answer))) };
+    vm.runInNewContext(source, {
+      self, TextDecoder, Uint8Array, setTimeout: (run) => { try { run(); } catch (error) { thrown.push(error.message); } },
+    });
+    const text = '{"response":{"content":{"text":"needle"}}}';
+    const reads = [];
+    const file = { slice: () => ({ arrayBuffer: () => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }) }) };
+    const rules = [{ source: 'needle', flags: 'gi' }];
+    const archive = { file, ranges: new Float64Array([0, text.length]), rules, bodies: null };
+    const settle = () => new Promise((resolve) => { setTimeout(resolve, 5); });
+    for (const data of [archive, archive, { text: 'none', rules, after: null }, { text: 'x', rules: [{ source: '(', flags: 'g' }], after: null }, archive]) {
+      self.onmessage({ data });
+    }
+    // Every file is read at once, whatever is still being answered.
+    expect(reads).toHaveLength(3);
+    reads[1].resolve(new TextEncoder().encode(text).buffer);
+    reads[2].reject(new Error('gone'));
+    await settle();
+    expect(answers).toEqual([]);
+    reads[0].resolve(new TextEncoder().encode(text).buffer);
+    await settle();
+    expect(answers).toEqual([[[true]], [[true]], [false], null]);
+    expect(thrown).toHaveLength(1);
+    self.onmessage({ data: { text: 'needle', rules, after: null } });
+    expect(answers[4]).toEqual([true]);
   });
 
   test('archive batches are read by up to four workers, one per batch, leaving a core to the panel', () => {
@@ -13214,7 +13486,7 @@ describe('fast paths of the list search', () => {
       for (const text of texts) {
         const from = Buffer.byteLength(archive);
         archive += text + ',';
-        ranges.push([from, from + Buffer.byteLength(text) - (breakIt ? 1 : 0)]);
+        ranges.push(from, from + Buffer.byteLength(text) - (breakIt ? 1 : 0));
       }
       const self = {};
       const answer = new Promise((resolve) => { self.postMessage = resolve; });
@@ -13287,7 +13559,7 @@ describe('fast paths of the list search', () => {
       const self = {};
       const answer = new Promise((resolve) => { self.postMessage = resolve; });
       vm.runInNewContext(source, { self, TextDecoder, Uint8Array });
-      self.onmessage({ data: { file: new NodeBlob([archiveBytes]), ranges: items.map((item) => item.range), rules, bodies } });
+      self.onmessage({ data: { file: new NodeBlob([archiveBytes]), ranges: np.describeArchiveSearchRanges(items), rules, bodies } });
       return JSON.parse(JSON.stringify(await answer));
     };
 
