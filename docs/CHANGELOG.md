@@ -6,6 +6,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 - ⚡ **Search in a million requests** — A search, and each edit of it, now takes about one second, 40% less than before; sorting such a list takes half the time.
 - 🐛 **Fewer wrong causes** — The diagnosis no longer names a sign-in check by a signed-out visitor or an answer held on purpose, and names the sign-in error behind a failed callback.
+- 🔧 **Faster test runs** — `npm test` takes about half the time on a Mac with 12 cores, and fails when more than three cases pass only on a second run.
 
 ## v1.26.0 - 2026-12-31
 
