@@ -50,6 +50,7 @@ test('a done callback is refused, because a pooled case cannot be told when it e
 function runnerEnvironment(pool) {
   const environment = { ...process.env, NETWORK_PLUS_TEST_POOL: String(pool) };
   delete environment.NODE_TEST_CONTEXT;
+  delete environment.NETWORK_PLUS_BROWSER_QUEUE;
   return environment;
 }
 
@@ -137,17 +138,151 @@ test('the runner lists the second runs under its summary', async () => {
   const reportTests = require('../scripts/run-tests.js');
   const notice = 'Passed alone after failing beside other cases: one (one was crowded)';
   async function* events() {
-    yield { type: 'test:diagnostic', data: { message: notice, nesting: 0 } };
+    const file = path.join(ROOT, 'tests', 'fixture.test.js');
+    yield { type: 'test:diagnostic', data: { file, message: notice, nesting: 0 } };
     yield { type: 'test:diagnostic', data: { message: 'tests 5', nesting: 0 } };
     yield {
       type: 'test:summary',
-      data: { file: path.join(ROOT, 'tests', 'fixture.test.js'), success: true, duration_ms: 1234, counts: {} },
+      data: { file, success: true, duration_ms: 1234, counts: {} },
     };
   }
+  const requestedLimit = process.env.NETWORK_PLUS_SECOND_RUN_LIMIT;
+  process.env.NETWORK_PLUS_SECOND_RUN_LIMIT = '3';
   let report = '';
-  for await (const chunk of reportTests(events())) report += chunk;
+  try {
+    for await (const chunk of reportTests(events())) report += chunk;
+  } finally {
+    if (requestedLimit === undefined) delete process.env.NETWORK_PLUS_SECOND_RUN_LIMIT;
+    else process.env.NETWORK_PLUS_SECOND_RUN_LIMIT = requestedLimit;
+  }
   expect(report).toContain('PASS tests/fixture.test.js (1.2s)\n');
-  expect(report).toContain(`Second runs: 1\n  ${notice}\n`);
+  expect(report).toContain('Second runs: 1 (more than 3 fail the run)\nWARNING: 1 case(s) failed beside other cases');
+  expect(report).toContain(`\n  tests/fixture.test.js: ${notice}\n`);
+  // Last, so that neither the file list nor the coverage table hides it.
+  expect(report.indexOf('Second runs:')).toBeGreaterThan(report.indexOf('PASS tests/fixture.test.js'));
+});
+
+function runWithRunnerReport(limit, environment = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-plus-second-runs-'));
+  try {
+    const fixture = path.join(directory, 'fixture.test.js');
+    fs.writeFileSync(fixture, CROWDED_FIXTURE);
+    const reporter = path.join(ROOT, 'scripts', 'run-tests.js');
+    return spawnSync(
+      process.execPath,
+      ['--import', path.join(__dirname, 'node-test-setup.mjs'), '--test', '--test-reporter', reporter, fixture],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        env: { ...runnerEnvironment(3), GITHUB_ACTIONS: '', NETWORK_PLUS_SECOND_RUN_LIMIT: limit, ...environment },
+      },
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+// Every case of the fixture passes in the end, so only the limit can fail it.
+test('more second runs than the limit fail a run in which every case passed', () => {
+  const strict = runWithRunnerReport('0');
+  expect(strict.stdout).toMatch(/^ℹ fail 0$/m);
+  expect(strict.stdout).toMatch(/^FAIL: \d case\(s\) failed beside other cases and passed only alone\.$/m);
+  expect(strict.stdout).not.toContain('::error');
+  expect(strict.status).toBe(1);
+
+  const tolerant = runWithRunnerReport('4');
+  expect(tolerant.stdout).toMatch(/^WARNING: \d case\(s\) failed beside other cases and passed only alone\.$/m);
+  expect(tolerant.status).toBe(0);
+});
+
+test('second runs become annotations on GitHub Actions', () => {
+  const tolerant = runWithRunnerReport('4', { GITHUB_ACTIONS: 'true' });
+  expect(tolerant.stdout).toMatch(/^::warning title=Test passed only on a second run::.*: one \(one was crowded\)$/m);
+  const strict = runWithRunnerReport('0', { GITHUB_ACTIONS: 'true' });
+  expect(strict.stdout).toMatch(/^::error title=Test passed only on a second run::.*: one \(one was crowded\)$/m);
+});
+
+test.each(['-1', '1.5', 'none', ''])('the runner refuses a second run limit of %p', (value) => {
+  const result = spawnSync(process.execPath, ['scripts/run-tests.js', '--no-coverage', 'tests/csv-safety.test.js'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { ...runnerEnvironment(1), NETWORK_PLUS_SECOND_RUN_LIMIT: value },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('NETWORK_PLUS_SECOND_RUN_LIMIT must be 0 or a positive integer');
+});
+
+test('suites without a browser run beside the browser suites only with cores to spare', () => {
+  const { planLanes } = require('../scripts/run-tests.js');
+  const files = [
+    'tests/csv-safety.test.js',
+    'tests/mirror-browser.test.js',
+    'tests/panel.test.js',
+    'tests/status-summary-browser.test.js',
+  ];
+  const queue = ['tests/status-summary-browser.test.js', 'tests/mirror-browser.test.js'];
+  expect(planLanes(files, 6, 12)).toEqual({
+    files: [...queue, 'tests/csv-safety.test.js', 'tests/panel.test.js'],
+    concurrency: 3,
+    browserQueue: queue,
+  });
+  const oneAtATime = (list) => ({ files: list, concurrency: 1, browserQueue: [] });
+  expect(planLanes(files, 2, 4)).toEqual(oneAtATime(files));
+  expect(planLanes(files, 1, 12)).toEqual(oneAtATime(files));
+  expect(planLanes(queue, 6, 12)).toEqual(oneAtATime(queue));
+});
+
+test('every suite that can start a browser has a name that puts it in the browser queue', () => {
+  const starters = fs
+    .readdirSync(__dirname)
+    .filter((file) => file.endsWith('.test.js') && file !== path.basename(__filename))
+    .filter((file) => /helpers\/browser-harness|--headless/.test(fs.readFileSync(path.join(__dirname, file), 'utf8')));
+  expect(starters.length).toBeGreaterThan(5);
+  expect(starters.filter((file) => !file.endsWith('-browser.test.js'))).toEqual([]);
+});
+
+// The first suite is killed rather than ended: the queue must still move on.
+test('queued suites run one at a time in order, also after one of them dies', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-plus-queue-test-'));
+  try {
+    const log = path.join(directory, 'log.txt');
+    const files = ['first', 'second', 'third'].map((name) => {
+      const file = path.join(directory, `${name}.test.js`);
+      const end = name === 'first' ? "process.kill(process.pid, 'SIGKILL')" : `note('${name} ends')`;
+      fs.writeFileSync(
+        file,
+        [
+          `const note = (text) => require('node:fs').appendFileSync(${JSON.stringify(log)}, text + '\\n');`,
+          `test('${name}', async () => {`,
+          `  note('${name} starts');`,
+          '  await new Promise((resolve) => setTimeout(resolve, 150));',
+          `  ${end};`,
+          '});',
+          '',
+        ].join('\n'),
+      );
+      return file;
+    });
+    const result = spawnSync(
+      process.execPath,
+      ['--import', path.join(__dirname, 'node-test-setup.mjs'), '--test', '--test-concurrency=3', ...files],
+      {
+        cwd: ROOT,
+        encoding: 'utf8',
+        env: { ...runnerEnvironment(1), NETWORK_PLUS_BROWSER_QUEUE: JSON.stringify({ directory, files }) },
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(fs.readFileSync(log, 'utf8').trim().split('\n')).toEqual([
+      'first starts',
+      'second starts',
+      'second ends',
+      'third starts',
+      'third ends',
+    ]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 // With a pool of 1 the case that outlives its limit holds the only slot, and
