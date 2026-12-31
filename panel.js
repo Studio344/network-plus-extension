@@ -3013,6 +3013,27 @@ const _NetworkPlus = (function () {
   // long come by a second rare pair too easily.
   const MIN_STANDALONE_RARE_PAIRS = 2;
   const MAX_STANDALONE_TOKEN_LENGTH = 32;
+  // How likely each letter pair is in written words, joins between words
+  // included, against letters drawn at random: a row for each first letter a
+  // to z, a digit for each second letter, 6 for as likely as at random and one
+  // bit a step. Taken from the words of open-source documentation and type
+  // declarations and from words of 11 other languages in Latin letters. The
+  // rare pairs above say that a pair is odd; this adds up all of them, so a
+  // token without one odd pair still shows, and one odd join is outweighed.
+  const LETTER_PAIR_WEIGHTS = [
+    '46764453645867460878544153', '84449322732832642774722252', '73628218626631920647612041',
+    '75669544834655752675644123', '64785554523668363886453632', '83438722922634732665623262',
+    '75668566734657662675744244', '84439322722646832657622142', '65767562234669740577161425',
+    '86578444844444854584654444', '84559533733545542485834263', '84468433813833741465652071',
+    '85349322832362781363522112', '74777584733445642578553032', '55655542525679560876756323',
+    '82448224712723871866522131', '44444444644744444444944444', '84569443815455753576544043',
+    '75758536725654664578744144', '73549436813533741776624153', '75657354635768561887522114',
+    '83339343822334632533523222', '84457438833647843774333333', '64848434833444483458434333',
+    '76766645734666773677656234', '84449437633443743444733376',
+  ];
+  // At this sum or below, letters are taken for random ones. The lowest of 493
+  // error codes, states and constants in use is -5.
+  const MAX_RANDOM_PAIR_SCORE = -10;
 
   /**
    * @param {string} digits
@@ -3180,11 +3201,42 @@ const _NetworkPlus = (function () {
       const wordJoin = longestConsonantRun >= 5 && consonantRunsOfFour < 2;
       if (!wordJoin && usesLettersEvenly(text, letters)) signals += 1;
     }
-    if (signals < 2 && standalone && !joined && length <= MAX_STANDALONE_TOKEN_LENGTH &&
-        (lowers === 0 || lowers === letters)) {
-      return rarePairs >= MIN_STANDALONE_RARE_PAIRS || (signals === 1 && rarePairs >= 1);
+    if (signals >= 2) return true;
+    if (joined || (lowers > 0 && lowers < letters)) return false;
+    if (standalone && length <= MAX_STANDALONE_TOKEN_LENGTH &&
+        (rarePairs >= MIN_STANDALONE_RARE_PAIRS || (signals === 1 && rarePairs >= 1))) {
+      return true;
     }
-    return signals >= 2;
+    // Of one case, wherever it stands. Two cases are left out: a record's own
+    // identifier (job_ and 24 letters) reads the same as a token there.
+    return length >= MIN_RANDOM_TOKEN_LENGTH && pairsLettersAtRandom(text);
+  }
+
+  // Adds up LETTER_PAIR_WEIGHTS over the pairs of the text. A digit or a
+  // separator ends a pair and so does a capital that starts a word; a doubled
+  // letter says nothing, so a mask (XXXXXXXX) or a filler (aaaaaaaa) is not
+  // judged by it.
+  /**
+   * @param {string} text
+   * @returns {boolean}
+   */
+  function pairsLettersAtRandom(text) {
+    let score = 0;
+    let previous = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      const letter = code | 32;
+      if (letter < 97 || letter > 122) {
+        previous = 0;
+        continue;
+      }
+      const startsWord = previous >= 97 && code < 97;
+      if (previous && !startsWord && (previous | 32) !== letter) {
+        score += Number(LETTER_PAIR_WEIGHTS[(previous | 32) - 97][letter - 97]) - 6;
+      }
+      previous = code;
+    }
+    return score <= MAX_RANDOM_PAIR_SCORE;
   }
 
   // The index of coincidence: how often two letters picked from the text
@@ -3413,7 +3465,8 @@ const _NetworkPlus = (function () {
    */
   function isStateLabel(value) {
     if (typeof value !== 'string' || value.length === 0 || value.length > 48) return false;
-    return splitLabel(value).every(isLabelWord) && redactSecretText(value, 'standard').count === 0;
+    return splitLabel(value).every(isLabelWord) && !pairsLettersAtRandom(value) &&
+      redactSecretText(value, 'standard').count === 0;
   }
 
   // What a bare `state` field says when it is a status and not the state
@@ -3452,7 +3505,7 @@ const _NetworkPlus = (function () {
     const pieces = splitLabel(value);
     if (!pieces.some((piece) => /[A-Za-z]{2}/.test(piece))) return false;
     return pieces.every((piece) => isLabelWord(piece) || /^\d{1,5}$/.test(piece) || /^[A-Z]{1,12}\d{1,8}$/.test(piece)) &&
-      redactSecretText(value, 'standard').count === 0;
+      !pairsLettersAtRandom(value) && redactSecretText(value, 'standard').count === 0;
   }
 
   // `code` and `...State` inside free text, where there are no sibling
