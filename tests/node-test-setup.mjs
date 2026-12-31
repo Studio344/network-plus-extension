@@ -1,10 +1,39 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import process from 'node:process';
 import { after, afterEach, before, beforeEach, describe, test as nodeTest } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { format, inspect } from 'node:util';
 import FakeTimers from '@sinonjs/fake-timers';
 import { chai, GLOBAL_EXPECT, JestAsymmetricMatchers, JestChaiExpect, setState } from '@vitest/expect';
 import { clearAllMocks, fn, resetAllMocks, restoreAllMocks, spyOn } from '@vitest/spy';
+
+// scripts/run-tests.js may start the browser suites together. Each leaves its
+// process ID here and waits until the suite before it has exited, however it
+// ended, so no lock is left behind by a crash. The wait comes before the first
+// test, so no case's time limit and no suite's reported time includes it.
+async function waitForBrowserTurn({ directory, files }) {
+  const turn = files.indexOf(path.resolve(process.argv[1] ?? ''));
+  if (turn < 0) return;
+  const processFile = (index) => path.join(directory, String(index));
+  writeFileSync(`${processFile(turn)}.new`, String(process.pid));
+  renameSync(`${processFile(turn)}.new`, processFile(turn));
+  if (turn === 0) return;
+  const isRunning = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code !== 'ESRCH';
+    }
+  };
+  const before = processFile(turn - 1);
+  while (!existsSync(before) || isRunning(Number(readFileSync(before, 'utf8')))) await delay(50);
+}
+if (process.env.NETWORK_PLUS_BROWSER_QUEUE) {
+  await waitForBrowserTurn(JSON.parse(process.env.NETWORK_PLUS_BROWSER_QUEUE));
+}
 
 // Bridge the Jest APIs used by the existing suites. Node runs this preload in
 // each test file's process, so its mocks and browser globals are isolated.
@@ -50,8 +79,8 @@ function formatCaseName(name, row, args, index) {
 // proves nothing yet: the pool drains, the case runs once more with the
 // machine to itself, as every case ran before there was a pool, and only that
 // outcome counts. A broken journey fails there too. Each such second run is
-// announced with POOL_RETRY_NOTICE, which the runner lists under its summary,
-// so a case that keeps needing one stays in view.
+// announced with POOL_RETRY_NOTICE, which the runner reports last, and too
+// many of them fail the run.
 //
 // The runner passes no name filter. Under one, a filtered-out case of a run
 // would still launch, so do not combine the two by hand.
