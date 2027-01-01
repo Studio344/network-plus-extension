@@ -4,6 +4,10 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- 📝 **Network+ Web accuracy** — The pages now say which bodies a sanitized export keeps, the 4 MiB limit per SAZ message, and the confirmations in the team edition form.
+
+## v1.28.0 - 2027-01-01
+
 - 🐛 **Clicks during capture** — A click on a request is no longer lost when the list repaints before the button is released, as it does for each new request in a sorted list.
 - 🐛 **SAZ edge cases** — Import reads LF-only headers, the charset an XML body declares, redirect targets for HAR export, and spaces inside a URL as the archive holds them.
 
