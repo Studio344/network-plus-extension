@@ -2,7 +2,7 @@
 
 All notable changes to Network+ for DevTools. Versions follow [Semantic Versioning](https://semver.org/); `version` is bumped once per release rather than per commit. Published builds are listed under [GitHub Releases](https://github.com/Studio344/network-plus-extension/releases).
 
-## Unreleased
+## v1.28.0 - 2027-01-01
 
 - 🐛 **Clicks during capture** — A click on a request is no longer lost when the list repaints before the button is released, as it does for each new request in a sorted list.
 - 🐛 **SAZ edge cases** — Import reads LF-only headers, the charset an XML body declares, redirect targets for HAR export, and spaces inside a URL as the archive holds them.
