@@ -398,6 +398,143 @@ describe('SAZ body codings', () => {
   });
 });
 
+describe('SAZ messages at the edges of the format', () => {
+  const REQUEST = message(['GET https://api.example.test/v1/edge HTTP/1.1', 'Host: api.example.test']);
+  const OK = message(['HTTP/1.1 200 OK']);
+  const entryOf = (client, server) => np.createSazHarEntry(client, server, IMPORTED_AT, undefined, { fflate });
+  const readResponse = (lines, body) => entryOf(REQUEST, message(['HTTP/1.1 200 OK', ...lines], body)).response;
+  const concat = (...parts) => new Uint8Array(Buffer.concat(parts));
+
+  test.each([
+    ['a space', 'text/html ; charset=utf-8'],
+    ['a tab', 'text/html\t;charset=utf-8'],
+  ])('name the media type without %s before its parameters', (_label, value) => {
+    const response = readResponse(['Content-Type: ' + value], strToU8('<p>ok</p>'));
+    expect([response.content.mimeType, response.content.text]).toEqual(['text/html', '<p>ok</p>']);
+    expect(response.headers).toEqual([{ name: 'Content-Type', value }]);
+  });
+
+  // RFC 9112 section 2.2 lets a recipient take a single LF as a line end.
+  test.each([
+    ['LF', '\n', '\n'],
+    ['LF closed by CRLF', '\n', '\r\n'],
+    ['CRLF closed by LF', '\r\n', '\n'],
+  ])('read headers whose lines end in %s', (_label, end, last) => {
+    const body = 'first\r\n\r\nsecond\n\nthird';
+    const client = ['POST https://api.example.test/v1/lf HTTP/1.1', 'Host: api.example.test', 'Authorization: Bearer ' + SECRETS.bearer];
+    const server = ['HTTP/1.1 201 Created', 'Content-Type: text/plain', 'X-Folded: one', ' two'];
+    const { request, response } = entryOf(
+      strToU8(client.join(end) + end + last + body), strToU8(server.join(end) + end + last + body),
+    );
+    // Read as one line, the URL would take in the credentials below it.
+    expect([request.method, request.url, request.httpVersion]).toEqual(['POST', 'https://api.example.test/v1/lf', 'HTTP/1.1']);
+    expect(request.headers.map(({ name }) => name)).toEqual(['Host', 'Authorization']);
+    expect([request.postData.text, request.bodySize]).toEqual([body, body.length]);
+    expect([response.status, response.statusText]).toEqual([201, 'Created']);
+    expect(response.headers).toEqual([{ name: 'Content-Type', value: 'text/plain' }, { name: 'X-Folded', value: 'one two' }]);
+    expect([response.content.text, response.bodySize]).toEqual([body, body.length]);
+  });
+
+  test('leave the first empty line of a CRLF message as the end of its headers', () => {
+    const body = '\n\nlate\r\n\r\nlater';
+    const { request, response } = entryOf(
+      message(['POST https://api.example.test/v1/crlf HTTP/1.1'], strToU8(body)), message(['HTTP/1.1 200 OK'], strToU8(body)),
+    );
+    expect([request.postData.text, request.bodySize]).toEqual([body, body.length]);
+    expect([response.content.text, response.bodySize]).toEqual([body, body.length]);
+    // Headers that never end leave the size of the body unknown.
+    expect(entryOf(strToU8('GET https://api.example.test/ HTTP/1.1\nHost: api.example.test\n'), OK).request).toEqual(
+      expect.objectContaining({ headers: [{ name: 'Host', value: 'api.example.test' }], bodySize: -1 }),
+    );
+  });
+
+  test.each(['\n', '\r\n', '\r\n\r\n'])('skip the empty lines %j before a start line', (lead) => {
+    const { request, response } = entryOf(
+      strToU8(lead + 'POST https://api.example.test/ HTTP/1.1\r\nHost: api.example.test\r\n\r\nsent'),
+      strToU8(lead + 'HTTP/1.1 200\u00a0OK\r\nX-Test: 1\r\n\r\ngot'),
+    );
+    expect([request.method, request.url, request.headers.length, request.postData.text, request.bodySize]).toEqual([
+      'POST', 'https://api.example.test/', 1, 'sent', 4,
+    ]);
+    expect([response.status, response.statusText, response.headers.length, response.content.text, response.bodySize]).toEqual([200, 'OK', 1, 'got', 3]);
+    expect(() => entryOf(strToU8(lead), OK)).toThrow('SAZ HTTP start line is missing.');
+  });
+
+  test('carry the redirect target into a HAR, redacted when it is sanitized', () => {
+    const rowOf = (...lines) => np.buildRowFromRequest(entryOf(REQUEST, message(lines)), 1);
+    const redirectOf = (har) => har.log.entries[0].response.redirectURL;
+    for (const target of ['https://login.example.test/start', '/start', 'start', '//login.example.test/start']) {
+      const location = target + '?access_token=' + SECRETS.bearer;
+      const row = rowOf('HTTP/1.1 302 Found', 'location: ' + location);
+      const full = np.buildHarLogFromRows([row]);
+      expect(redirectOf(full)).toBe(location);
+      const sanitized = np.sanitizeHar(full);
+      // A target that is relative to the page is left out as a whole.
+      expect(redirectOf(sanitized)).toContain(target === 'start' ? 'OMITTED' : '/start');
+      expect(JSON.stringify(sanitized)).not.toContain(SECRETS.bearer);
+    }
+    expect(redirectOf(np.buildHarLogFromRows([rowOf('HTTP/1.1 200 OK')]))).toBe('');
+  });
+
+  test('keep the spaces inside a URL and a reason phrase', () => {
+    const url = 'https://api.example.test/search?q=a  b\u3000c';
+    const { request, response } = entryOf(
+      message(['GET ' + url + ' HTTP/1.1']), message(['HTTP/1.1 404 Not  found\u3000here']),
+    );
+    expect([request.method, request.url, request.httpVersion]).toEqual(['GET', url, 'HTTP/1.1']);
+    expect([response.httpVersion, response.status, response.statusText]).toEqual(['HTTP/1.1', 404, 'Not  found\u3000here']);
+    // Runs of blanks between the parts still separate them.
+    const loose = entryOf(message(['GET \t https://api.example.test/ \t HTTP/1.1 ']), message(['HTTP/1.1  204 ']));
+    expect([loose.request.method, loose.request.url, loose.request.httpVersion]).toEqual(['GET', 'https://api.example.test/', 'HTTP/1.1']);
+    expect([loose.response.status, loose.response.statusText]).toEqual([204, '']);
+  });
+
+  test.each(['GET', 'GET HTTP/1.1', 'GET   HTTP/1.1'])('still reject the request line %j', (line) => {
+    expect(() => entryOf(message([line]), OK)).toThrow('SAZ request start line is invalid.');
+  });
+
+  test.each(['HTTP/1.1', 'HTTP/1.1 20', 'HTTP/1.1 2000', 'HTTP/1.1 200OK', 'HTTP/1.1 OK 200'])('still reject the status line %j', (line) => {
+    expect(() => entryOf(REQUEST, message([line]))).toThrow('SAZ response start line is invalid.');
+  });
+
+  test('read hostile start lines without stalling', () => {
+    const blanks = ' '.repeat(2 * 1024 * 1024);
+    const started = performance.now();
+    expect(entryOf(strToU8('GET a' + blanks + 'b HTTP/1.1\r\n\r\n'), OK).request.url).toHaveLength(blanks.length + 2);
+    expect(() => entryOf(REQUEST, strToU8('HTTP/1.1' + blanks + 'x\r\n\r\n'))).toThrow('SAZ response start line is invalid.');
+    expect(entryOf(strToU8('\r\n'.repeat(1024 * 1024) + 'GET a HTTP/1.1' + '\nx'.repeat(1024 * 1024)), OK).request.bodySize).toBe(-1);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  // こん in Shift_JIS, which is not valid UTF-8.
+  const KON = Uint8Array.from([0x82, 0xb1, 0x82, 0xf1]);
+  const xml = (encoding, text) => concat(strToU8(`<?xml version="1.0" encoding=${encoding}?><a>`), text, strToU8('</a>'));
+
+  test.each([
+    ['text/xml', '"Shift_JIS"'],
+    ['application/xml', "'shift_jis'"],
+    ['application/soap+xml; action="x"', '"Shift_JIS"'],
+    ['application/xhtml+xml', '"Shift_JIS"'],
+  ])('read %s in the charset its declaration %s names', (type, encoding) => {
+    expect(readResponse(['Content-Type: ' + type], xml(encoding, KON)).content.text).toBe(
+      `<?xml version="1.0" encoding=${encoding}?><a>こん</a>`,
+    );
+  });
+
+  test('let a header, a byte order mark and the bytes themselves overrule a declaration', () => {
+    const utf8 = strToU8('日本語');
+    const textOf = (type, bytes) => readResponse(['Content-Type: ' + type], bytes).content.text;
+    expect(textOf('text/xml; charset=utf-8', xml('"Shift_JIS"', utf8))).toContain('<a>日本語</a>');
+    expect(textOf('text/xml', concat(strToU8('\ufeff'), xml('"Shift_JIS"', utf8)))).toContain('<a>日本語</a>');
+    // A declaration that can be read byte by byte is not in UTF-16.
+    expect(textOf('text/xml', xml('"utf-16"', utf8))).toContain('<a>日本語</a>');
+    expect(textOf('text/html', concat(strToU8('<meta charset="utf-16">'), utf8))).toContain('日本語');
+    expect(textOf('text/xml', xml('"no-such-charset"', utf8))).toContain('<a>日本語</a>');
+    // Only XML is read for an XML declaration.
+    expect(textOf('text/plain', xml('"Shift_JIS"', utf8))).toContain('<a>日本語</a>');
+  });
+});
+
 describe('damaged SAZ metadata', () => {
   const files = buildSazFiles();
   const session = { 'raw/1_c.txt': files['raw/1_c.txt'], 'raw/1_s.txt': files['raw/1_s.txt'] };
