@@ -4,7 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.27.0.
+- 🐛 **Clicks during capture** — A click on a request is no longer lost when the list repaints before the button is released, as it does for each new request in a sorted list.
 
 ## v1.27.0 - 2027-01-01
 
@@ -13,7 +13,6 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - ⚡ **Search start in a large import** — Each search of a very large imported HAR plans its file reads in half the time, so its result comes a little sooner.
 - 🔧 **Faster test runs** — `npm test` takes about half the time on a Mac with 12 cores, and fails when more than three cases pass only on a second run.
 - 🔒 **Random tokens in one letter case** — Sanitized output now recognizes most of the tokens that passed for words, also inside a sentence, under a label or as an object key.
-- 🐛 **Clicks during capture** — A click on a request is no longer lost when the list repaints before the button is released, as it does for each new request in a sorted list.
 
 ## v1.26.0 - 2026-12-31
 
