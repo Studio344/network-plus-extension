@@ -209,6 +209,6 @@ and add one `[Public vX.Y.Z release]` row to the evidence table of the Edge
 dossier, with the date actually observed, exact asset URL, size, SHA-256 and
 byte comparison results. The next cut keeps that row and marks it superseded.
 Write the observation nowhere else in either dossier: the next cut moves the
-version and digest in the text to the new release, and stops at a sentence it
-does not know. Run the usual PR gates. The Phase 2 comparison already
+version and digest in the text to the new release. It stops at an extra version
+or digest, but cannot see a claim that names neither. Run the usual PR gates. The Phase 2 comparison already
 establishes GitHub asset identity for Phase 3.
