@@ -20751,6 +20751,92 @@ browserTest(
 );
 
 browserTest(
+  'a press on a request row survives a repaint of the list before the release',
+  async () => {
+    const page = await launchPanelPage({
+      executable: browserExecutable,
+      initScript: LIVE_CAPTURE_INIT_SCRIPT + `
+        localStorage.setItem('networkPlus.lang', 'en');
+        localStorage.setItem('networkPlus.cols.v', '5');
+        localStorage.setItem('networkPlus.cols', JSON.stringify([{ id: 'initiator', visible: true, width: 120 }]));
+        window.openedResources = [];
+        chrome.devtools.panels.openResource = (url) => window.openedResources.push(url);
+      `,
+    });
+    const { cdp } = page;
+    const mouse = (type, point, modifiers = 0) =>
+      cdp.send('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers });
+    const centerOf = (selector) => evaluate(cdp, `(() => {
+      const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`);
+    const cell = (id) => centerOf(`#request-row-${id} [data-col-id="status"]`);
+    // The list is sorted, so each request that arrives repaints every row.
+    let sent = 0;
+    const receive = async () => {
+      sent += 1;
+      await evaluate(cdp, `(async () => {${WAIT_FOR_IN_PAGE}
+        const before = document.querySelector('#request-row-1');
+        window.__networkPlusLiveListener({
+          startedDateTime: new Date(1704067200000 + ${sent}).toISOString(),
+          time: ${sent * 10},
+          _initiator: { type: 'parser', url: 'https://example.test/index.html', lineNumber: 1 },
+          request: { method: 'GET', url: 'https://example.test/press/${sent}', headers: [] },
+          response: { status: 200, headers: [], content: { size: 2, mimeType: 'text/plain', text: 'ok' } },
+          timings: { wait: 10 },
+          getContent: (callback) => callback('ok', ''),
+        });
+        const painted = () => document.querySelectorAll('#tbody tr[data-row-id]').length === ${sent};
+        if (!await waitFor(painted, 5000)) throw new Error('Request ${sent} was not painted.');
+        if (before && before.isConnected) throw new Error('The list was not repainted, so this case proves nothing.');
+      })()`, true);
+    };
+    const read = () => evaluate(cdp, `({
+      selected: [...document.querySelectorAll('#tbody tr[aria-selected="true"]')].map((row) => row.dataset.rowId),
+      details: document.querySelector('#details').getClientRects().length > 0,
+      opened: window.openedResources.length,
+    })`);
+    try {
+      await waitForLiveNetworkListener(cdp);
+      await evaluate(cdp, `document.querySelector('.title-row th[data-col-id="duration"]').click()`);
+      await receive();
+      await receive();
+      expect(await read()).toEqual({ selected: [], details: false, opened: 0 });
+
+      // A release on another row, or off the list, is not a click.
+      await mouse('mousePressed', await cell(1));
+      await receive();
+      await mouse('mouseReleased', await cell(2));
+      await mouse('mousePressed', await cell(1));
+      await receive();
+      await mouse('mouseReleased', await centerOf('#counter'));
+      expect(await read()).toEqual({ selected: [], details: false, opened: 0 });
+
+      // The modifier of the click is kept. Cmd, as Ctrl opens the menu on a Mac.
+      await mouse('mousePressed', await cell(1), 4);
+      await receive();
+      await mouse('mouseReleased', await cell(1), 4);
+      expect(await read()).toEqual({ selected: ['1'], details: false, opened: 0 });
+
+      // A link in the row still opens its source instead of the details.
+      const link = await centerOf('#request-row-2 [data-col-id="initiator"] a');
+      await mouse('mousePressed', link);
+      await receive();
+      await mouse('mouseReleased', link);
+      expect(await read()).toEqual({ selected: ['1'], details: false, opened: 1 });
+
+      await mouse('mousePressed', await cell(2));
+      await receive();
+      await mouse('mouseReleased', await cell(2));
+      expect(await read()).toEqual({ selected: ['2'], details: true, opened: 1 });
+    } finally {
+      await page.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
   'Japanese operational messages describe sample exit Clear Undo and sanitized export',
   async () => {
     const page = await launchPanelPage({ executable: browserExecutable });

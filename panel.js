@@ -233,7 +233,7 @@ const _NetworkPlus = (function () {
    }),
   });
   const TIMING_EVIDENCE_LIMITATION = 'Browser-observed timing phases help locate reported delay. They do not prove packet loss, cabling or RF faults, or a definitive root cause on the server.';
-  const TEST_EXTENSION_VERSION_FALLBACK = '1.27.0';
+  const TEST_EXTENSION_VERSION_FALLBACK = '1.28.0';
   const SAFE_SUPPORT_UNKNOWN = 'unknown';
   const SAFE_SUPPORT_OTHER_OS = 'Other/unknown';
   const SAFE_SUPPORT_REVIEW_NOTICE = 'This summary intentionally excludes captured traffic. Review it before posting to a public issue.';
@@ -7807,13 +7807,17 @@ const _NetworkPlus = (function () {
     });
   }
 
-  // Byte offset of the CRLFCRLF header/body separator, or -1 when absent.
-  // The split must happen on bytes (not decoded text) so multi-byte body
-  // charsets do not shift the separator position.
+  // Byte offset where the headers end, at the line end before the first empty
+  // line, or -1 when there is none. A single LF ends a line as CRLF does (RFC
+  // 9112 section 2.2), and empty lines before the start line do not count. The
+  // split must happen on bytes (not decoded text) so multi-byte body charsets
+  // do not shift the separator position.
   function findHttpHeaderBodySplit(bytes) {
-    for (let index = 0; index + 3 < bytes.length; index++) {
-      if (bytes[index] === 13 && bytes[index + 1] === 10 && bytes[index + 2] === 13 && bytes[index + 3] === 10) {
-        return index;
+    let start = 0;
+    while (bytes[start] === 13 || bytes[start] === 10) start += 1;
+    for (let index = bytes.indexOf(10, start); index >= 0; index = bytes.indexOf(10, index + 1)) {
+      if (bytes[index + 1] === 10 || (bytes[index + 1] === 13 && bytes[index + 2] === 10)) {
+        return bytes[index - 1] === 13 ? index - 1 : index;
       }
     }
     return -1;
@@ -7828,8 +7832,10 @@ const _NetworkPlus = (function () {
     const headerPart = new TextDecoder().decode(
       separatorIndex >= 0 ? bytes.subarray(0, separatorIndex) : bytes,
     );
-    const bodyBytes = separatorIndex >= 0 ? bytes.subarray(separatorIndex + 4) : new Uint8Array(0);
-    const lines = headerPart.split('\r\n');
+    const skipLineEnd = (index) => index + (bytes[index] === 13 ? 2 : 1);
+    const bodyBytes = separatorIndex >= 0
+      ? bytes.subarray(skipLineEnd(skipLineEnd(separatorIndex))) : new Uint8Array(0);
+    const lines = headerPart.replace(/^[\r\n]+/, '').split(/\r?\n/);
     const startLine = lines.shift() || '';
     if (!startLine) throw createImportError('SAZ HTTP start line is missing.');
     const headers = [];
@@ -7967,7 +7973,8 @@ const _NetworkPlus = (function () {
   // SAZ bodies are stored as raw bytes; decode them with the charset the
   // message's own Content-Type declares (falling back to UTF-8) so imported
   // non-UTF-8 bodies (e.g. Shift_JIS) do not appear garbled. With no charset
-  // declared, a UTF-16 byte order mark names it.
+  // declared, a UTF-16 byte order mark names it, then the XML declaration (RFC
+  // 7303) or the HTML meta element.
   function decodeSazMessageBody(bodyBytes, headers) {
     if (!(bodyBytes instanceof Uint8Array) || bodyBytes.length === 0) return '';
     const contentType = getNormalizedHeaderValue(headers, 'content-type');
@@ -7976,12 +7983,18 @@ const _NetworkPlus = (function () {
       if (bodyBytes[0] === 0xff && bodyBytes[1] === 0xfe) charset = 'utf-16le';
       else if (bodyBytes[0] === 0xfe && bodyBytes[1] === 0xff) charset = 'utf-16be';
     }
-    if (!charset && isHtmlLikeMime(contentType)) {
+    const isXml = /[/+]xml\s*(?:;|$)/i.test(contentType);
+    if (!charset && (isXml || isHtmlLikeMime(contentType))) {
       let asciiPrefix = '';
       for (let index = 0; index < Math.min(bodyBytes.length, 1024); index++) {
         asciiPrefix += String.fromCharCode(bodyBytes[index]);
       }
-      charset = extractHtmlMetaCharset(asciiPrefix);
+      const declaration = isXml
+        ? /^<\?xml\s[^>]*?\bencoding\s*=\s*["']([a-z][a-z0-9._-]*)["']/i.exec(asciiPrefix) : null;
+      if (declaration) charset = declaration[1];
+      else if (isHtmlLikeMime(contentType)) charset = extractHtmlMetaCharset(asciiPrefix);
+      // What was just read byte by byte is not in UTF-16, whatever it says.
+      if (createBodyTextDecoder(charset).encoding.startsWith('utf-16')) charset = '';
     }
     return createBodyTextDecoder(charset).decode(bodyBytes);
   }
@@ -8065,11 +8078,15 @@ const _NetworkPlus = (function () {
     if (!client && !server) throw createImportError('SAZ HTTP payload is invalid.');
     const request = { method: '', url: '', httpVersion: '', headers: [], postData: null, bodySize: -1 };
     if (client) {
-      const requestParts = client.startLine.trim().split(/\s+/);
-      if (requestParts.length < 3) throw createImportError('SAZ request start line is invalid.');
-      request.method = requestParts.shift();
-      request.httpVersion = requestParts.pop();
-      request.url = requestParts.join(' ');
+      // The URL is all that lies between the first blank and the last one, so
+      // spaces that were never encoded stay as they are.
+      const line = client.startLine.trim();
+      const first = line.search(/[ \t]/);
+      const last = Math.max(line.lastIndexOf(' '), line.lastIndexOf('\t'));
+      if (first < 0) throw createImportError('SAZ request start line is invalid.');
+      request.method = line.slice(0, first);
+      request.httpVersion = line.slice(last + 1);
+      request.url = line.slice(first, last).trim();
       if (!request.method || !request.url || !request.httpVersion) {
         throw createImportError('SAZ request start line is invalid.');
       }
@@ -8077,29 +8094,28 @@ const _NetworkPlus = (function () {
       if (client.body) {
         request.postData = { mimeType: getNormalizedHeaderValue(client.headers, 'content-type'), text: client.body };
       }
-      const requestBodyBoundary = findHttpHeaderBodySplit(clientBytes);
-      if (requestBodyBoundary >= 0) request.bodySize = clientBytes.length - requestBodyBoundary - 4;
+      if (findHttpHeaderBodySplit(clientBytes) >= 0) request.bodySize = client.content.wireSize;
     }
     // A row shows one protocol, so the half that exists names it for both.
     const response = {
       status: 0, statusText: '', httpVersion: request.httpVersion, headers: [], content: { size: -1, mimeType: '' }, bodySize: -1,
     };
     if (server) {
-      const responseParts = server.startLine.trim().split(/\s+/);
-      if (responseParts.length < 2 || !/^\d{3}$/.test(responseParts[1])) {
-        throw createImportError('SAZ response start line is invalid.');
-      }
-      response.httpVersion = responseParts.shift();
-      response.status = Number(responseParts.shift());
-      response.statusText = responseParts.join(' ');
+      const statusLine = /^(\S+)\s+(\d{3})(?:\s+([^]*))?$/.exec(server.startLine.trim());
+      if (!statusLine) throw createImportError('SAZ response start line is invalid.');
+      response.httpVersion = statusLine[1];
+      response.status = Number(statusLine[2]);
+      response.statusText = statusLine[3] || '';
       response.headers = server.headers;
+      const location = getNormalizedHeaderValue(server.headers, 'location');
+      if (location) response.redirectURL = location;
       // bodySize is what crossed the wire; the content is what it decodes to.
       // Bytes that are not text stay bytes, to be shown as an image or in hex.
       const { bytes, wireSize, inflated, binary } = server.content;
       response.bodySize = wireSize;
       response.content = {
         size: bytes.length,
-        mimeType: getNormalizedHeaderValue(server.headers, 'content-type').split(';')[0],
+        mimeType: getNormalizedHeaderValue(server.headers, 'content-type').split(';')[0].trim(),
         ...(inflated ? { compression: bytes.length - wireSize } : {}),
         ...(binary ? { text: bytesToBase64(bytes), encoding: 'base64' } : { text: server.body }),
       };
@@ -30990,6 +31006,31 @@ const _NetworkPlus = (function () {
 
       showAccessiblePopupAt(contextMenu, x, y, invokingRow, null, restoreContextMenuFocus);
     };
+
+    // A repaint between the press and the release replaces the pressed row's
+    // element, and the browser then sends no click: a sorted live list, which
+    // repaints for every request, lost clicks. A release on the same request
+    // gets the click it would have had.
+    let rowPress = null;
+    document.addEventListener('mousedown', (event) => {
+      const element = event.button === 0 ? event.target.closest?.('#tbody tr[data-row-id]') : null;
+      rowPress = element ? { element, onLink: !!event.target.closest('a') } : null;
+    }, true);
+    // Ctrl+press on a Mac opens the row menu and is no click.
+    document.addEventListener('contextmenu', () => { rowPress = null; }, true);
+    document.addEventListener('mouseup', (event) => {
+      if (event.button !== 0) return;
+      const press = rowPress;
+      rowPress = null;
+      if (!press || press.element.isConnected) return;
+      const tr = event.target.closest?.('#tbody tr[data-row-id]');
+      if (!tr || tr.dataset.rowId !== press.element.dataset.rowId) return;
+      const link = press.onLink ? event.target.closest('a') : null;
+      const { detail, ctrlKey, metaKey, shiftKey, altKey } = event;
+      (link || tr).dispatchEvent(new MouseEvent('click', {
+        bubbles: true, cancelable: true, view: window, detail, ctrlKey, metaKey, shiftKey, altKey,
+      }));
+    }, true);
 
     tableWrap.addEventListener('contextmenu', (event) => {
       const tr = event.target.closest('tbody tr[data-row-id]');
