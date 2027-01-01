@@ -233,7 +233,7 @@ const _NetworkPlus = (function () {
    }),
   });
   const TIMING_EVIDENCE_LIMITATION = 'Browser-observed timing phases help locate reported delay. They do not prove packet loss, cabling or RF faults, or a definitive root cause on the server.';
-  const TEST_EXTENSION_VERSION_FALLBACK = '1.26.0';
+  const TEST_EXTENSION_VERSION_FALLBACK = '1.27.0';
   const SAFE_SUPPORT_UNKNOWN = 'unknown';
   const SAFE_SUPPORT_OTHER_OS = 'Other/unknown';
   const SAFE_SUPPORT_REVIEW_NOTICE = 'This summary intentionally excludes captured traffic. Review it before posting to a public issue.';
@@ -1491,6 +1491,7 @@ const _NetworkPlus = (function () {
    * @returns {NetworkPlus.ServedFrom}
    */
   function normalizeServedFrom(value) {
+    if (!value) return '';
     return Object.prototype.hasOwnProperty.call(SERVED_FROM_TEXT_KEYS, /** @type {string} */ (value))
       ? /** @type {NetworkPlus.ServedFrom} */ (value)
       : '';
@@ -3012,6 +3013,27 @@ const _NetworkPlus = (function () {
   // long come by a second rare pair too easily.
   const MIN_STANDALONE_RARE_PAIRS = 2;
   const MAX_STANDALONE_TOKEN_LENGTH = 32;
+  // How likely each letter pair is in written words, joins between words
+  // included, against letters drawn at random: a row for each first letter a
+  // to z, a digit for each second letter, 6 for as likely as at random and one
+  // bit a step. Taken from the words of open-source documentation and type
+  // declarations and from words of 11 other languages in Latin letters. The
+  // rare pairs above say that a pair is odd; this adds up all of them, so a
+  // token without one odd pair still shows, and one odd join is outweighed.
+  const LETTER_PAIR_WEIGHTS = [
+    '46764453645867460878544153', '84449322732832642774722252', '73628218626631920647612041',
+    '75669544834655752675644123', '64785554523668363886453632', '83438722922634732665623262',
+    '75668566734657662675744244', '84439322722646832657622142', '65767562234669740577161425',
+    '86578444844444854584654444', '84559533733545542485834263', '84468433813833741465652071',
+    '85349322832362781363522112', '74777584733445642578553032', '55655542525679560876756323',
+    '82448224712723871866522131', '44444444644744444444944444', '84569443815455753576544043',
+    '75758536725654664578744144', '73549436813533741776624153', '75657354635768561887522114',
+    '83339343822334632533523222', '84457438833647843774333333', '64848434833444483458434333',
+    '76766645734666773677656234', '84449437633443743444733376',
+  ];
+  // At this sum or below, letters are taken for random ones. The lowest of 493
+  // error codes, states and constants in use is -5.
+  const MAX_RANDOM_PAIR_SCORE = -10;
 
   /**
    * @param {string} digits
@@ -3179,11 +3201,42 @@ const _NetworkPlus = (function () {
       const wordJoin = longestConsonantRun >= 5 && consonantRunsOfFour < 2;
       if (!wordJoin && usesLettersEvenly(text, letters)) signals += 1;
     }
-    if (signals < 2 && standalone && !joined && length <= MAX_STANDALONE_TOKEN_LENGTH &&
-        (lowers === 0 || lowers === letters)) {
-      return rarePairs >= MIN_STANDALONE_RARE_PAIRS || (signals === 1 && rarePairs >= 1);
+    if (signals >= 2) return true;
+    if (joined || (lowers > 0 && lowers < letters)) return false;
+    if (standalone && length <= MAX_STANDALONE_TOKEN_LENGTH &&
+        (rarePairs >= MIN_STANDALONE_RARE_PAIRS || (signals === 1 && rarePairs >= 1))) {
+      return true;
     }
-    return signals >= 2;
+    // Of one case, wherever it stands. Two cases are left out: a record's own
+    // identifier (job_ and 24 letters) reads the same as a token there.
+    return length >= MIN_RANDOM_TOKEN_LENGTH && pairsLettersAtRandom(text);
+  }
+
+  // Adds up LETTER_PAIR_WEIGHTS over the pairs of the text. A digit or a
+  // separator ends a pair and so does a capital that starts a word; a doubled
+  // letter says nothing, so a mask (XXXXXXXX) or a filler (aaaaaaaa) is not
+  // judged by it.
+  /**
+   * @param {string} text
+   * @returns {boolean}
+   */
+  function pairsLettersAtRandom(text) {
+    let score = 0;
+    let previous = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      const letter = code | 32;
+      if (letter < 97 || letter > 122) {
+        previous = 0;
+        continue;
+      }
+      const startsWord = previous >= 97 && code < 97;
+      if (previous && !startsWord && (previous | 32) !== letter) {
+        score += Number(LETTER_PAIR_WEIGHTS[(previous | 32) - 97][letter - 97]) - 6;
+      }
+      previous = code;
+    }
+    return score <= MAX_RANDOM_PAIR_SCORE;
   }
 
   // The index of coincidence: how often two letters picked from the text
@@ -3412,7 +3465,8 @@ const _NetworkPlus = (function () {
    */
   function isStateLabel(value) {
     if (typeof value !== 'string' || value.length === 0 || value.length > 48) return false;
-    return splitLabel(value).every(isLabelWord) && redactSecretText(value, 'standard').count === 0;
+    return splitLabel(value).every(isLabelWord) && !pairsLettersAtRandom(value) &&
+      redactSecretText(value, 'standard').count === 0;
   }
 
   // What a bare `state` field says when it is a status and not the state
@@ -3451,7 +3505,7 @@ const _NetworkPlus = (function () {
     const pieces = splitLabel(value);
     if (!pieces.some((piece) => /[A-Za-z]{2}/.test(piece))) return false;
     return pieces.every((piece) => isLabelWord(piece) || /^\d{1,5}$/.test(piece) || /^[A-Z]{1,12}\d{1,8}$/.test(piece)) &&
-      redactSecretText(value, 'standard').count === 0;
+      !pairsLettersAtRandom(value) && redactSecretText(value, 'standard').count === 0;
   }
 
   // `code` and `...State` inside free text, where there are no sibling
@@ -5852,13 +5906,61 @@ const _NetworkPlus = (function () {
   const PAYLOAD_SEARCH_MAX_CHARS = 16 * 1024 * 1024;
   const PAYLOAD_SEARCH_TIMEOUT_MS = 4000;
 
+  // Questions are answered in the order they were asked. One may be asked while
+  // another is still being answered, so that the worker goes on with it at once
+  // instead of waiting for this thread; its time starts when its turn comes.
   function createPayloadSearcher(signal) {
     let worker = null;
-    let cancel = null;
-    const close = () => {
-      cancel?.();
-      worker?.terminate();
+    const waiting = [];
+    const answerFirst = (results, reason) => {
+      const question = waiting.shift();
+      if (!question) return;
+      clearTimeout(question.timeout);
+      question.resolve({ results, reason });
+    };
+    const stop = () => {
+      if (!worker) return;
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.terminate();
       worker = null;
+    };
+    const startTimeout = () => {
+      if (waiting.length) waiting[0].timeout = setTimeout(() => fail('timeout'), PAYLOAD_SEARCH_TIMEOUT_MS);
+    };
+    // The question being answered goes without; a new worker takes the others.
+    const fail = (reason) => {
+      stop();
+      answerFirst(null, reason);
+      startTimeout();
+      for (const question of waiting.slice()) post(question);
+    };
+    const post = (question) => {
+      if (!waiting.includes(question)) return;
+      try {
+        if (!worker) {
+          worker = new Worker('payload-search.js');
+          worker.onmessage = ({ data }) => {
+            if (data === null) {
+              fail();
+              return;
+            }
+            answerFirst(data);
+            startTimeout();
+          };
+          worker.onerror = (event) => {
+            event.preventDefault();
+            fail('failed');
+          };
+        }
+        worker.postMessage(question.message);
+      } catch (_error) {
+        fail('failed');
+      }
+    };
+    const close = () => {
+      stop();
+      while (waiting.length) answerFirst(null, 'queued');
       signal?.removeEventListener('abort', close);
     };
     signal?.addEventListener('abort', close, { once: true });
@@ -5866,32 +5968,10 @@ const _NetworkPlus = (function () {
     const ask = (message) => {
       if (signal?.aborted) return Promise.resolve({ results: null, reason: 'queued' });
       return new Promise((resolve) => {
-        const finish = (value, reason) => {
-          clearTimeout(timeout);
-          cancel = null;
-          if (worker) {
-            worker.onmessage = null;
-            worker.onerror = null;
-            if (value === null) {
-              worker.terminate();
-              worker = null;
-            }
-          }
-          resolve({ results: value, reason });
-        };
-        const timeout = setTimeout(() => finish(null, 'timeout'), PAYLOAD_SEARCH_TIMEOUT_MS);
-        cancel = () => finish(null, 'queued');
-        try {
-          if (!worker) worker = new Worker('payload-search.js');
-          worker.onmessage = ({ data }) => finish(data);
-          worker.onerror = (event) => {
-            event.preventDefault();
-            finish(null, 'failed');
-          };
-          worker.postMessage(message);
-        } catch (_error) {
-          finish(null, 'failed');
-        }
+        const question = { message, resolve, timeout: undefined };
+        waiting.push(question);
+        if (waiting.length === 1) startTimeout();
+        post(question);
       });
     };
     const scanWithStatus = (text, regexes, after = null, webSocketAliases = false) => {
@@ -5916,20 +5996,43 @@ const _NetworkPlus = (function () {
 
   // Groups rows whose HAR entries lie close together, so each group is read
   // from the file once. An entry too large to share a read is its own group.
-  function planArchiveSearchBatches(rows) {
-    const items = rows
-      .map((row) => ({ row, range: row._responseSearchSource.byteRange() }))
-      .sort((a, b) => a.range[0] - b.range[0]);
+  // Null when the place of a row in the file is not known.
+  //
+  // The places are kept as numbers and not as an object for each row: every
+  // search plans the archive again, and walking a million small objects is
+  // what slows down most while other programs keep the memory busy.
+  /**
+   * @param {NetworkPlus.RequestRow[]} rows
+   * @param {number} [fileSize]
+   * @returns {NetworkPlus.ArchiveSearchBatch[] | null}
+   */
+  function planArchiveSearchBatches(rows, fileSize = Infinity) {
+    let inOrder = rows;
+    let places = new Float64Array(rows.length * 2);
+    let ordered = true;
+    for (let i = 0; i < rows.length; i++) {
+      const range = rows[i]._responseSearchSource?.byteRange?.();
+      if (!isHarByteRange(range, fileSize)) return null;
+      if (i && range[0] < places[i * 2 - 2]) ordered = false;
+      places[i * 2] = range[0];
+      places[i * 2 + 1] = range[1];
+    }
+    if (!ordered) {
+      const unsorted = places;
+      const order = rows.map((_row, i) => i).sort((a, b) => unsorted[a * 2] - unsorted[b * 2]);
+      inOrder = order.map((i) => rows[i]);
+      places = new Float64Array(unsorted.length);
+      order.forEach((from, i) => places.set(unsorted.subarray(from * 2, from * 2 + 2), i * 2));
+    }
+    /** @type {NetworkPlus.ArchiveSearchBatch[]} */
     const batches = [];
-    let batch = null;
-    for (const item of items) {
-      const last = batch && batch[batch.length - 1];
-      if (!last || item.range[0] - last.range[1] > ARCHIVE_SEARCH_MAX_GAP_BYTES ||
-          item.range[1] - batch[0].range[0] > ARCHIVE_SEARCH_BATCH_BYTES) {
-        batch = [];
-        batches.push(batch);
-      }
-      batch.push(item);
+    let first = 0;
+    for (let i = 1; i <= inOrder.length; i++) {
+      if (i < inOrder.length && places[i * 2] - places[i * 2 - 1] <= ARCHIVE_SEARCH_MAX_GAP_BYTES &&
+          places[i * 2 + 1] - places[first * 2] <= ARCHIVE_SEARCH_BATCH_BYTES) continue;
+      // A copy, because a view would send the places of every row to the worker.
+      batches.push({ rows: inOrder.slice(first, i), ranges: places.slice(first * 2, i * 2) });
+      first = i;
     }
     return batches;
   }
@@ -5953,16 +6056,16 @@ const _NetworkPlus = (function () {
 
   // The bodies the import located, for the worker: three numbers per row.
   /**
-   * @param {NetworkPlus.ArchiveSearchItem[]} batch
+   * @param {NetworkPlus.RequestRow[]} rows
    * @returns {Uint32Array | null} null when the import located none of them.
    */
-  function describeArchiveSearchBodies(batch) {
+  function describeArchiveSearchBodies(rows) {
     let bodies = null;
-    for (let i = 0; i < batch.length; i++) {
+    for (let i = 0; i < rows.length; i++) {
       // A row evicted since the batches were planned has no source left.
-      const source = batch[i].row._responseSearchSource;
+      const source = rows[i]._responseSearchSource;
       if (!source || !source.bodyKind) continue;
-      if (!bodies) bodies = new Uint32Array(batch.length * 3);
+      if (!bodies) bodies = new Uint32Array(rows.length * 3);
       bodies[i * 3] = source.bodyOffset;
       bodies[i * 3 + 1] = source.bodyLength;
       bodies[i * 3 + 2] = source.bodyKind;
@@ -5982,14 +6085,26 @@ const _NetworkPlus = (function () {
     const mark = {};
     /** @type {WeakSet<NetworkPlus.RequestRow>} */
     const others = new WeakSet();
-    return {
+    // Written out for each field: a computed name is several times slower to
+    // reach, and every row of the archive is marked by every search.
+    return field === 'attemptedBy' ? {
       has(row) {
         const source = row._responseSearchSource;
-        return source ? source[field] === mark : others.has(row);
+        return source ? source.attemptedBy === mark : others.has(row);
       },
       add(row) {
         const source = row._responseSearchSource;
-        if (source) source[field] = mark;
+        if (source) source.attemptedBy = mark;
+        else others.add(row);
+      },
+    } : {
+      has(row) {
+        const source = row._responseSearchSource;
+        return source ? source.searchedBy === mark : others.has(row);
+      },
+      add(row) {
+        const source = row._responseSearchSource;
+        if (source) source.searchedBy = mark;
         else others.add(row);
       },
     };
@@ -7276,7 +7391,8 @@ const _NetworkPlus = (function () {
    * @returns {range is NetworkPlus.CheckedByteRange}
    */
   function isHarByteRange(range, fileSize) {
-    return Array.isArray(range) && range.length === 2 && range.every(Number.isSafeInteger) &&
+    return Array.isArray(range) && range.length === 2 &&
+      Number.isSafeInteger(range[0]) && Number.isSafeInteger(range[1]) &&
       range[0] >= 0 && range[1] > range[0] && range[1] <= fileSize;
   }
 
@@ -8453,16 +8569,14 @@ const _NetworkPlus = (function () {
   // Rules a value out without lowercasing a copy of it. Only U+0130 and U+212A
   // lowercase to text with an ASCII letter, so a value without them can match
   // an ASCII query only where the query itself appears in either case.
-  let literalFilterQuery = null;
-  let literalFilter = null;
-  function getLiteralQueryFilter(query) {
-    if (literalFilterQuery !== query) {
-      literalFilterQuery = query;
-      literalFilter = /^\p{ASCII}+$/u.test(query)
-        ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '|[\\u0130\\u212a]', 'i')
-        : null;
-    }
-    return literalFilter;
+  /**
+   * @param {string} query
+   * @returns {RegExp | null}
+   */
+  function createLiteralQueryFilter(query) {
+    return /^\p{ASCII}+$/u.test(query)
+      ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '|[\\u0130\\u212a]', 'i')
+      : null;
   }
 
   /**
@@ -8475,13 +8589,29 @@ const _NetworkPlus = (function () {
    * @returns {boolean}
    */
   function deepSearchMatch(row, query, scope, options) {
-    if (!query) return false;
+    return createRowSearcher(query, scope, options)(row);
+  }
+
+  // How many values and headers that did not match a searcher remembers.
+  const ROW_SEARCHER_MAX_MISSED = 256;
+
+  // deepSearchMatch for many rows: what depends on the query, scope and
+  // options alone is worked out once.
+  /**
+   * @param {string} query
+   * @param {Partial<NetworkPlus.SearchScope>} scope
+   * @param {Partial<NetworkPlus.SearchOptions>} [options]
+   * @returns {(row: Partial<NetworkPlus.RequestRow>) => boolean}
+   */
+  function createRowSearcher(query, scope, options) {
+    if (!query) return () => false;
     const opts = options || {};
     /** @type {(value: string) => boolean} */
     let matchesValue;
+    let pathFollowsUrl = false;
     if (opts.regex || opts.wholeWord || opts.caseSensitive) {
       const compiled = compileSearchQuery(query, opts);
-      if (compiled.error || !compiled.regex) return false;
+      if (compiled.error || !compiled.regex) return () => false;
       const regex = compiled.regex;
       matchesValue = (value) => {
         regex.lastIndex = 0; // shared global regex from the compile cache
@@ -8489,45 +8619,65 @@ const _NetworkPlus = (function () {
       };
     } else {
       const lcq = query.toLowerCase();
-      const mayMatch = getLiteralQueryFilter(query);
-      matchesValue = (value) => (!mayMatch || mayMatch.test(value)) && value.toLowerCase().indexOf(lcq) > -1;
+      const mayMatch = createLiteralQueryFilter(query);
+      pathFollowsUrl = !!mayMatch;
+      // Lowercasing at most doubles a value (U+0130 becomes two characters),
+      // so one shorter than half the query cannot hold it.
+      const shortest = lcq.length / 2;
+      matchesValue = (value) => value.length >= shortest && (!mayMatch || mayMatch.test(value)) &&
+        value.toLowerCase().indexOf(lcq) > -1;
     }
-
-    // URL / Domain / Path search
-    if (scope.url !== false) {
-      const urlFields = [row.url, row.domain, row.path, row.method, String(row.status || ''), row.type, row.failureReason];
-      for (let i = 0; i < urlFields.length; i++) {
-        if (urlFields[i] && matchesValue(/** @type {string} */ (urlFields[i]))) return true;
+    /** @type {(value: string | null | undefined) => boolean} */
+    const matches = (value) => !!value && matchesValue(value);
+    // A capture repeats a few hosts, methods, statuses and types, and its
+    // import shares one object per repeated header: those are ruled out once.
+    /** @type {Set<unknown>} */
+    const missedValues = new Set();
+    /** @type {Set<unknown>} */
+    const missedDomains = new Set();
+    /** @type {(value: string | number | null | undefined, missed: Set<unknown>) => boolean} */
+    const matchesRepeated = (value, missed) => {
+      if (!value || missed.has(value)) return false;
+      if (matchesValue(String(value))) return true;
+      if (missed.size < ROW_SEARCHER_MAX_MISSED) missed.add(value);
+      return false;
+    };
+    /** @type {(headers: readonly NetworkPlus.NamedValue[], missed: NetworkPlus.NamedValue[]) => boolean} */
+    const matchesHeaders = (headers, missed) => {
+      for (let i = 0; i < headers.length; i++) {
+        const header = headers[i];
+        if (missed[i] === header) continue;
+        if (matches(header.name) || matches(header.value)) return true;
+        if (i < ROW_SEARCHER_MAX_MISSED) missed[i] = header;
       }
-    }
+      return false;
+    };
+    /** @type {NetworkPlus.NamedValue[]} */
+    const missedRequestHeaders = [];
+    /** @type {NetworkPlus.NamedValue[]} */
+    const missedResponseHeaders = [];
+    /** @type {(row: Partial<NetworkPlus.RequestRow>) => boolean} */
+    const matchesUrl = (row) => {
+      const { url, path } = row;
+      if (matches(url) || matchesRepeated(row.domain, missedDomains)) return true;
+      // The path is most often the end of the URL, where the query was just
+      // looked for. An ASCII query is found letter by letter, so what comes
+      // before the path cannot change the answer.
+      return !(pathFollowsUrl && url && path && url.endsWith(path)) && matches(path);
+    };
 
-    if (scope.reqBody) {
-      const postText = row.requestPostData && row.requestPostData.text ? row.requestPostData.text : '';
-      if (postText && matchesValue(postText)) return true;
-    }
-
-    if (scope.resBody && !hasBinaryCachedResponse(row)) {
-      const resText = row.responseContentText != null ? row.responseContentText : row.responseContent || '';
-      if (resText && matchesValue(resText)) return true;
-    }
-
-    if (scope.reqHeaders) {
-      const reqH = row.requestHeaders || [];
-      for (let i = 0; i < reqH.length; i++) {
-        const h = reqH[i];
-        if ((h.name && matchesValue(h.name)) || (h.value && matchesValue(h.value))) return true;
-      }
-    }
-
-    if (scope.resHeaders) {
-      const resH = row.responseHeaders || [];
-      for (let i = 0; i < resH.length; i++) {
-        const h = resH[i];
-        if ((h.name && matchesValue(h.name)) || (h.value && matchesValue(h.value))) return true;
-      }
-    }
-
-    return false;
+    return (row) => {
+      // URL / Domain / Path search
+      if (scope.url !== false &&
+          (matchesUrl(row) || matchesRepeated(row.method, missedValues) ||
+            matchesRepeated(row.status, missedValues) || matchesRepeated(row.type, missedValues) ||
+            matches(row.failureReason))) return true;
+      if (scope.reqBody && row.requestPostData && matches(row.requestPostData.text)) return true;
+      if (scope.resBody && !hasBinaryCachedResponse(row) &&
+          matches(row.responseContentText != null ? row.responseContentText : row.responseContent)) return true;
+      if (scope.reqHeaders && row.requestHeaders && matchesHeaders(row.requestHeaders, missedRequestHeaders)) return true;
+      return !!scope.resHeaders && !!row.responseHeaders && matchesHeaders(row.responseHeaders, missedResponseHeaders);
+    };
   }
 
   // Every row field deepSearchMatch reads, including what
@@ -8535,30 +8685,102 @@ const _NetworkPlus = (function () {
   // keeps its earlier answers.
   /**
    * @param {Partial<NetworkPlus.RequestRow>} row
-   * @returns {unknown[]}
+   * @returns {NetworkPlus.SearchedRowFields}
    */
   function readSearchedRowFields(row) {
     const post = row.requestPostData;
-    return [
-      row.url, row.domain, row.path, row.method, row.status, row.type, row.failureReason,
-      post, post && post.text, row.requestHeaders, row.responseHeaders,
-      row.responseContentState, row.responseContentEncoding, row.responseContent, row.responseContentText,
-    ];
+    // One object is a smaller and quicker copy than an array of the values.
+    return {
+      url: row.url, domain: row.domain, path: row.path, method: row.method, status: row.status, type: row.type,
+      failureReason: row.failureReason, post, postText: post && post.text,
+      requestHeaders: row.requestHeaders, responseHeaders: row.responseHeaders,
+      contentState: row.responseContentState, contentEncoding: row.responseContentEncoding,
+      content: row.responseContent, contentText: row.responseContentText,
+    };
   }
 
   /**
-   * @param {unknown[]} fields
+   * @param {NetworkPlus.SearchedRowFields} fields
    * @param {Partial<NetworkPlus.RequestRow>} row
    * @returns {boolean}
    */
   function hasSameSearchedRowFields(fields, row) {
     const post = row.requestPostData;
-    return fields[0] === row.url && fields[1] === row.domain && fields[2] === row.path &&
-      fields[3] === row.method && fields[4] === row.status && fields[5] === row.type &&
-      fields[6] === row.failureReason && fields[7] === post && fields[8] === (post && post.text) &&
-      fields[9] === row.requestHeaders && fields[10] === row.responseHeaders &&
-      fields[11] === row.responseContentState && fields[12] === row.responseContentEncoding &&
-      fields[13] === row.responseContent && fields[14] === row.responseContentText;
+    return fields.url === row.url && fields.domain === row.domain && fields.path === row.path &&
+      fields.method === row.method && fields.status === row.status && fields.type === row.type &&
+      fields.failureReason === row.failureReason && fields.post === post && fields.postText === (post && post.text) &&
+      fields.requestHeaders === row.requestHeaders && fields.responseHeaders === row.responseHeaders &&
+      fields.contentState === row.responseContentState && fields.contentEncoding === row.responseContentEncoding &&
+      fields.content === row.responseContent && fields.contentText === row.responseContentText;
+  }
+
+  // The entries of a search memo by row. Every row of a large capture has one,
+  // and a Map spends more time on hashing the rows than the search on most of
+  // them. A row's id is its place here instead: pages of consecutive ids, so
+  // ids that start high or have gaps cost little. A row without a usable id,
+  // or whose place another row has, is kept in a Map.
+  const ROW_TABLE_PAGE_BITS = 10;
+  const ROW_TABLE_PAGE_ROWS = 1 << ROW_TABLE_PAGE_BITS;
+  const ROW_TABLE_MAX_ID = 2 ** 31;
+  function createRowTable() {
+    const pages = new Map();
+    const others = new Map();
+    let size = 0;
+    let lastNumber = -1;
+    let lastPage;
+    const pageOf = (id) => {
+      const number = id >>> ROW_TABLE_PAGE_BITS;
+      if (number !== lastNumber) {
+        lastNumber = number;
+        lastPage = pages.get(number);
+      }
+      return lastPage;
+    };
+    const hasPlace = (id) => Number.isInteger(id) && id >= 0 && id < ROW_TABLE_MAX_ID;
+    const get = (row) => {
+      const { id } = row;
+      if (hasPlace(id)) {
+        const entry = pageOf(id)?.[id & (ROW_TABLE_PAGE_ROWS - 1)];
+        if (entry && entry.row === row) return entry;
+      }
+      return others.size ? others.get(row) : undefined;
+    };
+    return {
+      get size() { return size; },
+      get,
+      // An entry names its row, which tells it from another row with that id.
+      set(row, entry) {
+        const { id } = row;
+        const known = get(row);
+        if (!known) size += 1;
+        if (hasPlace(id) && !others.has(row)) {
+          let page = pageOf(id);
+          if (!page) {
+            page = lastPage = new Array(ROW_TABLE_PAGE_ROWS).fill(undefined);
+            pages.set(lastNumber, page);
+          }
+          const place = id & (ROW_TABLE_PAGE_ROWS - 1);
+          if (known || !page[place]) {
+            page[place] = entry;
+            return;
+          }
+        }
+        others.set(row, entry);
+      },
+      delete(row) {
+        const known = get(row);
+        if (!known) return false;
+        size -= 1;
+        if (!others.delete(row)) pageOf(row.id)[row.id & (ROW_TABLE_PAGE_ROWS - 1)] = undefined;
+        return true;
+      },
+      * keys() {
+        for (const page of pages.values()) {
+          for (const entry of page) if (entry) yield entry.row;
+        }
+        yield* others.keys();
+      },
+    };
   }
 
   // Answers are kept as one bit per query, for this many queries.
@@ -8581,7 +8803,7 @@ const _NetworkPlus = (function () {
       previousBits.every((bit, index) => bit === index);
     // Another refresh may still be reading the previous entry, so it stays as it is.
     const carryAnswers = (entry) => {
-      const carried = { fields: entry.fields, known: 0, hits: 0 };
+      const carried = { row: entry.row, fields: entry.fields, known: 0, hits: 0 };
       previousBits.forEach((bit, index) => {
         if (bit < 0) return;
         carried.known |= ((entry.known >> bit) & 1) << index;
@@ -8589,7 +8811,8 @@ const _NetworkPlus = (function () {
       });
       return carried;
     };
-    const rows = new Map();
+    const rows = createRowTable();
+    const searchers = wanted.map((query) => createRowSearcher(query, scope, options));
     const changedRows = [];
     // Set by resume: an entry of this memo is then checked against its row.
     let recheck = false;
@@ -8601,7 +8824,7 @@ const _NetworkPlus = (function () {
         if (!sameQueries) entry = carryAnswers(entry);
       } else {
         if (entry) changedRows.push(row);
-        entry = { fields: readSearchedRowFields(row), known: 0, hits: 0 };
+        entry = { row, fields: readSearchedRowFields(row), known: 0, hits: 0 };
       }
       rows.set(row, entry);
       return entry;
@@ -8627,7 +8850,7 @@ const _NetworkPlus = (function () {
         const mask = 1 << bit;
         if (!(entry.known & mask)) {
           entry.known |= mask;
-          if (deepSearchMatch(row, query, scope, options)) entry.hits |= mask;
+          if (searchers[bit](row)) entry.hits |= mask;
         }
         return (entry.hits & mask) !== 0;
       },
@@ -9183,8 +9406,10 @@ const _NetworkPlus = (function () {
    */
   function classifyStatusClass(status) {
     if (!Number.isInteger(status)) return 'other';
-    const statusClass = `${Math.floor(status / 100)}xx`;
-    return STATUS_CLASS_KEYS.includes(statusClass) ? /** @type {NetworkPlus.StatusClass} */ (statusClass) : 'other';
+    if (status >= 200 && status < 300) return '2xx';
+    if (status >= 300 && status < 400) return '3xx';
+    if (status >= 400 && status < 500) return '4xx';
+    return status >= 500 && status < 600 ? '5xx' : 'other';
   }
 
   const TRAFFIC_TIMELINE_BINS = 12;
@@ -15416,6 +15641,26 @@ const _NetworkPlus = (function () {
     return true;
   }
 
+  // Whether evaluateFilterRule accepts any value for this rule, as it does for
+  // the blank rules every column starts with. A list of a million rows would
+  // otherwise ask each of them for every row.
+  /**
+   * @param {NetworkPlus.FilterRule} rule
+   * @returns {boolean}
+   */
+  function acceptsEveryValue(rule) {
+    const isBlank = (/** @type {unknown} */ value) => value == null || !String(value).trim();
+    if (rule.mode === 'methodSet') return !rule.include;
+    if (rule.mode === 'statusSet') return false;
+    if (rule.mode === 'urlAdvanced') return [rule.includeAny, rule.includeAll, rule.excludeAny].every(isBlank);
+    if (rule.mode === 'timeRange') return !rule.start && !rule.end;
+    if (rule.mode === 'multiText') {
+      return !rule.conditions ||
+        rule.conditions.every((condition) => !isValuelessFilterOperator(condition?.op) && isBlank(condition?.value));
+    }
+    return rule.op !== 'empty' && rule.op !== 'notempty' && isBlank(rule.value);
+  }
+
   function getSortedRows(rows) {
     const sorted = rows.slice();
     if (!state.sort.colId || !state.sort.direction) return sorted;
@@ -15434,7 +15679,7 @@ const _NetworkPlus = (function () {
       const colId = col.id;
       if (isVisualOnlyColumn(colId)) continue;
       const rule = getApplicableFilterRule(state.columnFilterRules[colId]);
-      if (!rule) continue;
+      if (!rule || acceptsEveryValue(rule)) continue;
       // A capture has few methods and statuses, so each is judged once.
       const answers = rule.mode === 'methodSet' || rule.mode === 'statusSet' ? new Map() : null;
       filters.push({ colId, rule, isNumeric: NUMERIC_COLUMNS.indexOf(colId) > -1, answers });
@@ -23185,6 +23430,7 @@ const _NetworkPlus = (function () {
         searched: createResponseSearchMarks('searchedBy'), matches: new WeakMap(),
         reasons: new WeakMap(),
         running: false,
+        done: null,
       } : null;
     }
     const job = srch.fullResponses;
@@ -23201,6 +23447,8 @@ const _NetworkPlus = (function () {
         (isApplicableSearchKeyword(kw, srch.options) ? kw.query : '') === queries[i]) &&
       srch.keywords.length === queries.length && JSON.stringify(srch.options) === optionsKey;
     job.running = true;
+    let finish;
+    job.done = new Promise((resolve) => { finish = resolve; });
     // Batch archive lookups by File. Re-reading from byte zero per request is
     // quadratic for large captures, especially when the body cache has evicted rows.
     const NO_ARCHIVE_SEARCH_HITS = [];
@@ -23250,11 +23498,17 @@ const _NetworkPlus = (function () {
       };
       const archives = new Map();
       try {
+        let groupFile = null;
+        let fileGroup = null;
         for (const row of rows) {
           const source = row._responseSearchSource;
           if (source) {
-            if (!archives.has(source.file)) archives.set(source.file, []);
-            archives.get(source.file).push(row);
+            if (source.file !== groupFile) {
+              groupFile = source.file;
+              if (!archives.has(groupFile)) archives.set(groupFile, []);
+              fileGroup = archives.get(groupFile);
+            }
+            fileGroup.push(row);
           } else {
             // The search can only change while a scan waits.
             if (!current()) return;
@@ -23263,6 +23517,7 @@ const _NetworkPlus = (function () {
         }
         for (const [file, group] of archives) {
           if (!current()) return;
+          let batches = null;
           try {
             if (group[0]._responseSearchSource.id) {
               const entries = await extractBoundedSazEntries(window.fflate, new Uint8Array(await file.arrayBuffer()), { includeMetadata: false });
@@ -23272,11 +23527,10 @@ const _NetworkPlus = (function () {
                 const entry = createSazHarEntry(entries.get('raw/' + id + '_c.txt'), entries.get('raw/' + id + '_s.txt'), row.startedDateTime, undefined, { fflate: window.fflate });
                 await scan(row, { content: entry.response.content?.text, encoding: entry.response.content?.encoding });
               }
-            } else if (group.every((row) => isHarByteRange(row._responseSearchSource.byteRange?.(), file.size))) {
+            } else if ((batches = planArchiveSearchBatches(group, file.size))) {
               // Each reader takes the next batch on its own worker, so the
               // file is read on several threads while this one applies the
               // answers. A row's answer does not depend on the order.
-              const batches = planArchiveSearchBatches(group);
               let next = 0;
               let failure = null;
               // A keyword typed and deleted again leaves this search current,
@@ -23287,18 +23541,17 @@ const _NetworkPlus = (function () {
                 if (!stale && !current()) stale = true;
                 return !stale;
               };
-              const readBatches = (searcher) => (async () => {
-                while (!failure && next < batches.length && isLive()) {
-                  const batch = batches[next++];
-                  const bytes = batch[batch.length - 1].range[1] - batch[0].range[0];
+              const readBatches = (searcher, limit) => (async () => {
+                for (let read = 0; read < limit && !failure && next < batches.length && isLive(); read++) {
+                  const { rows: batch, ranges } = batches[next++];
+                  const bytes = ranges[ranges.length - 1] - ranges[0];
                   const answers = bytes <= ARCHIVE_SEARCH_BATCH_BYTES
-                    ? await searcher.scanArchive(
-                      file, batch.map((item) => item.range), archiveRules, describeArchiveSearchBodies(batch))
+                    ? await searcher.scanArchive(file, ranges, archiveRules, describeArchiveSearchBodies(batch))
                     : null;
                   // The search can only change while this waits.
                   let live = isLive();
                   for (let i = 0; live && i < batch.length; i++) {
-                    const { row } = batch[i];
+                    const row = batch[i];
                     const answer = answers?.[i];
                     // Zero is a body that was searched and matched no keyword.
                     if (answer === 0) recordResult(row, NO_ARCHIVE_SEARCH_HITS);
@@ -23317,7 +23570,12 @@ const _NetworkPlus = (function () {
               });
               const readerCount = planArchiveSearchReaders(batches.length, globalThis.navigator?.hardwareConcurrency);
               while (searchers.length < readerCount) searchers.push(createPayloadSearcher(job.controller.signal));
-              await Promise.all(searchers.slice(0, readerCount).map(readBatches));
+              // A reader that has answered once is always asked for one batch
+              // more than it is reading, so it goes on while the list renders.
+              await Promise.all(searchers.slice(0, readerCount).map(async (searcher) => {
+                await readBatches(searcher, 1);
+                await Promise.all([readBatches(searcher, Infinity), readBatches(searcher, Infinity)]);
+              }));
               if (failure) throw failure.error;
               if (stale || !current()) return;
             } else {
@@ -23353,13 +23611,15 @@ const _NetworkPlus = (function () {
             }
           }
           // A mark lies on the row itself, where a later search has put its own.
-          if (current()) {
+          // Batches leave no row without an answer.
+          if (!batches && current()) {
             for (const row of group) job.attempted.add(row);
           }
         }
       } finally {
         for (const searcher of searchers) searcher.close();
         job.running = false;
+        finish();
         if (current()) refreshSearchForChangedRows(rows);
       }
     };
@@ -23368,6 +23628,9 @@ const _NetworkPlus = (function () {
 
   const SEARCH_SLICE_MIN_ROWS = 20000;
   const SEARCH_SLICE_MS = 8;
+  // Painting a list this long takes longer than most archives need to be read
+  // to the end, and a read that ends after the list was painted paints it again.
+  const SEARCH_BODIES_WAIT_MS = 250;
 
   function needsSlicedSearch() {
     return state.rows.length > SEARCH_SLICE_MIN_ROWS &&
@@ -23398,6 +23661,16 @@ const _NetworkPlus = (function () {
     for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
     srch.matchMemo = matcher.memo;
     srch.preparedMatcher = matcher;
+    const bodies = srch.fullResponses;
+    if (bodies?.running) {
+      let timer = null;
+      await Promise.race([
+        bodies.done,
+        new Promise((resolve) => { timer = setTimeout(resolve, SEARCH_BODIES_WAIT_MS); }),
+      ]);
+      clearTimeout(timer);
+      return isCurrent();
+    }
     return true;
   }
 
@@ -23451,6 +23724,7 @@ const _NetworkPlus = (function () {
     const matcher = prepared && prepared.memo === srch.matchMemo && prepared.resume(srch.scope, srch.options, queries)
       ? prepared
       : createSearchMatcher(srch.matchMemo, srch.scope, srch.options, queries);
+    const bodyMatches = srch.fullResponses?.matches;
     const matchSet = new Set();
     // Build per-keyword match lists while retaining each navigated row when it still matches.
     for (let ki = 0; ki < srch.keywords.length; ki++) {
@@ -23461,7 +23735,7 @@ const _NetworkPlus = (function () {
       }
       const kwMatches = [];
       for (const row of sorted) {
-        if (matcher.matches(row, kw.query) || srch.fullResponses?.matches.get(row)?.has(ki)) {
+        if (matcher.matches(row, kw.query) || bodyMatches?.get(row)?.has(ki)) {
           matchSet.add(row);
           if (!srch.rowColors.has(row)) srch.rowColors.set(row, new Set());
           if (!srch.rowKeywords.has(row)) srch.rowKeywords.set(row, new Set());
@@ -31700,18 +31974,23 @@ const _NetworkPlus = (function () {
       srch.currentIndex = -1; // reset navigation to recalculate after render
       renderGridAfterSearchChange();
       srch.currentIndex = srch.matches.length > 0 ? 0 : -1;
-      updateSearchUI();
+      // The render has just counted the matches and the unsearched bodies.
+      paintSearchControls();
     }
 
     const debouncedSearch = debounce(() => executeSearch(), DEEP_SEARCH_DEBOUNCE_MS);
 
     function updateSearchUI() {
+      updateListSearchStatus();
+      paintSearchControls();
+    }
+
+    function paintSearchControls() {
       const srch = state.search;
       searchMatchesOnlyToggle.checked = srch.matchesOnly === true;
       for (const optionButton of searchOptionButtons) {
         optionButton.el.setAttribute('aria-pressed', String(srch.options[optionButton.key] === true));
       }
-      updateListSearchStatus();
       // Update per-keyword counts in search rows
       renderSearchRows();
     }
@@ -34707,6 +34986,7 @@ const _NetworkPlus = (function () {
     debounce,
     getRowFilterValue,
     evaluateFilterRule,
+    acceptsEveryValue,
     deepSearchMatch,
     formatRowSummary,
     DEFAULT_METHOD_FILTERS,
@@ -34744,6 +35024,7 @@ const _NetworkPlus = (function () {
     planVisibleSearchRows,
     getGridScroll,
     planGridWindow,
+    createPayloadSearcher,
     planArchiveSearchBatches,
     planArchiveSearchReaders,
     planArchiveSearchRules,

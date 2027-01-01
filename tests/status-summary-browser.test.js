@@ -3,13 +3,13 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
-const { launchPanelPage } = require('./helpers/browser-harness');
+const { QUIET_BROWSER_FLAGS, launchPanelPage } = require('./helpers/browser-harness');
 
 const repositoryRoot = path.resolve(__dirname, '..');
 const BROWSER_START_TIMEOUT_MS = 45000;
 const PANEL_TARGET_TIMEOUT_MS = 15000;
-const STARTUP_POLL_INITIAL_DELAY_MS = 50;
-const STARTUP_POLL_MAX_DELAY_MS = 1000;
+// A fixed step: a doubling one noticed a browser that was up only after up to twice its start time.
+const STARTUP_POLL_DELAY_MS = 50;
 const CDP_COMMAND_TIMEOUT_MS = 10000;
 const TEST_TIMEOUT_MS = 90000;
 const BROWSER_REQUIRED_IN_CI_MESSAGE =
@@ -95,11 +95,7 @@ async function startPanelBrowser(profilePrefix) {
         '--remote-debugging-port=0',
         `--user-data-dir=${profileDirectory}`,
         '--allow-file-access-from-files',
-        '--disable-background-networking',
-        '--disable-default-apps',
-        '--disable-extensions',
-        '--no-default-browser-check',
-        '--no-first-run',
+        ...QUIET_BROWSER_FLAGS,
         ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
         panelUrl,
       ],
@@ -126,7 +122,6 @@ async function waitForDevTools(browserProcess, profileDirectory) {
   const activePortPath = path.join(profileDirectory, 'DevToolsActivePort');
   const startedAt = Date.now();
   const deadline = startedAt + BROWSER_START_TIMEOUT_MS;
-  let pollDelay = STARTUP_POLL_INITIAL_DELAY_MS;
   let lastObservation = 'DevToolsActivePort was never observed';
   while (Date.now() < deadline) {
     if (browserProcess.exitCode !== null || browserProcess.signalCode !== null) {
@@ -148,8 +143,7 @@ async function waitForDevTools(browserProcess, profileDirectory) {
       if (error.code !== 'ENOENT') throw error;
       lastObservation = 'DevToolsActivePort was not created yet';
     }
-    await delay(pollDelay);
-    pollDelay = Math.min(pollDelay * 2, STARTUP_POLL_MAX_DELAY_MS);
+    await delay(STARTUP_POLL_DELAY_MS);
   }
   throw new Error(
     'Timed out waiting for the browser DevTools endpoint after ' +
@@ -167,7 +161,6 @@ async function findPanelTarget(browserWebSocketUrl) {
   const targetListUrl = `http://${browserUrl.host}/json/list`;
   const startedAt = Date.now();
   const deadline = startedAt + PANEL_TARGET_TIMEOUT_MS;
-  let pollDelay = STARTUP_POLL_INITIAL_DELAY_MS;
   let lastObservation = 'the target list was never fetched';
   while (Date.now() < deadline) {
     try {
@@ -178,8 +171,7 @@ async function findPanelTarget(browserWebSocketUrl) {
     } catch (error) {
       lastObservation = 'the target list fetch failed: ' + error.message;
     }
-    await delay(pollDelay);
-    pollDelay = Math.min(pollDelay * 2, STARTUP_POLL_MAX_DELAY_MS);
+    await delay(STARTUP_POLL_DELAY_MS);
   }
   throw new Error(
     'Network+ panel target was not available after ' +

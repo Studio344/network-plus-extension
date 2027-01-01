@@ -12,8 +12,8 @@ const { pathToFileURL } = require('url');
 const repositoryRoot = path.resolve(__dirname, '..', '..');
 const BROWSER_START_TIMEOUT_MS = 45000;
 const PAGE_TARGET_TIMEOUT_MS = 15000;
-const STARTUP_POLL_INITIAL_DELAY_MS = 50;
-const STARTUP_POLL_MAX_DELAY_MS = 1000;
+// A fixed step: a doubling one noticed a browser that was up only after up to twice its start time.
+const STARTUP_POLL_DELAY_MS = 50;
 const CDP_COMMAND_TIMEOUT_MS = 10000;
 const TRANSIENT_PROFILE_CLEANUP_ERRORS = new Set(['ENOTEMPTY', 'EBUSY']);
 // Chromium sometimes dies during startup before it ever writes
@@ -61,7 +61,6 @@ async function waitForDevTools(browserProcess, profileDirectory) {
   const activePortPath = path.join(profileDirectory, 'DevToolsActivePort');
   const startedAt = Date.now();
   const deadline = startedAt + BROWSER_START_TIMEOUT_MS;
-  let pollDelay = STARTUP_POLL_INITIAL_DELAY_MS;
   let lastObservation = 'DevToolsActivePort was never observed';
   while (Date.now() < deadline) {
     if (browserProcess.exitCode !== null || browserProcess.signalCode !== null) {
@@ -83,8 +82,7 @@ async function waitForDevTools(browserProcess, profileDirectory) {
       if (error.code !== 'ENOENT') throw error;
       lastObservation = 'DevToolsActivePort was not created yet';
     }
-    await delay(pollDelay);
-    pollDelay = Math.min(pollDelay * 2, STARTUP_POLL_MAX_DELAY_MS);
+    await delay(STARTUP_POLL_DELAY_MS);
   }
   throw new Error(
     'Timed out waiting for the browser DevTools endpoint after ' +
@@ -102,7 +100,6 @@ async function findPageTarget(browserWebSocketUrl, matcher) {
   const targetListUrl = `http://${browserUrl.host}/json/list`;
   const startedAt = Date.now();
   const deadline = startedAt + PAGE_TARGET_TIMEOUT_MS;
-  let pollDelay = STARTUP_POLL_INITIAL_DELAY_MS;
   let lastObservation = 'the target list was never fetched';
   while (Date.now() < deadline) {
     try {
@@ -113,8 +110,7 @@ async function findPageTarget(browserWebSocketUrl, matcher) {
     } catch (error) {
       lastObservation = 'the target list fetch failed: ' + error.message;
     }
-    await delay(pollDelay);
-    pollDelay = Math.min(pollDelay * 2, STARTUP_POLL_MAX_DELAY_MS);
+    await delay(STARTUP_POLL_DELAY_MS);
   }
   throw new Error(
     'Browser page target was not available after ' +
@@ -300,17 +296,30 @@ async function waitForPanelReady(cdp) {
   );
 }
 
+// Chrome and Edge start updaters, sync and built-in extensions of their own.
+// No case looks at them, and without them a launch is 6 processes, not 14, and
+// takes about 40% less CPU time, which is what the pooled cases compete for.
+const QUIET_BROWSER_FLAGS = [
+  '--disable-background-networking',
+  '--disable-breakpad',
+  '--disable-component-extensions-with-background-pages',
+  '--disable-component-update',
+  '--disable-default-apps',
+  '--disable-domain-reliability',
+  '--disable-extensions',
+  '--disable-sync',
+  '--metrics-recording-only',
+  '--no-default-browser-check',
+  '--no-first-run',
+];
+
 function browserArguments(profileDirectory) {
   return [
     '--headless=new',
     '--remote-debugging-port=0',
     `--user-data-dir=${profileDirectory}`,
     '--allow-file-access-from-files',
-    '--disable-background-networking',
-    '--disable-default-apps',
-    '--disable-extensions',
-    '--no-default-browser-check',
-    '--no-first-run',
+    ...QUIET_BROWSER_FLAGS,
     // Linux CI runs inside an isolated runner. Keep the browser sandbox on
     // macOS, where Edge without it can stop delivering animation frames.
     ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
@@ -394,6 +403,7 @@ async function launchPanelPage({ executable, query = '', initScript = null, widt
 }
 
 module.exports = {
+  QUIET_BROWSER_FLAGS,
   repositoryRoot,
   delay,
   findBrowserExecutable,

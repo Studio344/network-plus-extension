@@ -13,7 +13,8 @@ const browserExecutable = findBrowserExecutable();
 const runningInCi =
   process.env.GITHUB_ACTIONS === 'true' || Boolean(process.env.CI && process.env.CI.toLowerCase() !== 'false');
 if (!browserExecutable && runningInCi) throw new Error('Large capture browser tests require Chrome or Edge in CI.');
-const browserTest = browserExecutable ? test : test.skip;
+// Every case owns its browser, profile and capture file.
+const browserTest = browserExecutable ? test.concurrent : test.skip;
 const TEST_TIMEOUT_MS = 90000;
 const ENTRIES = 3000;
 
@@ -558,7 +559,7 @@ browserTest(
       window.__bodies = { located: 0, parsed: 0 };
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (message, ...rest) {
-        for (let entry = 0; message?.file && entry < message.ranges.length; entry += 1) {
+        for (let entry = 0; message?.file && entry < message.ranges.length / 2; entry += 1) {
           window.__bodies[message.bodies?.[entry * 3 + 2] ? 'located' : 'parsed'] += 1;
         }
         return post.call(this, message, ...rest);

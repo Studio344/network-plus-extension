@@ -1993,7 +1993,11 @@ describe('release trust static contracts', () => {
     expect(prepareBlock.indexOf('syncFullResponseSearch(srch);')).toBeGreaterThan(-1);
     expect(prepareBlock.indexOf('syncFullResponseSearch(srch);')).toBeLessThan(prepareBlock.indexOf('await yieldToEventLoop();'));
     const archiveBlock = js.slice(js.indexOf('function syncFullResponseSearch'), js.indexOf('const SEARCH_SLICE_MIN_ROWS'));
-    expect(archiveBlock).toContain('await Promise.all(searchers.slice(0, readerCount).map(readBatches));');
+    expect(archiveBlock).toContain('await Promise.all(searchers.slice(0, readerCount).map(async (searcher) => {');
+    expect(archiveBlock).toContain('await Promise.all([readBatches(searcher, Infinity), readBatches(searcher, Infinity)]);');
+    // The list is painted once when that read ends soon, and never waits long.
+    expect(prepareBlock).toContain('setTimeout(resolve, SEARCH_BODIES_WAIT_MS)');
+    expect(prepareBlock).toContain('return isCurrent();');
     expect(archiveBlock).toContain('await scan(row, answer ? describeArchivedResponsePayload(answer) : undefined, searcher);');
     expect(archiveBlock).toContain('for (const searcher of searchers) searcher.close();');
     // A reader that dropped a batch stops the others, and the rows it left
@@ -4936,9 +4940,11 @@ describe('audit layout and contrast contracts', () => {
     const searchBlock = js.slice(js.indexOf('function executeSearch()'), js.indexOf('const debouncedSearch'));
     expect(searchBlock).not.toContain('renderBody();');
     // Valid keywords and empty/invalid drafts share the same header/body
-    // re-plan, and both must refresh the search UI after it.
+    // re-plan, and both must refresh the search UI after it. The render has
+    // refreshed the status, which updateSearchUI would count a second time.
     expect(searchBlock.split('renderGridAfterSearchChange();').length - 1).toBe(1);
-    expect(searchBlock).toContain('    updateSearchUI();');
+    expect(searchBlock).toContain('    paintSearchControls();');
+    expect(js).toContain('    function updateSearchUI() {\n      updateListSearchStatus();\n      paintSearchControls();\n    }');
     // A re-render mid-gesture destroys the <th> and the .col-resizer the
     // mousedown closed over, so the fit is re-planned once, on mouseup.
     expect(js).toContain('    if (columnResizeInFlight) return false;');

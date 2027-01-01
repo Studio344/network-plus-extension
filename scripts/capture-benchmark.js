@@ -13,10 +13,17 @@
 // A file with the same shape is reused, so two panels are compared on the same
 // bytes: point --panel at another checkout to measure it.
 //
-// --profile samples the CPU during one step (import, scroll, select, search or
-// sort), lists the functions with the most time of their own and writes the
-// profile beside the capture, for the Performance panel. Sampling slows the
-// step down: compare timings from runs without it.
+// The search is typed into a capture nobody has searched yet, then edited to a
+// keyword that matches the same requests, then set back to the first keyword.
+//
+// Other programs that use the memory slow a large capture down by a tenth and
+// more: compare two panels with runs that take turns, on a quiet machine.
+//
+// --profile samples the CPU during one step (import, scroll, select, search,
+// searchEdited, searchRepeated or sort), lists the functions with the most
+// time of their own and writes the profile beside the capture, for the
+// Performance panel. Sampling slows the step down: compare timings from runs
+// without it.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -28,7 +35,7 @@ const NEEDLE = 'bench-needle';
 const NEEDLE_EVERY = 1000;
 const SCROLL_STEPS = 60;
 const PROFILE_TOP = 15;
-const PROFILE_STEPS = ['import', 'scroll', 'select', 'search', 'sort'];
+const PROFILE_STEPS = ['import', 'scroll', 'select', 'search', 'searchEdited', 'searchRepeated', 'sort'];
 const START_EPOCH = Date.parse('2026-01-15T12:00:00.000Z');
 const WRITE_BATCH_CHARS = 4 * 1024 * 1024;
 
@@ -146,6 +153,31 @@ function installProbe() {
   window.__bench = bench;
 }
 
+// Types a keyword and waits until its search is complete. The count of the
+// keyword before stays on screen until the panel reacts, so a count is read
+// only once it has changed; the timeout covers a capture that is searched too
+// fast to see that.
+const searchStep = (query) => `(async () => {
+    const input = document.querySelector('.search-keyword-input');
+    const count = () => document.getElementById('searchCount').textContent;
+    const notice = () => document.getElementById('searchPanelNotice').textContent;
+    const before = count();
+    let reacted = !/[0-9]/.test(before);
+    let firstMs = null;
+    const result = await __bench.measure(() => {
+      input.value = '${query}';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, () => {
+      const elapsed = performance.now() - __bench.started;
+      reacted ||= count() !== before || elapsed > 600;
+      // "…" and "No matches" can show before the search has started.
+      if (!reacted || !/[0-9]/.test(count())) return false;
+      if (firstMs === null) firstMs = elapsed;
+      return !notice().includes('Searching');
+    });
+    return { ...result, firstMs, count: count(), notice: notice() };
+  })()`;
+
 const PAGE_STEPS = {
   import: `(async () => {
     const button = document.getElementById('importBtn');
@@ -154,23 +186,10 @@ const PAGE_STEPS = {
     }, () => button.getAttribute('aria-busy') === 'false');
     return { ...result, status: document.getElementById('statusText').textContent };
   })()`,
-  search: `(async () => {
-    document.getElementById('searchToggleBtn').click();
-    const input = document.querySelector('.search-keyword-input');
-    const count = () => document.getElementById('searchCount').textContent;
-    const notice = () => document.getElementById('searchPanelNotice').textContent;
-    let firstMs = null;
-    const result = await __bench.measure(() => {
-      input.value = '${NEEDLE}';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }, () => {
-      // "…" and "No matches" can show before the search has started.
-      if (!/[0-9]/.test(count())) return false;
-      if (firstMs === null) firstMs = performance.now() - __bench.started;
-      return !notice().includes('Searching');
-    });
-    return { ...result, firstMs, count: count(), notice: notice() };
-  })()`,
+  openSearch: `document.getElementById('searchToggleBtn').click()`,
+  search: searchStep(NEEDLE),
+  searchEdited: searchStep(NEEDLE + ' body'),
+  searchRepeated: searchStep(NEEDLE),
   scroll: `(async () => {
     const wrap = document.getElementById('tableWrap');
     const frames = [];
@@ -278,8 +297,13 @@ async function runBenchmark(options) {
       if (event.isTrusted) event.stopImmediatePropagation();
     }, true)`);
     await send('DOM.setFileInputFiles', { nodeId, files: [file] });
-    result.heapBeforeBytes = await measureHeap();
-    for (const step of ['import', 'dom', 'scroll', 'select', 'search', 'sort']) {
+    // No collection is forced here. One just before the import sometimes brings
+    // the next one forward to its first 100 ms, which moves every later one, and
+    // the imported rows are then slower to walk: at a million requests, all
+    // searches of a launch took either 0.84 s or 0.98 s.
+    result.heapBeforeBytes = (await send('Runtime.getHeapUsage')).usedSize;
+    for (const step of ['import', 'dom', 'scroll', 'select', 'search', 'searchEdited', 'searchRepeated', 'sort']) {
+      if (step === 'search') await evaluate(PAGE_STEPS.openSearch);
       const profiled = step === options.profile;
       if (profiled) {
         await send('Profiler.enable');
@@ -313,7 +337,7 @@ async function runBenchmark(options) {
 function formatReport(result) {
   const mib = (bytes) => (bytes === undefined ? '-' : (bytes / 1048576).toFixed(0) + ' MiB');
   const ms = (value) => (value == null ? '-' : value.toFixed(0) + ' ms');
-  const { import: imported, search, scroll, select, sort, dom } = result.steps;
+  const { import: imported, scroll, select, sort, dom } = result.steps;
   const lines = [
     `Capture benchmark  panel=${result.panel}  entries=${result.entries.toLocaleString('en-US')}  file=${mib(result.fileBytes)}`,
   ];
@@ -323,9 +347,15 @@ function formatReport(result) {
   if (dom) lines.push(`Grid:    ${dom.rows} rows in the DOM, ${dom.elements} elements`);
   if (scroll) lines.push(`Scroll:  median ${ms(scroll.medianMs)}  max ${ms(scroll.maxMs)}  blank ${scroll.blank}`);
   if (select) lines.push(`Select:  ${ms(select.ms)}  longest block ${ms(select.longestBlockMs)}`);
-  if (search) {
+  for (const [label, step] of [
+    ['Search: ', 'search'],
+    ['Edited: ', 'searchEdited'],
+    ['Repeated:', 'searchRepeated'],
+  ]) {
+    const search = result.steps[step];
+    if (!search) continue;
     lines.push(
-      `Search:  first ${ms(search.firstMs)}  complete ${ms(search.ms)}  longest block ${ms(search.longestBlockMs)}  (${search.count}; ${search.notice || 'full coverage'})`,
+      `${label} first ${ms(search.firstMs)}  complete ${ms(search.ms)}  longest block ${ms(search.longestBlockMs)}  (${search.count}; ${search.notice || 'full coverage'})`,
     );
   }
   if (sort) lines.push(`Sort:    ${ms(sort.ms)}  longest block ${ms(sort.longestBlockMs)}`);

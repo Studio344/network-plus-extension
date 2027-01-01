@@ -36,7 +36,8 @@ declare namespace NetworkPlus {
   /** HAR entries to search in one read of their file: see scanArchive in payload-search.js. */
   interface ArchiveSearchRequest {
     file: Blob;
-    ranges: ByteRange[];
+    /** The first byte and the end of each entry. */
+    ranges: Float64Array;
     rules: ArchiveSearchRule[];
     /** Offset, length and kind of the response text of each entry. */
     bodies: Uint32Array | null;
@@ -45,10 +46,11 @@ declare namespace NetworkPlus {
   /** Zero when no rule matched, a flag per rule, or the content of a body the panel has to decode. */
   type ArchiveSearchAnswer = 0 | boolean[] | Record<string, unknown>;
 
-  /** A row and where its entry is in the archive. */
-  interface ArchiveSearchItem {
-    row: RequestRow;
-    range: ByteRange;
+  /** Rows whose entries are read from the archive at once, in the order of the file. */
+  interface ArchiveSearchBatch {
+    rows: RequestRow[];
+    /** The first byte and the end of the entry of each row. */
+    ranges: Float64Array;
   }
 
   interface PayloadSearchHit {

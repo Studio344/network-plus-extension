@@ -13,16 +13,16 @@ const np = require('../panel.js');
 const MARK = np.REDACTION_MARKER;
 // Fictional values, assembled at run time so no literal looks like a secret.
 const LOWERCASE_TOKENS = [
-  ['laomiqlw', 'untlocml', 'utolwooy', 'micogjhw'].join(''),
-  ['muyuywch', 'eptlnayo', 'gpzzyxiy'].join(''),
-  ['xpawfzry', 'pxofakfr', 'aciyonpc', 'aevv'].join(''),
+  ['caikitsq', 'ycigsret', 'fsbieqwr', 'eppl'].join(''),
+  ['kbecivpi', 'matsytuw', 'payhrfrc'].join(''),
+  ['epibumko', 'kanbxmem', 'monadeiw', 'ln'].join(''),
 ];
 const BASE32_TOKENS = [
-  ['TXSIVNJ3', 'YEZUHGJA'].join(''),
-  ['XKGDEMUK', 'SOZCIDYW'].join(''),
-  ['DKYECG5K', 'SFJEQUYU'].join(''),
+  ['IDETFIYZ', 'AAXRIVOO'].join(''),
+  ['SIN7HRUK', 'AUSEOGJF'].join(''),
+  ['TIXC4RUZ', 'ESMXOIHI'].join(''),
 ];
-const CAPITAL_TOKENS = [['VSTEBWOJ', 'XJOAQACHTF'].join(''), ['QKIXBCXY', 'EYCZEUAAZ'].join('')];
+const CAPITAL_TOKENS = [['OOUVKEBJ', 'IGPPSUAV'].join(''), ['WEOIAGME', 'FVEJSRIZE'].join('')];
 const TOKENS = [...LOWERCASE_TOKENS, ...BASE32_TOKENS, ...CAPITAL_TOKENS];
 
 // Written identifiers that hold a rare pair or two where their words meet
@@ -220,23 +220,23 @@ describe('a generated token of one case that is the whole of an unnamed value', 
     }
   });
 
-  // Of the same 4,000 each, the two signals asked of written text miss 79,
-  // 141 and 390; as the whole of an unnamed value 31, 67 and 146.
-  test('random lower-case letters of 24 to 32 are missed less than once in 120', () => {
+  // Of the same 4,000 each, 13, 56 and 124 are missed in written text; as the
+  // whole of an unnamed value 8, 35 and 72.
+  test('random lower-case letters of 24 to 32 are missed less than once in 400', () => {
     const lengthOf = (index) => 24 + (index % 9);
-    expect(missedShare(seededCharacters(20261228, LOWER), lengthOf, true)).toBeLessThan(1 / 120);
-    expect(missedShare(seededCharacters(20261228, LOWER), lengthOf, false)).toBeGreaterThan(1 / 60);
+    expect(missedShare(seededCharacters(20261228, LOWER), lengthOf, true)).toBeLessThan(1 / 400);
+    expect(missedShare(seededCharacters(20261228, LOWER), lengthOf, false)).toBeGreaterThan(1 / 400);
   });
 
-  test('a random base32 secret of 16 characters is missed less than once in 55', () => {
-    expect(missedShare(seededCharacters(20261229, UPPER + '234567'), () => 16, true)).toBeLessThan(1 / 55);
-    expect(missedShare(seededCharacters(20261229, UPPER + '234567'), () => 16, false)).toBeGreaterThan(1 / 35);
+  test('a random base32 secret of 16 characters is missed less than once in 90', () => {
+    expect(missedShare(seededCharacters(20261229, UPPER + '234567'), () => 16, true)).toBeLessThan(1 / 90);
+    expect(missedShare(seededCharacters(20261229, UPPER + '234567'), () => 16, false)).toBeGreaterThan(1 / 90);
   });
 
-  test('random capitals of 16 to 24 are missed less than once in 24', () => {
+  test('random capitals of 16 to 24 are missed less than once in 45', () => {
     const lengthOf = (index) => 16 + (index % 9);
-    expect(missedShare(seededCharacters(20261231, UPPER), lengthOf, true)).toBeLessThan(1 / 24);
-    expect(missedShare(seededCharacters(20261231, UPPER), lengthOf, false)).toBeGreaterThan(1 / 12);
+    expect(missedShare(seededCharacters(20261231, UPPER), lengthOf, true)).toBeLessThan(1 / 45);
+    expect(missedShare(seededCharacters(20261231, UPPER), lengthOf, false)).toBeGreaterThan(1 / 45);
   });
 });
 
@@ -314,7 +314,7 @@ describe('a base64 secret cut by its own + or /', () => {
   test('a route written with slashes keeps its words when one segment is a token', () => {
     const route = 'background/stream/widget/controller/settings';
     expect(np.redactSecretText('see ' + route + ' for details', 'standard').text).toBe('see ' + route + ' for details');
-    const token = BASE32_TOKENS[0] + LOWERCASE_TOKENS[1].toUpperCase().slice(0, 8) + '7';
+    const token = ['TXSIVNJ3', 'YEZUHGJA', 'MUYUYWCH', '7'].join('');
     const text = 'open tenants/' + token + '/workflow/settings/overview now';
     expect(np.redactSecretText(text, 'standard').text).toBe('open tenants/' + MARK + '/workflow/settings/overview now');
   });

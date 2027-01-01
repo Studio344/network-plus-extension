@@ -8,6 +8,7 @@ const fflate = require('../vendor/fflate');
 const np = require('../panel.js');
 const diagnostics = require('../diagnostics.js');
 const { CASES, listCases, toHarEntry, toHarText, toSazSession, fitsSaz, judge, score } = require('./helpers/diagnostic-validation.js');
+const { STAGE_4_CASES } = require('./helpers/diagnostic-stage4.js');
 const { STAGE_3_CASES, PROFILES, buildVariant, categoryOf } = require('./helpers/diagnostic-hardening.js');
 
 const encode = (text) => new TextEncoder().encode(text);
@@ -218,34 +219,23 @@ describe('measured on the validation set', () => {
 // The cases of stage 3 were labelled before the rules ran on them. What the
 // rules get wrong stays here, with the reason, and the label stays as it is.
 //
-// False assertions. All come from rules older than stage 3, and none can be
-// told from its look-alike by what a capture holds:
-//   - a page asks who is signed in, and 401 is the answer it expects;
+// Stage 4 narrowed the rules behind the false assertions of this set: a session
+// probe, a held answer, and a callback whose redirect was not captured. Two are
+// left, and neither can be told from its look-alike by what a capture holds:
 //   - a server answers 413 to an upload and closes, and the browser reports
 //     the reset alone;
-//   - a long poll under an address and with headers that do not say so.
-const PROBE = 'session probe of a visitor who is not signed in -> auth-required';
+//   - a posted SAML response is redacted, so nothing says whether it reported a
+//     failure or the app failed on a good one.
 const CUT_UPLOAD = 'upload that the server cuts off -> connection-dropped';
-const PLAIN_POLL = 'long poll with a plain address -> slow-server';
-// An error in the query of a callback counts only when the capture also holds
-// the redirect of the sign-in page that sent it. This one stands alone, so the
-// status of the answer is all that is named.
-const LONE_CALLBACK = 'callback with an error that the app answers with a server error -> server-error';
-// Sanitizing redacts the error in the query and the posted SAML response, and
-// the status of the answer is then all that is left.
-const REDACTED_FLOW_ERRORS = [
-  'sign-in page that returns an error to a callback that then fails -> server-error',
-  'SAML failure that the app answers with a server error -> server-error',
-];
+const REDACTED_SAML = 'SAML failure that the app answers with a server error -> server-error';
 const likely = (line) => 'wrong-likely: ' + line;
-// A posted error whose sender is not known is not read either.
-const STAGE_3_ALONE = ['missed: refused sign-in posted to the app as a form', likely(LONE_CALLBACK)];
+// A posted error whose sender is not known is not read.
+const STAGE_3_ALONE = 'missed: refused sign-in posted to the app as a form';
 const STAGE_3_SHARED = [
   'missed: error page that the identity provider shows itself',
   'wrong-possible: SAML response that the app does not accept -> access-denied',
   'missed: refused token request sent as JSON',
   'coarser: missing scope that only the body of the answer names -> access-denied',
-  likely(PROBE),
   'wrong-possible: probe for a feature the account does not have -> access-denied',
   'missed: API call sent to a company sign-in page with a SAML request',
   'wrong-possible: authorization request that the user started from the app -> auth-redirect',
@@ -256,8 +246,8 @@ const STAGE_3_UNEXPLAINED = [
   'missed: failure after a preflight that was accepted',
 ];
 const STAGE_3_MISTAKES = {
-  har: [...STAGE_3_ALONE, ...STAGE_3_SHARED, likely(CUT_UPLOAD), likely(PLAIN_POLL), ...STAGE_3_UNEXPLAINED],
-  saz: [...STAGE_3_ALONE, ...STAGE_3_SHARED, likely(PLAIN_POLL)],
+  har: [STAGE_3_ALONE, ...STAGE_3_SHARED, likely(CUT_UPLOAD), ...STAGE_3_UNEXPLAINED],
+  saz: [STAGE_3_ALONE, ...STAGE_3_SHARED],
   // Query values, posted forms, challenges, cookies and origins are redacted,
   // and with them the evidence of every sign-in flow rule of stage 3.
   sanitized: [
@@ -267,14 +257,14 @@ const STAGE_3_MISTAKES = {
     'missed: scope that the authorization server does not know',
     'missed: authorization server that is not available',
     'missed: error returned in the fragment of the redirect',
-    likely(LONE_CALLBACK),
+    'missed: callback with an error that the app answers with a server error',
     STAGE_3_SHARED[0],
     'missed: sign-in page that returns an error to a callback that then fails',
-    likely(REDACTED_FLOW_ERRORS[0]),
+    'missed: sign-in page that returns an error to a callback that then fails',
     'missed: refused sign-in that the sign-in page posts to the app',
     'missed: SAML sign-in that the identity provider refused',
     'missed: SAML request that the identity provider could not accept',
-    likely(REDACTED_FLOW_ERRORS[1]),
+    likely(REDACTED_SAML),
     STAGE_3_SHARED[1],
     'missed: refresh token that expired',
     'missed: authorization code that was used twice',
@@ -285,7 +275,6 @@ const STAGE_3_MISTAKES = {
     'coarser: token without the scope the API needs -> access-denied',
     ...STAGE_3_SHARED.slice(3),
     likely(CUT_UPLOAD),
-    likely(PLAIN_POLL),
     'missed: answer that names the origin and allows no credentials',
     ...STAGE_3_UNEXPLAINED,
     'missed: expired token whose renewal is refused',
@@ -316,6 +305,56 @@ describe('measured on the cases of stage 3', () => {
   }
 });
 
+// The cases of stage 4 were labelled by an author who had not seen the rules.
+// The rules of stage 3 scored on them (accuracy, false assertions): HAR 92.3%,
+// 24.0%; SAZ 91.3%, 26.1%; sanitized HAR 73.1%, 26.0%. The first version of the
+// rules of stage 4, written before these cases were read: HAR 88.5%, 16.0%; SAZ
+// 87.0%, 17.4%; sanitized HAR 61.5%, 16.0%. The rules were then corrected
+// against the cases, so what the test measures now is no blind score.
+//
+// Left as they are: a refused renewal looks the same for a guest and for a
+// session that ended, and only one word of an address hints at the wait for a
+// phone.
+const STAGE_4_FALSE = [
+  likely('session renewal tried at start by a guest -> auth-required'),
+  likely('sign-in by phone that waits for the scan -> slow-server'),
+];
+const STAGE_4_MISTAKES = {
+  har: STAGE_4_FALSE,
+  saz: STAGE_4_FALSE,
+  // The error of the callback is redacted, and no cause is named without it.
+  sanitized: [
+    ...STAGE_4_FALSE,
+    'missed: refused consent that the callback answers with a server error',
+    'missed: refused consent that the callback answers with a server error',
+    'missed: refused sign-in at a sign-in proxy, captured alone',
+    'missed: unknown scope that the callback answers with a bad request',
+    'missed: unknown scope that the callback answers with a bad request',
+    'missed: client that may not use this flow, callback captured alone',
+    'missed: sign-in error that arrives while the app is down',
+  ],
+};
+
+describe('measured on the cases of stage 4', () => {
+  const cases = listCases(STAGE_4_CASES);
+
+  test('holds problems and look-alikes under names and labels of their own', () => {
+    const all = [...CASES, ...STAGE_3_CASES, ...STAGE_4_CASES];
+    expect(new Set(all.map((testCase) => testCase.name)).size).toBe(all.length);
+    const labelled = labelledOf(cases);
+    expect(labelled.filter((item) => item.cause === null).length).toBeGreaterThanOrEqual(20);
+    expect(labelled.filter((item) => item.cause !== null && !diagnostics.DIAGNOSIS_IDS.includes(item.cause))).toEqual([]);
+  });
+
+  for (const [key, path] of Object.entries(PATHS)) {
+    test(path.title, async () => {
+      const measured = await measure(path, cases);
+      console.log(report('stage 4 cases, ' + path.title, measured));
+      expect(mistakesOf(measured.judged)).toEqual(STAGE_4_MISTAKES[key]);
+    }, 30000);
+  }
+});
+
 const harOf = (requests, tweak) => JSON.stringify({
   log: { version: '1.2', creator: { name: 'synthetic', version: '1' }, pages: [], entries: requests.map((request) => tweak(toHarEntry(request), request)) },
 });
@@ -339,20 +378,26 @@ const VARIANT_PATHS = {
 // canceled, after a wait of nearly twelve seconds. A writer without error
 // codes leaves a slow answer, and the label says that nothing is wrong.
 const UNMARKED_DOWNLOAD = 'long download stopped after the server had answered -> slow-server';
+// The background of a variant holds a good answer of the same address five
+// minutes before the case. For the session probe that tells another story: a
+// user was known, and then no more. The rules name the ended session, which is
+// the common failure, and the label of the case stays, so each variant counts
+// one false assertion.
+const PROBE = 'session probe of a visitor who is not signed in -> auth-required';
 const VARIANTS = [
-  ['chromium', 'har', [281, 163, 19, 1, 4], [LONE_CALLBACK, PROBE, CUT_UPLOAD, PLAIN_POLL]],
-  ['chromium', 'sanitized', [281, 132, 41, 6, 6], [LONE_CALLBACK, ...REDACTED_FLOW_ERRORS, PROBE, CUT_UPLOAD, PLAIN_POLL]],
-  ['chromium', 'saz', [194, 101, 6, 1, 4], [LONE_CALLBACK, PROBE, PLAIN_POLL]],
+  ['chromium', 'har', [281, 164, 19, 1, 4], [PROBE, CUT_UPLOAD]],
+  ['chromium', 'sanitized', [281, 132, 43, 6, 6], [REDACTED_SAML, PROBE, CUT_UPLOAD]],
+  ['chromium', 'saz', [194, 102, 6, 1, 4], [PROBE]],
   // No duration is known, so no wait is called slow.
-  ['chromium', 'untimed', [194, 79, 22, 1, 10], [LONE_CALLBACK, PROBE]],
-  ['firefox', 'har', [280, 105, 78, 1, 4], [UNMARKED_DOWNLOAD, LONE_CALLBACK, PROBE, PLAIN_POLL]],
-  ['playwright', 'har', [280, 115, 67, 1, 4], [UNMARKED_DOWNLOAD, LONE_CALLBACK, PROBE, CUT_UPLOAD, PLAIN_POLL]],
-  ['plain', 'har', [280, 96, 78, 1, 13], [UNMARKED_DOWNLOAD, LONE_CALLBACK, PROBE, PLAIN_POLL]],
-  ['plain', 'sanitized', [280, 73, 92, 6, 15], [UNMARKED_DOWNLOAD, LONE_CALLBACK, ...REDACTED_FLOW_ERRORS, PROBE, PLAIN_POLL]],
+  ['chromium', 'untimed', [194, 80, 22, 1, 10], [PROBE]],
+  ['firefox', 'har', [280, 106, 78, 1, 4], [UNMARKED_DOWNLOAD, PROBE]],
+  ['playwright', 'har', [280, 116, 67, 1, 4], [UNMARKED_DOWNLOAD, PROBE, CUT_UPLOAD]],
+  ['plain', 'har', [280, 97, 78, 1, 13], [UNMARKED_DOWNLOAD, PROBE]],
+  ['plain', 'sanitized', [280, 73, 94, 6, 15], [UNMARKED_DOWNLOAD, REDACTED_SAML, PROBE]],
 ];
 // The first set alone met 0% on every path. On the harder set the share of
 // false assertions has to stay under this for all variants together.
-const MAX_VARIANT_FALSE_ASSERTION_RATE = 0.02;
+const MAX_VARIANT_FALSE_ASSERTION_RATE = 0.01;
 
 describe('measured on variants of every case', () => {
   const cases = listCases([...CASES, ...STAGE_3_CASES]);
