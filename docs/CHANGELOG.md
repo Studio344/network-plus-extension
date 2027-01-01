@@ -4,7 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.28.0.
+- 📝 **Network+ Web accuracy** — The pages now say which bodies a sanitized export keeps, the 4 MiB limit per SAZ message, and the confirmations in the team edition form.
 
 ## v1.28.0 - 2027-01-01
 

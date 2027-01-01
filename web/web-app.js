@@ -35,7 +35,7 @@
         'Follow timing on the timeline, read headers and formatted JSON, step through WebSocket messages, and compare two requests side by side.',
       factShareTitle: 'Share it with secrets removed',
       factShare:
-        'Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Plain-text, HTML and XML bodies are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.',
+        'Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Only JSON and URL-encoded form bodies of up to 256 KiB are kept: plain-text, HTML, XML, CSS and JavaScript bodies, JSON with very many values and WebSocket messages are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.',
       guidesTitle: 'Guides by task',
       guideHarViewerTitle: 'HAR viewer',
       guideHarViewer: 'Open a HAR saved from browser DevTools and find the request that failed.',
@@ -107,7 +107,7 @@
         'タイムラインで時間を追い、ヘッダーと整形済みJSONを読み、WebSocketのメッセージを順にたどり、2件の通信を横に並べて比較できます。',
       factShareTitle: '秘密を伏せて共有する',
       factShare:
-        'コピーとエクスポートはサニタイズ済みが既定です。トークン、APIキー、秘密鍵、カード番号、メールアドレスの形をした値と、Cookieの値、URLの認証情報、大半のクエリ値とヘッダー値を伏せます。プレーンテキスト・HTML・XMLの本文は含めません。リクエストID、リトライやレート制限のヘッダー、CORSヘッダーは残るので、不具合の調査は続けられます。',
+        'コピーとエクスポートはサニタイズ済みが既定です。トークン、APIキー、秘密鍵、カード番号、メールアドレスの形をした値と、Cookieの値、URLの認証情報、大半のクエリ値とヘッダー値を伏せます。本文は256 KiBまでのJSONとURLエンコード形式のフォームだけを残し、プレーンテキスト・HTML・XML・CSS・JavaScriptの本文、値が非常に多いJSON、WebSocketのメッセージは含めません。リクエストID、リトライやレート制限のヘッダー、CORSヘッダーは残るので、不具合の調査は続けられます。',
       guidesTitle: '用途別ガイド',
       guideHarViewerTitle: 'HARビューアー',
       guideHarViewer: 'ブラウザーのDevToolsで保存したHARを開き、失敗した通信を見つけます。',
