@@ -4,6 +4,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- ⚡ **Smoother search in a large capture** — The panel no longer freezes for about a quarter of a second when a search of a million requests shows its result, which also comes a little sooner.
 - 📝 **Network+ Web accuracy** — The pages now say which bodies a sanitized export keeps, the 4 MiB limit per SAZ message, and the confirmations in the team edition form.
 
 ## v1.28.0 - 2027-01-01

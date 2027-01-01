@@ -9818,6 +9818,10 @@ const _NetworkPlus = (function () {
       matchMemo: null,
       // The matcher of a sliced search, until the refresh that follows it.
       preparedMatcher: null,
+      // The matches that search collected, for the same refresh, and a number
+      // that moves on when a row they may hold an answer for has changed.
+      collectedMatches: null,
+      rowChanges: 0,
       // True while prepareSearchAnswers works on an edited search, and the
       // number that tells its run from later ones.
       preparing: false,
@@ -10344,6 +10348,7 @@ const _NetworkPlus = (function () {
   /** @param {NetworkPlus.RequestRow} row */
   function forgetSearchAnswers(row) {
     const search = state.search;
+    search.rowChanges += 1;
     if (search.matchMemo && search.matchMemo.rows.delete(row)) search.repaintCandidates.add(row);
   }
 
@@ -23685,9 +23690,81 @@ const _NetworkPlus = (function () {
         new Promise((resolve) => { timer = setTimeout(resolve, SEARCH_BODIES_WAIT_MS); }),
       ]);
       clearTimeout(timer);
-      return isCurrent();
+      if (!isCurrent()) return false;
     }
-    return true;
+    return collectSearchMatches(matcher, isCurrent);
+  }
+
+  // Lists the matches of a sliced search in slices too, which leaves the
+  // refresh that follows nothing to do for the rows that do not match. A row
+  // can change between two slices, and that is announced as it is outside a
+  // search: by a render, which ends this search, by live rows that wait for
+  // one, or through rowChanges. The matches are then collected again, and after
+  // a few tries the refresh goes through every row itself.
+  async function collectSearchMatches(matcher, isCurrent, retries = 2) {
+    const srch = state.search;
+    await yieldToEventLoop();
+    if (!isCurrent()) return false;
+    const queries = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options)).map((kw) => kw.query);
+    if (!matcher.resume(srch.scope, srch.options, queries)) return true;
+    // Reads the bodies that an earlier read left out.
+    syncFullResponseSearch(srch);
+    const { rows, sort: { colId, direction } } = state;
+    const collected = {
+      matcher, rows, colId, direction, key: getSearchRenderKey(srch), rowChanges: srch.rowChanges,
+      matches: createSearchMatchLists(srch, matcher),
+    };
+    await yieldToEventLoop();
+    if (!isCurrent()) return false;
+    const sorted = getSortedRows(rows);
+    let deadline = 0;
+    for (let index = 0; index < sorted.length; index += 1) {
+      if (index % 128 === 0 && performance.now() >= deadline) {
+        await yieldToEventLoop();
+        if (!isCurrent()) return false;
+        if (!isCurrentSearchCollection(collected)) {
+          const again = retries > 0 && state.liveRowsAwaitingRender.length === 0;
+          return again ? collectSearchMatches(matcher, isCurrent, retries - 1) : true;
+        }
+        deadline = performance.now() + SEARCH_SLICE_MS;
+      }
+      collected.matches.add(sorted[index]);
+    }
+    srch.collectedMatches = collected;
+    // The list is painted in a task of its own.
+    await yieldToEventLoop();
+    return isCurrent();
+  }
+
+  function isCurrentSearchCollection(collected) {
+    const srch = state.search;
+    return !!collected && collected.rows === state.rows && collected.rowChanges === srch.rowChanges &&
+      collected.colId === state.sort.colId && collected.direction === state.sort.direction &&
+      state.liveRowsAwaitingRender.length === 0 && collected.key === getSearchRenderKey(srch);
+  }
+
+  // Sorts the rows it is given, in list order, by the keywords they match.
+  function createSearchMatchLists(srch, matcher) {
+    const bodyMatches = srch.fullResponses?.matches;
+    const all = [];
+    const byKeyword = new Map();
+    srch.keywords.forEach((kw, ki) => {
+      if (isApplicableSearchKeyword(kw, srch.options)) byKeyword.set(ki, []);
+    });
+    const lists = Array.from(byKeyword, ([ki, matches]) => ({ ki, query: srch.keywords[ki].query, matches }));
+    return {
+      all,
+      byKeyword,
+      add(row) {
+        let matched = false;
+        for (const { ki, query, matches } of lists) {
+          if (!matcher.matches(row, query) && !bodyMatches?.get(row)?.has(ki)) continue;
+          matches.push(row);
+          matched = true;
+        }
+        if (matched) all.push(row);
+      },
+    };
   }
 
   // A pattern can exhaust the regex engine's stack on a large body.
@@ -23714,7 +23791,9 @@ const _NetworkPlus = (function () {
 
   function computeSearchMatches() {
     const srch = state.search;
-    syncFullResponseSearch(srch);
+    const collected = isCurrentSearchCollection(srch.collectedMatches) ? srch.collectedMatches : null;
+    srch.collectedMatches = null;
+    if (!collected) syncFullResponseSearch(srch);
     const activeKws = srch.keywords.filter((kw) => isApplicableSearchKeyword(kw, srch.options));
     const previousMatches = srch.matches;
     const previousIndex = srch.currentIndex;
@@ -23732,33 +23811,34 @@ const _NetworkPlus = (function () {
     }
     srch.rowColors.clear();
     srch.rowKeywords.clear();
-    const sorted = getSortedRows(state.rows);
     const queries = activeKws.map((kw) => kw.query);
     // The sliced search that ended just before this refresh has the answers.
     const prepared = srch.preparedMatcher;
     srch.preparedMatcher = null;
-    const matcher = prepared && prepared.memo === srch.matchMemo && prepared.resume(srch.scope, srch.options, queries)
-      ? prepared
-      : createSearchMatcher(srch.matchMemo, srch.scope, srch.options, queries);
-    const bodyMatches = srch.fullResponses?.matches;
-    const matchSet = new Set();
+    let matcher = collected?.matcher;
+    if (!matcher) {
+      matcher = prepared && prepared.memo === srch.matchMemo && prepared.resume(srch.scope, srch.options, queries)
+        ? prepared
+        : createSearchMatcher(srch.matchMemo, srch.scope, srch.options, queries);
+    }
+    let found = collected?.matches;
+    if (!found) {
+      found = createSearchMatchLists(srch, matcher);
+      for (const row of getSortedRows(state.rows)) found.add(row);
+    }
     // Build per-keyword match lists while retaining each navigated row when it still matches.
     for (let ki = 0; ki < srch.keywords.length; ki++) {
       const kw = srch.keywords[ki];
-      if (!isApplicableSearchKeyword(kw, srch.options)) {
+      const kwMatches = found.byKeyword.get(ki);
+      if (!kwMatches) {
         srch.perKeyword.set(ki, { matches: [], currentIndex: -1 });
         continue;
       }
-      const kwMatches = [];
-      for (const row of sorted) {
-        if (matcher.matches(row, kw.query) || bodyMatches?.get(row)?.has(ki)) {
-          matchSet.add(row);
-          if (!srch.rowColors.has(row)) srch.rowColors.set(row, new Set());
-          if (!srch.rowKeywords.has(row)) srch.rowKeywords.set(row, new Set());
-          srch.rowColors.get(row).add(kw.colorIdx);
-          srch.rowKeywords.get(row).add(ki);
-          kwMatches.push(row);
-        }
+      for (const row of kwMatches) {
+        if (!srch.rowColors.has(row)) srch.rowColors.set(row, new Set());
+        if (!srch.rowKeywords.has(row)) srch.rowKeywords.set(row, new Set());
+        srch.rowColors.get(row).add(kw.colorIdx);
+        srch.rowKeywords.get(row).add(ki);
       }
       const previousKeyword = srch.perKeyword.get(ki);
       const currentIndex = preserveMatchingRowIndex(
@@ -23774,12 +23854,7 @@ const _NetworkPlus = (function () {
     }
     srch.matchMemo = matcher.memo;
     for (const row of matcher.changedRows) srch.repaintCandidates.add(row);
-    // A keyword that matched every matching row already lists them in order.
-    let allMatches = null;
-    for (const { matches } of srch.perKeyword.values()) {
-      if (matches.length === matchSet.size) allMatches = matches;
-    }
-    srch.matches = allMatches ? allMatches.slice() : sorted.filter((row) => matchSet.has(row));
+    srch.matches = found.all;
     srch.currentIndex = preserveMatchingRowIndex(previousMatches, previousIndex, srch.matches);
     // The selected request's highlights follow an edited keyword or option.
     syncDetailsKeywordHits();
@@ -24772,9 +24847,7 @@ const _NetworkPlus = (function () {
     }
   }
 
-  function updateTableSummary(visibleRowCount, visibleBytes) {
-    if (Number.isFinite(visibleBytes)) state.visibleBytes = visibleBytes;
-    const activeFilterCount = countActiveColumnFilters(state.columnFilterRules);
+  function updateRequestCounter(visibleRowCount, activeFilterCount) {
     const summary = planRequestCountSummary({
       shownCount: Number.isFinite(visibleRowCount) ? visibleRowCount : countVisibleRows(),
       totalCount: state.rows.length,
@@ -24790,6 +24863,12 @@ const _NetworkPlus = (function () {
       counter.title = summary.accessibleText;
     }
     queueRequestCountAnnouncement(summary.accessibleText);
+  }
+
+  function updateTableSummary(visibleRowCount, visibleBytes) {
+    if (Number.isFinite(visibleBytes)) state.visibleBytes = visibleBytes;
+    const activeFilterCount = countActiveColumnFilters(state.columnFilterRules);
+    updateRequestCounter(visibleRowCount, activeFilterCount);
     const webSocketOnlyButton = $('#webSocketOnlyBtn');
     webSocketOnlyButton.disabled = state.sampleCaptureActive;
     webSocketOnlyButton.setAttribute('aria-pressed', String(state.webSocketOnly && !state.sampleCaptureActive));
@@ -25114,6 +25193,24 @@ const _NetworkPlus = (function () {
     renderBody();
   }
 
+  // Ends a sliced search over a windowed list. Another keyword changes which
+  // rows are marked and not which are listed, so the painted rows are painted
+  // again and nothing is filtered, sorted or added up. Returns false when the
+  // list itself may have changed, and the grid needs a full render.
+  function repaintGridWindowMatches() {
+    const search = state.search;
+    if (!gridWindow || search.matchesOnly || gridWindow.rows.length !== state.filteredRows.length ||
+        !isCurrentSearchCollection(search.collectedMatches)) return false;
+    refreshSearchMatches();
+    search.repaintCandidates.clear();
+    state.renderedSearchKey = getSearchRenderKey(search);
+    if (recomputeAutoHiddenColumns()) repaintGridWindowColumns();
+    else replaceRenderedRowStates(Array.from(gridWindow.elements.keys()));
+    updateRequestCounter(gridWindow.rows.length, countActiveColumnFilters(state.columnFilterRules));
+    updateListSearchStatus();
+    return true;
+  }
+
   // Refreshes the matches and repaints the rendered rows painted with other
   // keywords than they now match: the rows given and the rows whose searched
   // fields changed since they were painted (createSearchMatcher). When the
@@ -25166,7 +25263,10 @@ const _NetworkPlus = (function () {
   // refreshes the list and per-keyword counts through updateListSearchStatus.
   function refreshSearchForChangedRows(changedRows) {
     // The render that ends the sliced search covers these rows.
-    if (state.search.preparing) return;
+    if (state.search.preparing) {
+      state.search.rowChanges += 1;
+      return;
+    }
     if (getSearchRenderKey(state.search) !== state.renderedSearchKey) {
       renderGridAfterSearchChange();
       return;
@@ -32004,6 +32104,13 @@ const _NetworkPlus = (function () {
       }).then((ready) => {
         if (!ready) return;
         srch.preparing = false;
+        // A keyword typed meanwhile has no answers yet, and working them out
+        // in the render would block the panel for as long as they take.
+        if (key !== getSearchRenderKey(srch) && !isCurrentSearchCollection(srch.collectedMatches)) {
+          executeSearch();
+          if (!srch.preparing) state.resumeLiveRender?.();
+          return;
+        }
         applySearch();
         state.resumeLiveRender?.();
       });
@@ -32013,7 +32120,7 @@ const _NetworkPlus = (function () {
       const srch = state.search;
       // refreshSearchMatches() is called inside renderBody()
       srch.currentIndex = -1; // reset navigation to recalculate after render
-      renderGridAfterSearchChange();
+      if (!repaintGridWindowMatches()) renderGridAfterSearchChange();
       srch.currentIndex = srch.matches.length > 0 ? 0 : -1;
       // The render has just counted the matches and the unsearched bodies.
       paintSearchControls();
