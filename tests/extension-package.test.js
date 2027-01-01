@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const packageJson = require('../package.json');
 const { unzipSync } = require('../vendor/fflate');
 const {
   EXPECTED_PERMISSIONS,
@@ -540,7 +541,7 @@ describe('extension archive integrity', () => {
     const root = createFixture();
     const { outputPath, size } = writeExtensionPackage(root);
 
-    expect(path.basename(outputPath)).toBe('network-plus-extension-1.27.0.zip');
+    expect(path.basename(outputPath)).toBe(`network-plus-extension-${packageJson.version}.zip`);
     expect(size).toBeGreaterThan(0);
     expect(fs.existsSync(outputPath)).toBe(true);
     expect(validateArchiveEntries(unzipSync(fs.readFileSync(outputPath)), root)).toEqual([]);

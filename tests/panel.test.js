@@ -7,6 +7,7 @@ const path = require('path');
 const vm = require('node:vm');
 
 const np = require('../panel.js');
+const { version: PACKAGE_VERSION } = require('../package.json');
 
 const PANEL_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'panel.js'), 'utf8');
 
@@ -6047,15 +6048,15 @@ describe('outbound sensitive-data policy', () => {
 
   test('reads HAR creator versions from the extension runtime with a Node-test fallback', () => {
     expect(np.getExtensionVersion({ getManifest: () => ({ version: '9.8.7' }) })).toBe('9.8.7');
-    expect(np.getExtensionVersion({ getManifest: () => { throw new Error('runtime-failed'); } })).toBe('1.27.0');
-    expect(np.getExtensionVersion(null)).toBe('1.27.0');
+    expect(np.getExtensionVersion({ getManifest: () => { throw new Error('runtime-failed'); } })).toBe(PACKAGE_VERSION);
+    expect(np.getExtensionVersion(null)).toBe(PACKAGE_VERSION);
   });
 
   test('uses the current extension version for full and sanitized HAR creators', () => {
     const row = makeSensitiveRow();
     const fullHar = np.buildHarLogFromRows([row], new Map([[row, np.buildHarResponseContent(row)]]));
-    expect(fullHar.log.creator.version).toBe('1.27.0');
-    expect(np.sanitizeHar(fullHar).log.creator.version).toBe('1.27.0');
+    expect(fullHar.log.creator.version).toBe(PACKAGE_VERSION);
+    expect(np.sanitizeHar(fullHar).log.creator.version).toBe(PACKAGE_VERSION);
   });
 });
 
