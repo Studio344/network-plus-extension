@@ -6,6 +6,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 - 🐛 **Clicks during capture** — A click on a request is no longer lost when the list repaints before the button is released, as it does for each new request in a sorted list.
 - 🐛 **SAZ edge cases** — Import reads LF-only headers, the charset an XML body declares, redirect targets for HAR export, and spaces inside a URL as the archive holds them.
+- ⚡ **Smoother search in a large capture** — The panel no longer freezes for about a quarter of a second when a search of a million requests shows its result, which also comes a little sooner.
 
 ## v1.27.0 - 2027-01-01
 

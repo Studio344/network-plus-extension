@@ -813,6 +813,192 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
+// Every row whose own fields do not match is looked up once more among the body
+// matches, in a WeakMap. Counting those look-ups by task tells how many rows
+// the task went through that showed the result, without timing anything.
+const COUNT_ROWS_PER_TASK = `
+  window.__task = { rows: 0, atResult: [] };
+  window.__recounted = 0;
+  const get = WeakMap.prototype.get;
+  WeakMap.prototype.get = function (key) {
+    if (key && key.startedDateTime !== undefined && key.url !== undefined) __task.rows += 1;
+    return get.call(this, key);
+  };
+  const ping = new MessageChannel();
+  ping.port1.onmessage = () => { __task.rows = 0; ping.port2.postMessage(null); };
+  ping.port2.postMessage(null);
+  addEventListener('DOMContentLoaded', () => {
+    const watch = (id, seen) => new MutationObserver(seen)
+      .observe(document.getElementById(id), { childList: true, characterData: true, subtree: true });
+    watch('searchCount', () => {
+      const text = document.getElementById('searchCount').textContent;
+      if (/[0-9]/.test(text)) __task.atResult.push([text, __task.rows]);
+    });
+    watch('statsSummary', (records) => { __recounted += records.length; });
+  });`;
+const MAX_ROWS_AT_RESULT = 2000;
+const typeKeyword = (query, index = 0) => `{
+  const input = document.querySelectorAll('.search-keyword-input')[${index}];
+  input.value = ${JSON.stringify(query)};
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}`;
+// Runs once, as soon as the panel says that it is searching.
+const whileSearching = (action) => `{
+  const count = document.getElementById('searchCount');
+  const observer = new MutationObserver(() => {
+    if (count.textContent !== '\u2026') return;
+    observer.disconnect();
+    ${action}
+  });
+  observer.observe(count, { childList: true, characterData: true, subtree: true });
+}`;
+const searchShows = (count) => `document.getElementById('searchCount').textContent === '${count}' &&
+  !document.getElementById('searchPanelNotice').textContent.includes('Searching')`;
+
+browserTest(
+  'a sliced search shows its result without going through the whole list again',
+  async () => {
+    await withCapture({ entries: 21000, initScript: COUNT_ROWS_PER_TASK }, async (inPage, page) => {
+      const view = `(() => {
+        const text = (id) => document.getElementById(id).textContent;
+        return {
+          header: document.getElementById('thead').innerHTML,
+          // The current match is marked from the next render on.
+          rows: document.getElementById('tbody').innerHTML.replace(' search-match-current', ''),
+          texts: ['counter', 'searchCount', 'searchPanelNotice', 'statsSummary', 'totalSize'].map(text),
+        };
+      })()`;
+      await inPage(`document.getElementById('searchToggleBtn').click(); __recounted = 0; ${typeKeyword('items/2')}`);
+      // 2, 20 to 29, 200 to 299, 2000 to 2999 and 20000 to 20999.
+      await waitFor(page, searchShows('2111 matches'));
+      await inPage(`await __t.settle(); ${typeKeyword('items/1')}`);
+      // 1, 10 to 19, 100 to 199, 1000 to 1999 and 10000 to 19999.
+      await waitFor(page, searchShows('11111 matches'));
+      await inPage('await __t.settle()');
+      const results = await inPage('return { tasks: __task.atResult, recounted: __recounted }');
+      expect(results.tasks.map(([count]) => count)).toEqual(expect.arrayContaining(['2111 matches', '11111 matches']));
+      for (const [, rows] of results.tasks) expect(rows).toBeLessThan(MAX_ROWS_AT_RESULT);
+      // Another keyword changes no figure of the list.
+      expect(results.recounted).toBe(0);
+
+      // What was painted is what a full render paints.
+      const painted = await inPage(`return ${view}`);
+      expect(painted.rows).toContain('Matches search keyword');
+      const rendered = await inPage(`
+        const toggle = document.getElementById('searchMatchesOnlyToggle');
+        toggle.click();
+        await __t.settle();
+        const listed = document.getElementById('counter').textContent;
+        toggle.click();
+        await __t.settle();
+        return { listed, recounted: __recounted, view: ${view} };
+      `);
+      expect(rendered.listed).toContain('11,111 / 21,000 requests');
+      expect(rendered.recounted).toBeGreaterThan(0);
+      expect(rendered.view).toEqual(painted);
+
+      // With Matches only on, another keyword lists other rows.
+      await inPage(`
+        document.getElementById('searchMatchesOnlyToggle').click();
+        await __t.settle();
+        ${typeKeyword('items/2')}
+      `);
+      await waitFor(page, searchShows('2111 matches'));
+      await inPage('await __t.settle()');
+      expect(await inPage(`return document.getElementById('counter').textContent`)).toContain(
+        '2,111 / 21,000 requests',
+      );
+      expect(await inPage('return __t.ids().slice(0, 3)')).toEqual([3, 21, 22]);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a keyword typed or added while a search runs is searched in slices as well',
+  async () => {
+    await withCapture({ entries: 21000, initScript: COUNT_ROWS_PER_TASK }, async (inPage, page) => {
+      await inPage(`
+        document.getElementById('searchToggleBtn').click();
+        ${whileSearching(typeKeyword('items/1'))}
+        ${typeKeyword('items/2')}
+      `);
+      await waitFor(page, searchShows('11111 matches'));
+      for (const [, rows] of await inPage('return __task.atResult')) expect(rows).toBeLessThan(MAX_ROWS_AT_RESULT);
+
+      await inPage(`
+        ${whileSearching(`document.getElementById('searchAddBtn').click();`)}
+        ${typeKeyword('items/2')}
+      `);
+      await waitFor(page, searchShows('2111 matches'));
+      expect(await inPage(`return document.querySelectorAll('.search-keyword-input').length`)).toBe(2);
+
+      // A request that matches both keywords is listed once, in list order.
+      await inPage(typeKeyword('/items/1999', 1));
+      // 1999 and 19990 to 19999 join the 2111.
+      await waitFor(page, searchShows('2122 matches'));
+      await inPage(typeKeyword('/items/2999', 1));
+      await waitFor(page, searchShows('2111 matches'));
+      await inPage(`document.getElementById('searchMatchesOnlyToggle').click(); await __t.settle();`);
+      expect(await inPage('return __t.ids().slice(0, 12)')).toEqual([3, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 201]);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a body that arrives after its row was collected is still found',
+  async () => {
+    const initScript = `
+      globalThis.chrome = {
+        runtime: { lastError: null, getManifest: () => ({ version: '1.0.0' }) },
+        storage: { local: { get: (_keys, done) => done({}), set: (_items, done) => done?.() } },
+        devtools: {
+          network: { onRequestFinished: { addListener: (listener) => { window.__live = listener; } } },
+          panels: { openResource() {} },
+        },
+      };
+      window.__held = [];
+      window.__emit = (id) => window.__live({
+        startedDateTime: new Date(1767225600000 + id).toISOString(),
+        time: 1,
+        request: { method: 'GET', url: 'https://example.test/live/' + id, headers: [] },
+        response: { status: 200, statusText: '', httpVersion: 'h2', headers: [], bodySize: 5, content: { size: 5, mimeType: 'text/plain' } },
+        timings: { wait: 1 },
+        getContent: (done) => { if (id === 7) __held.push(done); else done('plain', ''); },
+      });
+      // The body of row 7 arrives once the row after it is collected. The others
+      // are slow to collect, so the frame that tells the search about that body
+      // comes before the list is painted.
+      const frame = window.requestAnimationFrame;
+      window.requestAnimationFrame = (run) => (window.__eager ? (queueMicrotask(run), 0) : frame.call(window, run));
+      const get = WeakMap.prototype.get;
+      WeakMap.prototype.get = function (key) {
+        if (window.__armed && key && key.url !== undefined) {
+          if (key.id === 8 && __held.length) {
+            window.__eager = true;
+            window.__released = __held.splice(0).map((done) => done('late-needle', '')).length;
+          }
+          if (window.__eager && key.id % 1000 === 0) for (const end = performance.now() + 10; performance.now() < end;);
+          if (window.__eager && key.id === 20000) window.__armed = window.__eager = false;
+        }
+        return get.call(this, key);
+      };`;
+    await withCapture({ live: true, initScript }, async (inPage, page) => {
+      await waitFor(page, `typeof window.__live === 'function'`);
+      await inPage('for (let id = 1; id <= 20100; id += 1) __emit(id); await __t.settle();');
+      await waitFor(page, `__t.visible().at(-1) === 20100`);
+      await inPage(`
+        document.getElementById('searchToggleBtn').click();
+        ${whileSearching('window.__armed = true;')}
+        ${typeKeyword('late-needle')}
+      `);
+      await waitFor(page, `window.__released > 0 && ${searchShows('1 match')}`);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
 // Plain http(s) URLs are split into Domain and Path without parsing each one.
 // The browser's own URL stays the reference, for those and for every URL that
 // it rewrites or rejects.
