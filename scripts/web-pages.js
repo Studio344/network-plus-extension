@@ -204,7 +204,7 @@ const PAGES = Object.freeze([
       description:
         'Redact tokens, cookies, API keys and query values from a HAR file before you share it. It runs in your browser tab and the file is not uploaded.',
       heading: 'Sanitize a HAR file before you share it',
-      lead: 'A HAR holds what the browser sent: session cookies, bearer tokens, API keys. Network+ Web redacts these in the file it exports, inside your browser tab. Read the export before you attach it to a ticket.',
+      lead: 'A HAR can hold what the browser sent: session cookies, bearer tokens, API keys. Network+ Web redacts these in the file it exports, inside your browser tab. Read the export before you attach it to a ticket.',
       open: 'Open a HAR file',
       summary: 'Redact tokens, cookies and query values before a HAR goes into a ticket.',
       shotAlt:
@@ -222,7 +222,7 @@ const PAGES = Object.freeze([
         ],
         [
           'Fields redacted as a whole',
-          'Cookie values, URL credentials, most query values and most header values are redacted. Plain-text, HTML and XML bodies are left out.',
+          'Cookie values, URL credentials, most query values and most header values are redacted. Only JSON and URL-encoded form bodies of up to 256 KiB are kept: plain-text, HTML, XML, CSS and JavaScript bodies, JSON with very many values and WebSocket messages are left out.',
         ],
         [
           'What stays for the investigation',
@@ -246,7 +246,7 @@ const PAGES = Object.freeze([
       description:
         'HARファイルを共有する前に、トークン・Cookie・APIキー・クエリ値を伏せます。ブラウザーのタブの中で動き、ファイルはアップロードしません。',
       heading: 'HARファイルを共有する前にサニタイズする',
-      lead: 'HARには、セッションCookie、Bearerトークン、APIキーなど、ブラウザーが送った内容がそのまま入っています。Network+ Web は、エクスポートするファイルからこれらの値をブラウザーのタブの中で伏せます。チケットに添付する前に、内容を確認してください。',
+      lead: 'HARには、セッションCookie、Bearerトークン、APIキーなど、ブラウザーが送った内容が入っていることがあります。Network+ Web は、エクスポートするファイルからこれらの値をブラウザーのタブの中で伏せます。チケットに添付する前に、内容を確認してください。',
       open: 'HARファイルを開く',
       summary: 'HARをチケットに添付する前に、トークン・Cookie・クエリ値を伏せます。',
       shotAlt:
@@ -261,7 +261,7 @@ const PAGES = Object.freeze([
         ['形から見つける秘密', 'トークン、APIキー、秘密鍵、カード番号、メールアドレスの形をした値を伏せます。'],
         [
           '項目ごと伏せるもの',
-          'Cookieの値、URLの認証情報、大半のクエリ値とヘッダー値を伏せます。プレーンテキスト・HTML・XMLの本文は含めません。',
+          'Cookieの値、URLの認証情報、大半のクエリ値とヘッダー値を伏せます。本文は256 KiBまでのJSONとURLエンコード形式のフォームだけを残し、プレーンテキスト・HTML・XML・CSS・JavaScriptの本文、値が非常に多いJSON、WebSocketのメッセージは含めません。',
         ],
         [
           '調査のために残すもの',
@@ -316,8 +316,8 @@ const PAGES = Object.freeze([
       ],
       limits: [
         'It does not record traffic or change sessions. It reads a saved archive.',
-        'An archive can be up to 32 MiB, with up to 20,000 entries and 64 MiB once unpacked.',
-        'A body compressed with br or zstd is kept as stored and is not decoded.',
+        'An archive can be up to 32 MiB, with up to 20,000 entries and 64 MiB once unpacked. If one request or response in it is over 4 MiB, the archive does not open.',
+        'A body compressed with br or zstd, or one over 16 MiB once decompressed, is kept as stored and is not decoded.',
       ],
       faq: [
         [
@@ -353,8 +353,8 @@ const PAGES = Object.freeze([
       ],
       limits: [
         '通信の記録やセッションの編集はできません。保存済みのアーカイブを読むだけです。',
-        'アーカイブは32 MiBまで、エントリーは20,000件まで、展開後の合計は64 MiBまでです。',
-        'brまたはzstdで圧縮された本文は、保存されたバイト列のまま扱い、展開しません。',
+        'アーカイブは32 MiBまで、エントリーは20,000件まで、展開後の合計は64 MiBまでです。4 MiBを超えるリクエストかレスポンスが1件でもあると、アーカイブを開けません。',
+        'brまたはzstdで圧縮された本文と、展開すると16 MiBを超える本文は、保存されたバイト列のまま扱い、展開しません。',
       ],
       faq: [
         [
@@ -407,7 +407,7 @@ const TEAM_PAGE = Object.freeze({
     steps: [
       'Open the form with the button above and sign in to GitHub.',
       'Choose the parts your team would use and roughly how many people would use them.',
-      'Leave out personal, company and customer names and any captured traffic, then submit.',
+      'Leave out personal, company and customer names and any captured traffic, tick the confirmations, then submit.',
     ],
     faq: [
       [
@@ -451,7 +451,7 @@ const TEAM_PAGE = Object.freeze({
     steps: [
       '上のボタンからフォームを開き、GitHubにサインインします。',
       'チームで使いたい機能と、使う人数の目安を選びます。',
-      '個人名、会社名、お客様の名前、実際の通信内容を含めずに送信します。',
+      '個人名、会社名、お客様の名前、実際の通信内容を含めずに記入し、確認欄にチェックを入れて送信します。',
     ],
     faq: [
       [
@@ -512,9 +512,9 @@ function socialTags({ title, description, url, locale, alternateLocale, shot, sh
 }
 
 const INDEX = Object.freeze({
-  title: 'Network+ Web: HAR, SAZ and Playwright trace viewer in your browser',
+  title: 'Network+ Web: HAR, SAZ and Playwright trace viewer in the browser',
   description:
-    'Open HAR, SAZ and Playwright trace files in your browser. The file is processed in the tab and never uploaded. Search, filter, inspect and export with secrets redacted.',
+    'Open HAR, SAZ and Playwright trace files in your browser tab. The file is not uploaded. Search, filter, inspect and export with secrets redacted.',
   shotAlt: PAGES[0].en.shotAlt,
 });
 

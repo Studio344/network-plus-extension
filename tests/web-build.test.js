@@ -17,6 +17,7 @@ const {
   renderPagesStylesheet,
 } = require('../scripts/build-web');
 const {
+  INDEX,
   LANGUAGES,
   PAGE_CONTENT_SECURITY_POLICY,
   PAGES,
@@ -316,6 +317,9 @@ describe('Network+ Web build', () => {
     expect(attribute(index, /<meta property="og:description" content="([^"]+)"\/>/)).toBe(
       attribute(index, /<meta name="description" content="([^"]+)"\/>/),
     );
+    // The same limits as the guide pages: short enough not to be cut in a result list.
+    expect(Array.from(INDEX.title).length).toBeLessThanOrEqual(65);
+    expect(Array.from(INDEX.description).length).toBeLessThanOrEqual(160);
     const image = attribute(index, /<meta property="og:image" content="([^"]+)"\/>/);
     expect(image.startsWith(SITE_URL)).toBe(true);
     expect(result.files).toContain(image.slice(SITE_URL.length));
@@ -546,7 +550,16 @@ describe('Network+ Web build', () => {
       for (const language of LANGUAGES) {
         const limits = PAGES.find((page) => page.slug === 'saz-viewer')[language].limits.join(' ');
         expect(limits).toMatch(/32 MiB.*20,000.*64 MiB/);
+        // One larger message refuses the whole archive, and a larger body stays compressed.
+        expect(limits).toMatch(/\b4 MiB, the archive does not open|\b4 MiBを超える[^。]+開けません/);
+        expect(limits).toMatch(/16 MiB/);
       }
+      expect(panel).toContain('const MAX_SAZ_ENTRY_BYTES = 4 * 1024 * 1024;');
+      expect(panel).toContain('const MAX_SAZ_DECODED_BODY_BYTES = 16 * 1024 * 1024;');
+      // A browser can leave cookies and tokens out of the HAR it saves, so no page says they are always there.
+      const sanitizerPage = PAGES.find((page) => page.slug === 'har-sanitizer');
+      expect(sanitizerPage.en.lead).toMatch(/^A HAR can hold /);
+      expect(sanitizerPage.ja.lead).toContain('入っていることがあります');
       // Trace import is not yet checked against a recorded archive (docs/web.md), so no guide promises it.
       // (The viewer's own description, repeated in the structured data, already named traces.)
       for (const { path: file, html } of guides()) {
@@ -663,6 +676,9 @@ describe('Network+ Web build', () => {
         expect(html).not.toMatch(/<form|<input|<textarea|<iframe|mailto:|\son[a-z]+=|\sstyle=/i);
         // The visitor learns that the post is public before leaving the page.
         expect(copy.registerNote).toMatch(language === 'en' ? /public/ : /公開/);
+        // The form cannot be submitted without its confirmations, so the steps name them.
+        expect(read('.github/ISSUE_TEMPLATE/' + form)).toMatch(/- label: [^\n]+\n\s+required: true/);
+        expect(copy.steps.join(' ')).toMatch(language === 'en' ? /tick the confirmations/ : /確認欄にチェック/);
       }
     });
   });
@@ -724,6 +740,66 @@ describe('Network+ Web build', () => {
         expect(source).not.toContain(secret);
       }
     });
+  });
+
+  test('says which bodies a sanitized export leaves out, as the sanitizer does', () => {
+    const entry = (mimeType, text, extra = {}) => ({
+      request: { method: 'GET', url: 'https://api.example.test/', headers: [] },
+      response: { status: 200, headers: [], content: { size: text.length, mimeType, text } },
+      ...extra,
+    });
+    const json = '{"ok":true}';
+    const cases = [
+      // [the word the copy uses in English and in Japanese, an entry, whether its body is kept]
+      ['JSON', 'JSON', entry('application/json', json), true],
+      ['URL-encoded form', 'URLエンコード形式のフォーム', entry('application/x-www-form-urlencoded', 'page=1'), true],
+      ['plain-text', 'プレーンテキスト', entry('text/plain', 'ok'), false],
+      ['HTML', 'HTML', entry('text/html', '<p>ok</p>'), false],
+      ['XML', 'XML', entry('application/xml', '<ok/>'), false],
+      ['CSS', 'CSS', entry('text/css', 'p{margin:0}'), false],
+      ['JavaScript', 'JavaScript', entry('text/javascript', 'ok()'), false],
+      // Well under the size limit, but more values than the sanitizer walks.
+      [
+        'JSON with very many values',
+        '値が非常に多いJSON',
+        entry('application/json', JSON.stringify(Array(6000).fill(1))),
+        false,
+      ],
+      [
+        'WebSocket messages',
+        'WebSocketのメッセージ',
+        entry('application/json', json, { _webSocketMessages: [{ type: 'send', time: 1, opcode: 1, data: 'ok' }] }),
+        false,
+      ],
+    ];
+    const { entries } = np.sanitizeHar({ log: { version: '1.2', entries: cases.map(([, , source]) => source) } }).log;
+    expect(entries.map(({ response }) => typeof response.content.text === 'string')).toEqual(
+      cases.map(([, , , kept]) => kept),
+    );
+    expect(JSON.stringify(entries)).not.toContain('_webSocketMessages');
+
+    // A JSON body past the limit is left out too, so the copy states the limit.
+    const sizeLimit = np.MAX_SANITIZED_BODY_BYTES;
+    const large = entry('application/json', JSON.stringify({ note: 'ok '.repeat(sizeLimit / 3) }));
+    const [{ response }] = np.sanitizeHar({ log: { version: '1.2', entries: [large] } }).log.entries;
+    expect(response.content).not.toHaveProperty('text');
+
+    const app = read('web/web-app.js');
+    const sanitizer = PAGES.find((page) => page.slug === 'har-sanitizer');
+    for (const language of LANGUAGES) {
+      const block = app.slice(app.indexOf(`    ${language}: {`));
+      const landing = block.match(/^ {6}factShare:\s*'([^']+)',$/m)[1];
+      const guide = sanitizer[language].facts.map(([, detail]) => detail).join(' ');
+      for (const copy of [landing, guide]) {
+        const sentence =
+          copy.match(language === 'en' ? /Only JSON[^.]+\./ : /本文は[^。]+だけを残し[^。]+。/)?.[0] || '';
+        const [keeps, leavesOut] = sentence.split(language === 'en' ? ':' : '残し');
+        expect(keeps).toContain(`${sizeLimit / 1024} KiB`);
+        for (const [english, japanese, , kept] of cases) {
+          expect(kept ? keeps : leavesOut).toContain(language === 'en' ? english : japanese);
+        }
+      }
+    }
   });
 
   test('fails loudly when panel.html loses an anchor the page depends on', () => {
