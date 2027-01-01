@@ -1481,6 +1481,10 @@ test('retains the local-only skip when no browser executable is discoverable', (
     },
     {
       skipped: true,
+      title: 'a press on a request row survives a repaint of the list before the release',
+    },
+    {
+      skipped: true,
       title: 'Japanese operational messages describe sample exit Clear Undo and sanitized export',
     },
   ]);
