@@ -30991,6 +30991,31 @@ const _NetworkPlus = (function () {
       showAccessiblePopupAt(contextMenu, x, y, invokingRow, null, restoreContextMenuFocus);
     };
 
+    // A repaint between the press and the release replaces the pressed row's
+    // element, and the browser then sends no click: a sorted live list, which
+    // repaints for every request, lost clicks. A release on the same request
+    // gets the click it would have had.
+    let rowPress = null;
+    document.addEventListener('mousedown', (event) => {
+      const element = event.button === 0 ? event.target.closest?.('#tbody tr[data-row-id]') : null;
+      rowPress = element ? { element, onLink: !!event.target.closest('a') } : null;
+    }, true);
+    // Ctrl+press on a Mac opens the row menu and is no click.
+    document.addEventListener('contextmenu', () => { rowPress = null; }, true);
+    document.addEventListener('mouseup', (event) => {
+      if (event.button !== 0) return;
+      const press = rowPress;
+      rowPress = null;
+      if (!press || press.element.isConnected) return;
+      const tr = event.target.closest?.('#tbody tr[data-row-id]');
+      if (!tr || tr.dataset.rowId !== press.element.dataset.rowId) return;
+      const link = press.onLink ? event.target.closest('a') : null;
+      const { detail, ctrlKey, metaKey, shiftKey, altKey } = event;
+      (link || tr).dispatchEvent(new MouseEvent('click', {
+        bubbles: true, cancelable: true, view: window, detail, ctrlKey, metaKey, shiftKey, altKey,
+      }));
+    }, true);
+
     tableWrap.addEventListener('contextmenu', (event) => {
       const tr = event.target.closest('tbody tr[data-row-id]');
       if (!tr) return;
