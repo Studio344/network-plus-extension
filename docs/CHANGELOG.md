@@ -9,6 +9,7 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 - ⚡ **Search start in a large import** — Each search of a very large imported HAR plans its file reads in half the time, so its result comes a little sooner.
 - 🔧 **Faster test runs** — `npm test` takes about half the time on a Mac with 12 cores, and fails when more than three cases pass only on a second run.
 - 🔒 **Random tokens in one letter case** — Sanitized output now recognizes most of the tokens that passed for words, also inside a sentence, under a label or as an object key.
+- 🐛 **SAZ edge cases** — Import reads LF-only headers, the charset an XML body declares, redirect targets for HAR export, and spaces inside a URL as the archive holds them.
 
 ## v1.26.0 - 2026-12-31
 
