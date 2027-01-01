@@ -4,6 +4,10 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- No changes have been recorded since v1.27.0.
+
+## v1.27.0 - 2027-01-01
+
 - ⚡ **Search in a million requests** — A search, and each edit of it, now takes about one second, 40% less than before; sorting such a list takes half the time.
 - 🐛 **Fewer wrong causes** — The diagnosis no longer names a sign-in check by a signed-out visitor or an answer held on purpose, and names the sign-in error behind a failed callback.
 - ⚡ **Search start in a large import** — Each search of a very large imported HAR plans its file reads in half the time, so its result comes a little sooner.
