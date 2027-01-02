@@ -12,7 +12,7 @@ const ASSET_DIRECTORY = 'docs/store-assets';
 // Keep the dates separate so a privacy-text change does not imply the PNG
 // inventory was re-reviewed on the same day.
 const ASSET_REVIEW_DATE = '2026-12-27';
-const PRIVACY_REVIEW_DATE = '2026-12-25';
+const PRIVACY_REVIEW_DATE = '2027-01-02';
 const MIN_DESCRIPTION_CHARACTERS = 250;
 const MAX_DESCRIPTION_CHARACTERS = 10000;
 const MAX_SEARCH_TERMS = 7;
@@ -23,7 +23,7 @@ const EXPECTED_SUPPORT_URL = 'https://github.com/Studio344/network-plus-extensio
 const EXPECTED_PRIVACY_URL = 'https://github.com/Studio344/network-plus-extension/blob/main/docs/privacy.md';
 const EXPECTED_REPOSITORY_URL = 'git+https://github.com/Studio344/network-plus-extension.git';
 const EXPECTED_CSP = "script-src 'self'; object-src 'self'";
-const EXPECTED_RELEASE_SHA256 = '43352aca476e0ac5134aaaaa4c4969bd1ec875f31a91f079e362641795c51691';
+const EXPECTED_RELEASE_SHA256 = '7660f9b564f0555cd65d340c2e880899936cae437f63df9a16c477e67a2872bd';
 const EXPECTED_PERMISSION_JUSTIFICATION =
   'Stores the user-selected System, Dark, or Light theme, the language for explanatory text (System, English, or Japanese), and boolean search preferences (scope checkboxes, case / whole-word / regular-expression options, and the Matches only state) in `chrome.storage.local` so these settings persist between DevTools sessions. This permission is not used to store search keyword text, captured URLs, headers, request bodies, response bodies, cookies, or request records.';
 const EXPECTED_SEARCH_TERMS = Object.freeze([
@@ -103,6 +103,7 @@ const REQUIRED_PRIVACY_TEXT = Object.freeze([
   'Network+ keeps captured traffic on your device.',
   "The toolbar's `Report a problem` link opens Google Forms in a new tab when selected.",
   'Google receives these values when you open the link.',
+  'Network+ offers nothing for a review and does not record whether you opened the link.',
   'It does not use this data for advertising, profiling, creditworthiness, or any unrelated purpose.',
   'Network+ does not sell or transfer inspected traffic to the developer or to third parties',
   'Network+ stores only UI preferences locally:',

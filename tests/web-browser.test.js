@@ -330,7 +330,7 @@ describe('Network+ Web in a real browser', () => {
         dataView: 'offline',
         landingHidden: false,
         title: 'Open a HAR, SAZ or Playwright trace here. The file stays on your device.',
-        accept: '.har,.saz,.zip',
+        accept: '.har,.saz,.json,.zip,.gz',
         brand: 'Web',
         gridVisibility: 'hidden',
       });
@@ -505,7 +505,7 @@ describe('Network+ Web in a real browser', () => {
       await drop('notes.txt', Buffer.from('hello'), 'text/plain');
       await waitUntil("!document.getElementById('webNotice').hidden", 'the unsupported-file notice');
       expect(await evaluate(browser.cdp, "document.getElementById('webNotice').textContent")).toMatch(
-        /opens \.har, \.saz and Playwright trace \.zip files/,
+        /opens HAR, SAZ and Playwright trace files, also zipped/,
       );
       await drop('broken.zip', Buffer.from('not a zip'), 'application/zip');
       await waitUntil(

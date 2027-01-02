@@ -35,7 +35,7 @@
         'Follow timing on the timeline, read headers and formatted JSON, step through WebSocket messages, and compare two requests side by side.',
       factShareTitle: 'Share it with secrets removed',
       factShare:
-        'Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Plain-text, HTML and XML bodies are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.',
+        'Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Only JSON and URL-encoded form bodies of up to 256 KiB are kept: plain-text, HTML, XML, CSS and JavaScript bodies, JSON with very many values and WebSocket messages are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.',
       guidesTitle: 'Guides by task',
       guideHarViewerTitle: 'HAR viewer',
       guideHarViewer: 'Open a HAR saved from browser DevTools and find the request that failed.',
@@ -70,12 +70,13 @@
       about: 'About Network+ Web',
       brandSub: 'Web',
       readingTrace: 'Reading the Playwright trace…',
-      errUnsupported: 'Network+ Web opens .har, .saz and Playwright trace .zip files. This file is none of those.',
+      errUnsupported:
+        'Network+ Web opens HAR, SAZ and Playwright trace files, also zipped. This file is none of those.',
       errOneFile: 'Only the first file was opened. Drop one capture at a time.',
       errBusy: 'Another file is still being opened.',
       errSample: 'The sample could not be loaded. Reload the page and try again.',
       'errTrace.not-a-zip': 'This file is not a readable ZIP archive.',
-      'errTrace.not-a-trace': 'This ZIP is not a Playwright trace: it has no network log.',
+      'errTrace.not-a-trace': 'This ZIP holds no HAR, SAZ or Playwright network log.',
       'errTrace.no-requests': 'This Playwright trace has no recorded network requests.',
       'errTrace.too-large': 'This Playwright trace is over the size Network+ Web can open in a browser tab.',
       'errTrace.unreadable': 'The Playwright trace could not be read.',
@@ -107,7 +108,7 @@
         'タイムラインで時間を追い、ヘッダーと整形済みJSONを読み、WebSocketのメッセージを順にたどり、2件の通信を横に並べて比較できます。',
       factShareTitle: '秘密を伏せて共有する',
       factShare:
-        'コピーとエクスポートはサニタイズ済みが既定です。トークン、APIキー、秘密鍵、カード番号、メールアドレスの形をした値と、Cookieの値、URLの認証情報、大半のクエリ値とヘッダー値を伏せます。プレーンテキスト・HTML・XMLの本文は含めません。リクエストID、リトライやレート制限のヘッダー、CORSヘッダーは残るので、不具合の調査は続けられます。',
+        'コピーとエクスポートはサニタイズ済みが既定です。トークン、APIキー、秘密鍵、カード番号、メールアドレスの形をした値と、Cookieの値、URLの認証情報、大半のクエリ値とヘッダー値を伏せます。本文は256 KiBまでのJSONとURLエンコード形式のフォームだけを残し、プレーンテキスト・HTML・XML・CSS・JavaScriptの本文、値が非常に多いJSON、WebSocketのメッセージは含めません。リクエストID、リトライやレート制限のヘッダー、CORSヘッダーは残るので、不具合の調査は続けられます。',
       guidesTitle: '用途別ガイド',
       guideHarViewerTitle: 'HARビューアー',
       guideHarViewer: 'ブラウザーのDevToolsで保存したHARを開き、失敗した通信を見つけます。',
@@ -143,12 +144,12 @@
       brandSub: 'Web',
       readingTrace: 'Playwrightのトレースを読み込んでいます…',
       errUnsupported:
-        'Network+ Web で開けるのは .har、.saz、Playwrightのトレース（.zip）です。このファイルはどれでもありません。',
+        'Network+ Web で開けるのは HAR、SAZ、Playwrightのトレースです（ZIPのままでも開けます）。このファイルはどれでもありません。',
       errOneFile: '最初の1件だけを開きました。記録は1件ずつドロップしてください。',
       errBusy: '別のファイルを開いている途中です。',
       errSample: 'サンプルを読み込めませんでした。ページを再読み込みして、もう一度お試しください。',
       'errTrace.not-a-zip': 'このファイルはZIPとして読み込めません。',
-      'errTrace.not-a-trace': 'このZIPはPlaywrightのトレースではありません（通信ログがありません）。',
+      'errTrace.not-a-trace': 'このZIPにはHAR、SAZ、Playwrightの通信ログが入っていません。',
       'errTrace.no-requests': 'このPlaywrightのトレースには通信の記録がありません。',
       'errTrace.too-large': 'このPlaywrightのトレースは、ブラウザーのタブで開ける大きさを超えています。',
       'errTrace.unreadable': 'Playwrightのトレースを読み込めませんでした。',
@@ -289,7 +290,8 @@
    */
   function formatOf(file) {
     const name = String(file.name || '').toLowerCase();
-    if (name.endsWith('.har')) return 'har';
+    // The panel opens a gzip-compressed or .json HAR itself.
+    if (/\.(?:har|json|gz)$/.test(name)) return 'har';
     if (name.endsWith('.saz')) return 'saz';
     if (name.endsWith('.zip')) return 'trace';
     return '';
@@ -327,6 +329,29 @@
     return new File(parts, base + '.har', { type: 'application/json' });
   }
 
+  // A ZIP without a network log may still hold one capture, which the panel opens.
+  /**
+   * @param {File} file
+   * @returns {Promise<File>}
+   */
+  async function zipToPanelFile(file) {
+    try {
+      return await traceToHarFile(file);
+    } catch (error) {
+      if (!(error instanceof window.NetworkPlusTrace.TraceImportError) || error.code !== 'not-a-trace') throw error;
+      let holdsCapture = false;
+      window.fflate.unzipSync(new Uint8Array(await file.arrayBuffer()), {
+        filter: (entry) => {
+          // Or it is a SAZ that was renamed: those hold raw/1_c.txt and so on.
+          if (/\.(?:har|saz|json)$|^raw\/\d+_[csm]\./i.test(entry.name)) holdsCapture = true;
+          return false;
+        },
+      });
+      if (!holdsCapture) throw error;
+      return file;
+    }
+  }
+
   /** @param {FileList | File[]} files */
   async function open(files) {
     const list = Array.from(files || []);
@@ -349,7 +374,7 @@
         showNotice('readingTrace');
         // Let the notice paint before the synchronous decompression starts.
         await /** @type {Promise<void>} */ (new Promise((resolve) => window.setTimeout(resolve, 30)));
-        ready = await traceToHarFile(file);
+        ready = await zipToPanelFile(file);
         clearNotice();
       }
       // A file picked through the panel's own Import button may have started
@@ -395,7 +420,7 @@
 
   // --- wiring ---------------------------------------------------------------
 
-  importFile.setAttribute('accept', '.har,.saz,.zip');
+  importFile.setAttribute('accept', '.har,.saz,.json,.zip,.gz');
   // The panel's own picker listener only knows HAR and SAZ. Intercept the
   // picker in the capture phase so a trace is converted first and anything
   // else gets this page's message instead of the panel's HAR/SAZ-only one.

@@ -149,6 +149,14 @@ const compareVersions = (left, right) => {
   return 0;
 };
 
+// The release before this one, from the changelog the release itself carries.
+// Returns null when there is none to compare with.
+const readPreviousVersion = (changelog, version) => {
+  const released = [...changelog.matchAll(/^## v(\d+(?:\.\d+){0,3}) - /gm)].map((match) => match[1]);
+  const index = released.indexOf(version);
+  return index === -1 ? null : released[index + 1] || null;
+};
+
 // Polls one operation until it reaches a terminal state, and turns "still
 // running when the clock ran out" into a distinct, retryable failure rather
 // than a silent success.
@@ -206,7 +214,7 @@ const readEdgePublishedVersion = async ({ fetchImpl, log, secrets }) => {
 };
 
 const submitToEdge = async (context) => {
-  const { archive, notes, credentials, fetchImpl, log, secrets, uploadOnly, poll, version } = context;
+  const { archive, notes, credentials, fetchImpl, log, secrets, uploadOnly, poll, version, previousVersion } = context;
   const product = `${EDGE_API_ROOT}/v1/products/${credentials.productId}`;
 
   const published = await readEdgePublishedVersion(context);
@@ -218,6 +226,15 @@ const submitToEdge = async (context) => {
     }
     if (difference === 0) {
       return { store: 'edge', outcome: 'already-published', submitted: false, publishedVersion: published };
+    }
+    // Edge refuses to publish while an earlier submission is in review
+    // (InProgressSubmission), and only after the upload has gone into the
+    // draft. An older release still missing from the listing means that.
+    if (previousVersion && compareVersions(published, previousVersion) < 0) {
+      throw new Error(
+        `edge still lists v${published}, so v${previousVersion} may be in review; nothing was uploaded. ` +
+          `Run with --store edge to submit v${version} once v${previousVersion} is live, or if it was never submitted`,
+      );
     }
   }
 
@@ -624,6 +641,14 @@ const main = async () => {
     process.stdout.write(`archive ${archive.name} verified: ${archive.size} bytes, SHA-256 ${archive.sha256}\n`);
   }
 
+  // Only the automatic run for both stores waits for the previous release. An
+  // operator who names Edge has already decided.
+  const changelogPath = path.join(root, 'docs', 'CHANGELOG.md');
+  const previousVersion =
+    options.store === 'both' && fs.existsSync(changelogPath)
+      ? readPreviousVersion(fs.readFileSync(changelogPath, 'utf8'), version)
+      : null;
+
   const notes = options.notesFile
     ? fs.readFileSync(options.notesFile, 'utf8').trim()
     : `Network+ for DevTools v${version}. Release notes: https://github.com/Studio344/network-plus-extension/releases/tag/v${version}`;
@@ -644,6 +669,7 @@ const main = async () => {
       archive,
       notes,
       version,
+      previousVersion,
       // Bound each HTTP call as well as the polling loop; never retry a POST.
       fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(120000) }),
       log,
@@ -707,6 +733,7 @@ module.exports = {
   parseArguments,
   planStoreSubmissions,
   pollUntilTerminal,
+  readPreviousVersion,
   redact,
   runStorePlans,
   submitToChrome,

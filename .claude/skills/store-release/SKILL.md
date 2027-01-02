@@ -57,52 +57,39 @@ a password or for an explicit OK to submit for review (v1.21.0, 2026-12-09).
 - Use the existing `store-submission` environment and the current provider accounts. Chrome Web Store API V2 uses the existing refresh token and the publisher ID from **Publisher → Settings** for the publisher that owns the existing item. Pass the identifier as the workflow’s `chrome_publisher_id` input or reuse the configured `CHROME_PUBLISHER_ID` Actions variable. Use the [Chrome API guide](https://developer.chrome.com/docs/webstore/using-api/) to confirm the account and item. If a publisher ID or a fresh authorization is required, continue the other authorized phases and report what the affected store needs.
 - The Edge API key can expire. Reuse an authorized existing status check when available. Follow [troubleshooting](references/troubleshooting.md) for authentication errors and uncertain submissions.
 
-## Phase 1 — cut the release (one commit, plus a reopen commit)
+## Phase 1 — cut the release (one command, one commit)
 
-Work on the designated working branch. `npm run version:check` is the
-authority for version locations; the known set is:
+Work on the designated working branch, with the tags fetched and a clean tree
+whose `HEAD` is the reviewed source. Tests are not edited: they read the
+version and the digest from the repository. The READMEs are deliberately
+version-free (every release link points at `releases/latest`), and
+`version:check` fails if a version sneaks back in.
 
-| File | What |
-| --- | --- |
-| `package.json`, `manifest.json` | `"version"` |
-| `package-lock.json` | two `"version"` entries |
-| `panel.js` | `TEST_EXTENSION_VERSION_FALLBACK` |
-| `tests/extension-package.test.js` | expected zip name |
-| `tests/panel.test.js` | four version literals |
+1. Run `npm run release:cut -- X.Y.Z` (`--date YYYY-MM-DD` if the cut is not
+   dated today). `scripts/cut-release.js` then:
+   - writes the version to `package.json`, `package-lock.json`,
+     `manifest.json`, and `TEST_EXTENSION_VERSION_FALLBACK` in `panel.js`;
+   - turns `## Unreleased` into `## vX.Y.Z - YYYY-MM-DD` and reopens
+     `## Unreleased` with the placeholder the changelog gate requires;
+   - builds the archive twice with `TZ=UTC` and stops unless the bytes match;
+   - repoints `EXPECTED_RELEASE_SHA256` and both dossiers (version, ZIP name,
+     size, digest, source commit, dates) and adds the previous release to the
+     Edge evidence table as superseded;
+   - runs `version:check` and `store:check`.
 
-The READMEs (`README.md`, `README.ja.md`) are deliberately version-free —
-every release link points at `releases/latest` — so the cut never touches
-them, and `version:check` fails if a versioned route or version literal
-sneaks back in.
-
-1. Bump all of the above to the new version.
-2. In `docs/CHANGELOG.md`, rename `## Unreleased` to `## vX.Y.Z - YYYY-MM-DD`.
-3. Build twice and require identical bytes — the digest is only worth pinning
-   if the build is reproducible:
-   Run `TZ=UTC npm run extension:package` for both builds. Copy the first ZIP to the
-   evidence directory, compare with `cmp`, and record bytes and SHA-256 with
-   `wc -c` and `shasum -a 256`. Preserve the first ZIP for the public readback.
-4. Repoint the digest pins at the new archive:
-   - `scripts/check-store-readiness.js` → `EXPECTED_RELEASE_SHA256`
-   - `tests/store-readiness.test.js` → the same digest appears twice
-   - `docs/edge-addons-submission.md` and `docs/chrome-web-store-submission.md`
-     → version, zip name, size, digest, download URL. Use the **cut-time
-     phrasing**: the archive "was built from the reviewed commit … Public
-     observation of the release is a post-merge step and is not claimed
-     here". Never claim the release was publicly observed in the commit that
-     creates it — it cannot have been. Move the previous version's evidence
-     row to "Superseded as the upload source by vX.Y.Z".
-   - Finish by grepping both dossiers for the previous version string. The
-     only legitimate hits are evidence-table history rows and the two
-     "vX.Y.Z satisfies this against v<prev>" sentences; any other hit is a
-     missed repoint. (The v1.11.0 cut missed exactly one this way: the
-     Chrome dossier's "Upload `network-plus-extension-<prev>.zip`" bullet.)
-5. Commit (`release: cut vX.Y.Z and repoint the store kits at it`).
-6. Reopen the changelog in a second commit: add back `## Unreleased` with the
-   placeholder bullet `- No changes have been recorded since vX.Y.Z.` — the
-   changelog gate requires the section to always exist with a bullet, and the
-   release-notes builder skips exactly this placeholder.
-7. Run the exact candidate gates from `CLAUDE.md`. Derive the suite count
+   It commits, pushes, and submits nothing. On any failure it puts every file
+   back and names what it did not find; fix that, do not edit around it. If you
+   interrupt it, restore the files yourself with `git restore .`. Its
+   last lines say whether `docs/store-assets/` changed since the previous
+   release, which decides between a review submission and drafts in Phase 3.
+   That line is a forecast: `release.yml` compares again and decides.
+2. Read the diff. The dossiers keep the cut-time phrasing "Public observation
+   of the release is a post-merge step and is not claimed here": never claim
+   the release was publicly observed in the commit that creates it.
+3. Copy `dist/network-plus-extension-X.Y.Z.zip` to the evidence directory for
+   the public readback.
+4. Commit (`release: cut vX.Y.Z and repoint the store kits at it`).
+5. Run the exact candidate gates from `CLAUDE.md`. Derive the suite count
    from Git and `npm --silent test -- --list`. Run the full suites with installed Edge and Chrome and
    require zero skips. Use `EDGE_BIN` for Edge and unset it when setting
    `CHROME_BIN` for Chrome. Load the extracted checked ZIP in fresh browser
@@ -218,7 +205,10 @@ and each store's state in the release handoff. Carry pending review and
 distribution status forward so a later operator can check or resume it.
 
 When recording publication evidence in the repository, use a fresh branch
-and update both dossiers with the date actually observed, exact asset URL,
-size, SHA-256 and byte comparison results. Add the release to the Edge
-evidence table and run the usual PR gates. The Phase 2 comparison already
+and add one `[Public vX.Y.Z release]` row to the evidence table of the Edge
+dossier, with the date actually observed, exact asset URL, size, SHA-256 and
+byte comparison results. The next cut keeps that row and marks it superseded.
+Write the observation nowhere else in either dossier: the next cut moves the
+version and digest in the text to the new release. It stops at an extra version
+or digest, but cannot see a claim that names neither. Run the usual PR gates. The Phase 2 comparison already
 establishes GitHub asset identity for Phase 3.

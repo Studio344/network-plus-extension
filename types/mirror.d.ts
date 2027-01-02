@@ -250,6 +250,7 @@ declare namespace NetworkPlus {
       _error?: string;
       redirectURL?: string;
       _fetchedViaServiceWorker?: boolean;
+      _transferSize?: number;
       httpVersion: string;
       headers: NamedValue[];
       bodySize: number;

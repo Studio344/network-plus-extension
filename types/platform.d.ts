@@ -39,6 +39,7 @@ declare namespace NetworkPlus {
   }
 
   interface RuntimeApi {
+    readonly id: string;
     /** Set only while a callback runs. */
     readonly lastError?: { readonly message?: string };
     readonly onMessage: ExtensionEvent<
@@ -107,7 +108,7 @@ declare namespace NetworkPlus {
 
   /** vendor/fflate.js: the synchronous reader the web build uses. */
   interface Fflate {
-    unzipSync(archive: Uint8Array, options: { filter(file: FflateFileInfo): boolean }): Record<string, Uint8Array>;
+    unzipSync(archive: Uint8Array, options: { filter(file: FflateFileInfo): boolean }): Record<string, Uint8Array<ArrayBuffer>>;
   }
 
   interface FflateFileInfo {

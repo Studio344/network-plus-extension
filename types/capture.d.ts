@@ -73,6 +73,7 @@ declare namespace NetworkPlus {
     /** null when the request did not fail. */
     _error?: string | null;
     _fetchedViaServiceWorker?: boolean;
+    _transferSize?: number;
   }
 
   /** A DevTools request, which can be asked for its body, or a stand-in that holds one. */
@@ -128,6 +129,8 @@ declare namespace NetworkPlus {
     protocol: string;
     /** Transferred bytes, or the content size when the capture has no other. */
     size: number;
+    /** What Chrome counted on the network, headers included; 0 when the capture does not say. */
+    transferSize?: number;
     /**
      * This size and the two below are -1 when not known. What the capture leaves out is
      * measured from the request body or taken from the content size.

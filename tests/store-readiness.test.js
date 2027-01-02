@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const {
   EXPECTED_ASSETS,
+  EXPECTED_RELEASE_SHA256,
   EXPECTED_SEARCH_TERMS,
   extractPublicUrls,
   parsePngDimensions,
@@ -150,16 +151,13 @@ describe('browser store submission kits', () => {
       .replace('**Summary:** `Network analysis', '**Summary:** `Different network analysis')
       .replace('**Category recommendation:** `Developer Tools`', '**Category recommendation:** `Shopping`')
       .replace('## Test instructions', '### Test instructions')
-      .replace(
-        '43352aca476e0ac5134aaaaa4c4969bd1ec875f31a91f079e362641795c51691',
-        '0000000000000000000000000000000000000000000000000000000000000000',
-      );
+      .replace(EXPECTED_RELEASE_SHA256, '0000000000000000000000000000000000000000000000000000000000000000');
     write(root, dossierPath, dossier);
 
     expect(validate(root)).toEqual(
       expect.arrayContaining([
         'Chrome submission dossier is missing required section: Test instructions',
-        'Chrome submission dossier is missing required disclosure: 43352aca476e0ac5134aaaaa4c4969bd1ec875f31a91f079e362641795c51691',
+        `Chrome submission dossier is missing required disclosure: ${EXPECTED_RELEASE_SHA256}`,
         'Chrome dossier summary must match manifest description',
         'Chrome dossier category recommendation must be `Developer Tools`',
       ]),

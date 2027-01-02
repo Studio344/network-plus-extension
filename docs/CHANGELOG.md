@@ -4,7 +4,18 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
-- No changes have been recorded since v1.28.0.
+- No changes have been recorded since v1.29.0.
+
+## v1.29.0 - 2027-01-02
+
+- ✨ **Write a review** — The toolbar menu of a copy installed from a store links to its reviews there, beside Report a problem. Nothing is counted or offered in return.
+- 🐛 **Real transfer size** — Size and the transferred totals show what the network carried, headers included, as DevTools does. HTTP/2 and HTTP/3 showed the decompressed size.
+- ✨ **HAR files as they arrive** — Import opens a HAR that is zipped, gzip-compressed, named .json or saved as UTF-16, and says why when a ZIP cannot be used.
+- 🐛 **Connection time from Firefox** — Timing shows the connect time a Firefox or mitmproxy HAR reports, instead of 0 ms and an unaccounted part.
+- 🐛 **More HAR files open whole** — A form saved as parameters alone shows its request body, and a WebSocket session of over 13,000 messages no longer stops the import.
+- ⚡ **Smoother search in a large capture** — With Matches only off, the panel no longer freezes for about a quarter of a second when a search of a million requests shows its result.
+- 🐛 **Typing during a large search** — A keyword edited while a large capture is being searched is searched once, so Next match no longer skips a press right after the result.
+- 📝 **Network+ Web accuracy** — The pages now say which bodies a sanitized export keeps, the 4 MiB limit per SAZ message, and the confirmations in the team edition form.
 
 ## v1.28.0 - 2027-01-01
 

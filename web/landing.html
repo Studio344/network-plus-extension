@@ -60,7 +60,7 @@ x-request-id: 7b1e-44c0</code></pre>
           </div>
           <div>
             <dt data-web="factShareTitle">Share it with secrets removed</dt>
-            <dd data-web="factShare">Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Plain-text, HTML and XML bodies are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.</dd>
+            <dd data-web="factShare">Sanitized output is the default for copy and export. It redacts values shaped like tokens, API keys, private keys, card numbers and e-mail addresses, along with cookie values, URL credentials, most query values and most header values. Only JSON and URL-encoded form bodies of up to 256 KiB are kept: plain-text, HTML, XML, CSS and JavaScript bodies, JSON with very many values and WebSocket messages are left out. Request IDs, retry and rate-limit headers and CORS headers are kept so the failure can still be investigated.</dd>
           </div>
         </dl>
       </section>

@@ -138,6 +138,7 @@ body:not([data-view="live"]) .launcher-brand { position: relative; z-index: 1; }
   text-underline-offset: 3px;
 }
 .launcher-report-link:hover { color: var(--ink); }
+.launcher-review-link { margin-inline-start: auto; }
 
 body[data-view="live"] {
   min-height: 100vh;

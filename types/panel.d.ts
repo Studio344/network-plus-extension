@@ -190,6 +190,24 @@ declare namespace NetworkPlus {
     matches(row: RequestRow, query: string): boolean;
   }
 
+  /** The matching rows in list order, for each keyword and for all of them. */
+  interface SearchMatchLists {
+    all: RequestRow[];
+    byKeyword: Map<number, RequestRow[]>;
+    add(row: RequestRow): void;
+  }
+
+  /** The matches of a sliced search, and what they hold for. */
+  interface SearchCollection {
+    matcher: SearchMatcher;
+    rows: RequestRow[];
+    colId: Sort['colId'];
+    direction: Sort['direction'];
+    key: string;
+    rowChanges: number;
+    matches: SearchMatchLists;
+  }
+
   interface SearchMemoEntry {
     row: RequestRow;
     /** The searched values, to tell whether the row changed. */
@@ -253,6 +271,10 @@ declare namespace NetworkPlus {
     matchMemo: SearchMemo | null;
     /** The matcher of the sliced search that has just ended, for the refresh that follows it. */
     preparedMatcher?: SearchMatcher | null;
+    /** The matches that search collected, for the same refresh. */
+    collectedMatches?: SearchCollection | null;
+    /** Moves on when a row whose answer may have been collected has changed. */
+    rowChanges: number;
     /** The answers of an edited search are being worked out. */
     preparing?: boolean;
     /** Tells that work from what a later edit starts. */
