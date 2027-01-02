@@ -39,6 +39,7 @@ declare namespace NetworkPlus {
   }
 
   interface RuntimeApi {
+    readonly id: string;
     /** Set only while a callback runs. */
     readonly lastError?: { readonly message?: string };
     readonly onMessage: ExtensionEvent<

@@ -12,7 +12,7 @@ const ASSET_DIRECTORY = 'docs/store-assets';
 // Keep the dates separate so a privacy-text change does not imply the PNG
 // inventory was re-reviewed on the same day.
 const ASSET_REVIEW_DATE = '2026-12-27';
-const PRIVACY_REVIEW_DATE = '2026-12-25';
+const PRIVACY_REVIEW_DATE = '2027-01-02';
 const MIN_DESCRIPTION_CHARACTERS = 250;
 const MAX_DESCRIPTION_CHARACTERS = 10000;
 const MAX_SEARCH_TERMS = 7;
@@ -103,6 +103,7 @@ const REQUIRED_PRIVACY_TEXT = Object.freeze([
   'Network+ keeps captured traffic on your device.',
   "The toolbar's `Report a problem` link opens Google Forms in a new tab when selected.",
   'Google receives these values when you open the link.',
+  'Network+ offers nothing for a review and does not record whether you opened the link.',
   'It does not use this data for advertising, profiling, creditworthiness, or any unrelated purpose.',
   'Network+ does not sell or transfer inspected traffic to the developer or to third parties',
   'Network+ stores only UI preferences locally:',

@@ -18,6 +18,7 @@ const copy = {
     stepNavigate: 'Open the site in this tab',
     stepNavigateHelp: 'Keep DevTools open and navigate to the site you want to record, for example from a bookmark.',
     reportProblem: 'Report a problem',
+    writeReview: 'Write a review',
     cannotOpen: 'The workspace could not open. Please try again.',
     cannotSaveLanguage: 'Could not save the language. Please try again.',
   },
@@ -37,6 +38,7 @@ const copy = {
     stepNavigate: 'このタブで記録したいサイトを開く',
     stepNavigateHelp: '開発者ツールを開いたまま、ブックマークなど普段の方法で移動します。',
     reportProblem: '不具合を報告',
+    writeReview: 'レビューを書く',
     cannotOpen: 'Network+の画面を開けませんでした。もう一度お試しください。',
     cannotSaveLanguage: '表示言語を保存できませんでした。もう一度お試しください。',
   },
@@ -50,6 +52,12 @@ const liveSetup = new URLSearchParams(location.search).get('view') === 'live';
 const statusMessage = /** @type {HTMLElement} */ (document.getElementById('launcher-status'));
 const languageSelect = /** @type {HTMLSelectElement} */ (document.getElementById('launcher-language'));
 const reportLink = /** @type {HTMLAnchorElement} */ (document.getElementById('report-problem'));
+const reviewLink = /** @type {HTMLAnchorElement} */ (document.getElementById('write-review'));
+// The ID tells which store this copy came from, whichever browser runs it. Other copies have no listing.
+const reviewUrl = new Map([
+  ['mhidipnhdnonbjkfklcohmnnmfggjlpo', 'https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo/reviews'],
+  ['dhmafmhaagefmichhmmkknapalhmlmal', 'https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal'],
+]).get(chrome.runtime.id);
 const reportFormUrl = 'https://docs.google.com/forms/d/e/1FAIpQLScPzbNqgDnYQEjHr0yFsBA9ANAoB_n1SlTUe1AYEhTC_iJk3w/viewform';
 const reportEnvironmentEntry = 'entry.554959465';
 const langKey = 'networkPlus.lang';
@@ -179,6 +187,8 @@ function saveLanguage(preferences) {
 /** @type {HTMLElement} */ (document.getElementById('live-setup')).hidden = !liveSetup;
 /** @type {HTMLElement} */ (document.getElementById('guide-languages')).hidden = !liveSetup;
 if (liveSetup) document.body.dataset.view = 'live';
+if (reviewUrl) reviewLink.href = reviewUrl;
+reviewLink.hidden = !reviewUrl;
 const environment = liveSetup ? '' : reportEnvironment();
 renderLanguage();
 

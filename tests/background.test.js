@@ -142,6 +142,7 @@ function runLauncher({
   userAgent,
   userAgentData,
   version = '1.2.3',
+  extensionId,
   preferences = {},
   deferStorage = false,
   deferSave = false,
@@ -172,6 +173,7 @@ function runLauncher({
       },
     },
     runtime: {
+      id: extensionId,
       getURL: (file) => 'chrome-extension://network-plus-test/' + file,
       getManifest: () => ({ version }),
     },
@@ -185,6 +187,7 @@ function runLauncher({
         return [
           ['setup-title', 'setupTitle'],
           ['report-problem-label', 'reportProblem'],
+          ['write-review-label', 'writeReview'],
         ].map(([id, copy]) => {
           const element = this.getElementById(id);
           element.dataset = { copy };
@@ -267,6 +270,37 @@ describe('extension icon launcher', () => {
     expect(new URL(get('report-problem').href).searchParams.get('hl')).toBe('en');
     expect(get('report-problem-label').textContent).toBe('Report a problem');
   });
+
+  test.each([
+    ['mhidipnhdnonbjkfklcohmnnmfggjlpo', 'https://chromewebstore.google.com/detail/mhidipnhdnonbjkfklcohmnnmfggjlpo/reviews'],
+    ['dhmafmhaagefmichhmmkknapalhmlmal', 'https://microsoftedge.microsoft.com/addons/detail/network-for-devtools/dhmafmhaagefmichhmmkknapalhmlmal'],
+  ])('links a copy from a store (%s) to the reviews of that store, whichever browser runs it', (extensionId, url) => {
+    const { get, chrome } = runLauncher({
+      extensionId,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/151.0.0.0 Edg/151.0.0.0',
+      preferences: { 'networkPlus.lang': 'ja' },
+    });
+    expect(get('write-review').hidden).toBe(false);
+    expect(get('write-review').href).toBe(url);
+    expect(get('write-review-label').textContent).toBe('レビューを書く');
+    expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+
+    const select = get('launcher-language');
+    select.value = 'en';
+    select.handlers.change();
+    expect(get('write-review').href).toBe(url);
+    expect(get('write-review-label').textContent).toBe('Write a review');
+  });
+
+  test.each([[undefined], ['abcdefghijklmnopabcdefghijklmnop']])(
+    'offers no review link in a copy that no store lists (%s)',
+    (extensionId) => {
+      const { get } = runLauncher({ extensionId });
+      expect(get('write-review').hidden).toBe(true);
+      expect(get('write-review').href).toBeUndefined();
+    },
+  );
 
   test.each([
     ['Mozilla/5.0 (Windows NT 10.0) Chrome/151.0.0.0', 'Google Chrome 151', 'Windows'],
