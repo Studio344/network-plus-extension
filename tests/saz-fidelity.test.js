@@ -604,7 +604,8 @@ describe('damaged SAZ metadata', () => {
     await expect(np.extractBoundedSazEntries(fflate, pack(32 * 1024 * 1024))).rejects.toThrow('4 MiB');
     const entries = await np.extractBoundedSazEntries(fflate, pack(1024 * 1024));
     expect(Array.from(entries.keys()).sort()).toEqual(['raw/1_c.txt', 'raw/1_s.txt']);
-  });
+    // Packing 32 MiB took up to 5.6 seconds on a busy CI runner.
+  }, 30000);
 });
 
 describe('SAZ redaction', () => {
