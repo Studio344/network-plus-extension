@@ -18,7 +18,7 @@ Network+ keeps captured traffic on your device. It has no telemetry, analytics, 
 
 The toolbar's `Report a problem` link opens Google Forms in a new tab when selected. The link includes only the display language and the available Network+ version, browser name and major version, and OS family. Google receives these values when you open the link. You can review or clear the optional environment field before you submit the form. Your report is shared with the developer when you submit it, subject to Google's own privacy practices.
 
-In a copy installed from a store, the toolbar menu also has a `Write a review` link. It opens that store's page for Network+ in a new tab when selected and carries no data. Network+ offers nothing for a review, and it does not record or learn whether you opened the link or wrote one.
+In a copy installed from a store, the toolbar menu also has a `Write a review` link. It opens that store's page for Network+ in a new tab when selected and carries no data. Network+ offers nothing for a review and does not record whether you opened the link. The store's own privacy practices apply there, and the developer can read a review that you post.
 
 No developer receives or reads inspected traffic through the extension. Users who choose the public support route submit their posts directly to GitHub and should remove credentials and sensitive traffic beforehand.
 

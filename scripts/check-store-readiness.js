@@ -103,7 +103,7 @@ const REQUIRED_PRIVACY_TEXT = Object.freeze([
   'Network+ keeps captured traffic on your device.',
   "The toolbar's `Report a problem` link opens Google Forms in a new tab when selected.",
   'Google receives these values when you open the link.',
-  'Network+ offers nothing for a review, and it does not record or learn whether you opened the link or wrote one.',
+  'Network+ offers nothing for a review and does not record whether you opened the link.',
   'It does not use this data for advertising, profiling, creditworthiness, or any unrelated purpose.',
   'Network+ does not sell or transfer inspected traffic to the developer or to third parties',
   'Network+ stores only UI preferences locally:',
