@@ -3796,6 +3796,19 @@ describe('debounce', () => {
     jest.advanceTimersByTime(50);
     expect(fn).toHaveBeenCalledTimes(1);
   });
+
+  test('drops a waiting call on cancel and takes the next one', () => {
+    const fn = jest.fn();
+    const debounced = np.debounce(fn, 100);
+    debounced.cancel();
+    debounced('dropped');
+    debounced.cancel();
+    jest.advanceTimersByTime(100);
+    expect(fn).not.toHaveBeenCalled();
+    debounced('kept');
+    jest.advanceTimersByTime(100);
+    expect(fn.mock.calls).toEqual([['kept']]);
+  });
 });
 describe('getNextTabIndex', () => {
   test('moves and wraps between tabs', () => {

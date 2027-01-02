@@ -576,23 +576,25 @@ browserTest(
           input.dispatchEvent(new Event('input', { bubbles: true }));
         `);
         await delay(600);
-        await waitFor(
-          page,
-          `!document.getElementById('searchPanelNotice').textContent.includes('Searching') && document.getElementById('searchCount').textContent !== '\u2026'`,
-        );
-        return inPage(`
+        // Read in the same task that finds the search settled.
+        const answer = `(() => {
+          const count = document.getElementById('searchCount').textContent;
+          const notice = document.getElementById('searchPanelNotice').textContent;
+          return !notice.includes('Searching') && count !== '\u2026' && { count, notice };
+        })()`;
+        const found = await waitFor(page, answer);
+        const visited = await inPage(`
           const visited = [];
           for (let i = 0; i < 3; i += 1) {
             document.querySelector('[aria-label="Next match for search keyword 1"]').click();
             await __t.settle();
             visited.push(__t.selectedId() - 1);
           }
-          return {
-            count: document.getElementById('searchCount').textContent,
-            notice: document.getElementById('searchPanelNotice').textContent,
-            visited,
-          };
+          return visited;
         `);
+        // Opening a match caches its body, and the body that drops out of the
+        // full cache for it is read from the file again. The answer stands.
+        return { found, visited, foundAfterVisits: await waitFor(page, answer) };
       };
       for (const [query, wholeWord] of [
         ['needle', false],
@@ -603,17 +605,18 @@ browserTest(
         ['back\\needle', false],
       ]) {
         const expected = expectedIds(query, wholeWord);
-        const found = await search(query, wholeWord);
-        expect({ query, wholeWord, count: found.count, notice: found.notice }).toEqual({
+        const { found, visited, foundAfterVisits } = await search(query, wholeWord);
+        const answer = { count: expected.length + ' matches', notice: '' };
+        expect({ query, wholeWord, found, foundAfterVisits }).toEqual({
           query,
           wholeWord,
-          count: expected.length + ' matches',
-          notice: '',
+          found: answer,
+          foundAfterVisits: answer,
         });
         // Next match walks the matches in the order of the list.
-        const from = expected.indexOf(found.visited[0]);
+        const from = expected.indexOf(visited[0]);
         expect(from).toBeGreaterThan(-1);
-        expect(found.visited).toEqual(expected.slice(from, from + 3));
+        expect(visited).toEqual(expected.slice(from, from + 3));
       }
       expect(expectedIds('name', false)).toHaveLength(COUNT / endings.length);
       const bodies = await inPage('return window.__bodies');
@@ -803,11 +806,12 @@ browserTest(
         for (let i = 0; i < 11; i += 1) {
           document.querySelector('[aria-label="Next match for search keyword 1"]').click();
           await __t.settle();
-          visited.push(__t.selectedId());
+          visited.push(__t.selectedId() - 1);
         }
         return visited;
       `);
-      expect(new Set(visited).size).toBe(11);
+      // In the order of the list: status 200 first, then the two that are 500.
+      expect(visited).toEqual([20490, 20491, 20492, 20493, 20494, 20495, 20496, 20497, 20498, 2049, 20499]);
     });
   },
   TEST_TIMEOUT_MS,
@@ -941,6 +945,36 @@ browserTest(
       await waitFor(page, searchShows('2111 matches'));
       await inPage(`document.getElementById('searchMatchesOnlyToggle').click(); await __t.settle();`);
       expect(await inPage('return __t.ids().slice(0, 12)')).toEqual([3, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 201]);
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+browserTest(
+  'a keyword typed while a search runs is searched once',
+  async () => {
+    // The pause after typing lasts longer here, so that the search of the first
+    // keyword always ends within it and goes on to the second keyword itself.
+    const initScript = `
+      const wait = window.setTimeout;
+      window.setTimeout = (run, ms, ...args) => wait(run, window.__typed && ms === 250 ? 3000 : ms, ...args);
+      window.__counts = [];
+      addEventListener('DOMContentLoaded', () => {
+        const count = document.getElementById('searchCount');
+        new MutationObserver(() => {
+          if (count.textContent !== __counts.at(-1)) __counts.push(count.textContent);
+        }).observe(count, { childList: true, characterData: true, subtree: true });
+      });`;
+    await withCapture({ entries: 21000, initScript }, async (inPage, page) => {
+      await inPage(`
+        document.getElementById('searchToggleBtn').click();
+        ${whileSearching(`window.__typed = true; ${typeKeyword('items/2')}`)}
+        ${typeKeyword('items/1')}
+      `);
+      await waitFor(page, searchShows('2111 matches'));
+      await delay(3500);
+      // Going back to the ellipsis would drop a press on Next match meanwhile.
+      expect(await inPage('return __counts.filter(Boolean)')).toEqual(['\u2026', '2111 matches']);
     });
   },
   TEST_TIMEOUT_MS,
