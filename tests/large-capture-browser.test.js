@@ -16,10 +16,6 @@ if (!browserExecutable && runningInCi) throw new Error('Large capture browser te
 // Every case owns its browser, profile and capture file.
 const browserTest = browserExecutable ? test.concurrent : test.skip;
 const TEST_TIMEOUT_MS = 90000;
-// TEMPORARY: repeats the cases under investigation. Reverted before review ends.
-const repeatTest = (times) => (name, run, limit) => {
-  for (let round = 1; round <= times; round += 1) browserTest(`${name} [round ${round}]`, run, limit);
-};
 const ENTRIES = 3000;
 
 const HELPERS = `
@@ -538,7 +534,7 @@ browserTest(
 // The import notes where each response text lies in the file, and the search
 // reads those bytes without parsing the entries. Whatever a body holds, the
 // matches are the rows a search of the texts themselves finds, in list order.
-repeatTest(12)(
+browserTest(
   'archived bodies found by their place in the file match a search of the texts themselves',
   async () => {
     const COUNT = 21000;
@@ -754,7 +750,7 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
-repeatTest(30)(
+browserTest(
   'a sliced search recovers from a pattern that fails and yields to a full render',
   async () => {
     const options = { entries: 20500, postOf: (index) => (index === 5 ? 'a'.repeat(4000000) : null) };
@@ -954,7 +950,7 @@ browserTest(
   TEST_TIMEOUT_MS,
 );
 
-repeatTest(10)(
+browserTest(
   'a keyword typed while a search runs is searched once',
   async () => {
     // The pause after typing lasts longer here, so that the search of the first
