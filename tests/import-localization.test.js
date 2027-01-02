@@ -6,6 +6,10 @@ afterEach(() => np.applyLanguage('en'));
 
 test.each([
   ['Only HAR and SAZ files are supported.', 'HAR ファイルと SAZ ファイルのみ対応しています。'],
+  ['The compressed file is over the 512 MiB limit. Extract it and import the HAR.', '圧縮ファイルが 512 MiB の上限を超えています。展開してから HAR をインポートしてください。'],
+  ['The compressed file could not be opened. It may be damaged or password protected.', '圧縮ファイルを開けませんでした。壊れているか、パスワードで保護されている可能性があります。'],
+  ['The ZIP file contains no HAR or SAZ file.', 'ZIP ファイルに HAR ファイルも SAZ ファイルも入っていません。'],
+  ['The ZIP file contains more than one HAR or SAZ file. Extract one and import it.', 'ZIP ファイルに HAR または SAZ ファイルが複数入っています。1 つを取り出してインポートしてください。'],
   ['Import file size is unavailable.', 'インポートするファイルのサイズを取得できません。'],
   ['SAZ file exceeds the 32 MiB source limit.', 'SAZ ファイルが 32 MiB のサイズ上限を超えています。'],
   ['HAR must contain a log.entries array.', 'HAR には log.entries 配列が必要です。'],
