@@ -3,6 +3,7 @@
 // HAR files as other tools write them, and as people attach them to a ticket.
 // Every capture here is synthetic.
 
+const { Blob } = require('node:buffer');
 const np = require('../panel.js');
 const fflate = require('../vendor/fflate');
 
@@ -160,6 +161,15 @@ describe('a long WebSocket session', () => {
 });
 
 describe('opening the file that was attached', () => {
+  // tests/setup.js replaces Blob with a stand-in. Node.js builds the result of a stream from the global one.
+  const standIn = global.Blob;
+  beforeAll(() => {
+    global.Blob = Blob;
+  });
+  afterAll(() => {
+    global.Blob = standIn;
+  });
+
   const text = harText([entryOf()]);
   const utf8 = new TextEncoder().encode(text);
   const open = (bytes, name, limit) => np.openImportFile(new File([bytes], name), fflate, limit);
