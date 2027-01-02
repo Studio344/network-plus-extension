@@ -8527,15 +8527,24 @@ const _NetworkPlus = (function () {
    * @template {unknown[]} Args
    * @param {(...args: Args) => void} fn
    * @param {number} ms
-   * @returns {(this: unknown, ...args: Args) => void}
+   * @returns {((this: unknown, ...args: Args) => void) & { cancel: () => void }}
    */
   function debounce(fn, ms) {
     /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
-    return function (...args) {
+    /**
+     * @this {unknown}
+     * @param {Args} args
+     */
+    function debounced(...args) {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => fn.apply(this, args), ms);
+    }
+    debounced.cancel = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
     };
+    return debounced;
   }
 
   /**
@@ -32079,6 +32088,9 @@ const _NetworkPlus = (function () {
     });
 
     function executeSearch() {
+      // Every search reads the keywords as they are now, so one that is still
+      // waiting for the typing to stop would only repeat this one.
+      debouncedSearch.cancel();
       const srch = state.search;
       srch.run += 1;
       srch.failedKey = null;
