@@ -1,6 +1,6 @@
 {
   "name": "Network+ for DevTools",
-  "version": "1.28.0",
+  "version": "1.29.0",
   "manifest_version": 3,
   "devtools_page": "devtools.html",
   "background": {
