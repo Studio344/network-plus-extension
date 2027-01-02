@@ -4,6 +4,10 @@ All notable changes to Network+ for DevTools. Versions follow [Semantic Versioni
 
 ## Unreleased
 
+- No changes have been recorded since v1.29.0.
+
+## v1.29.0 - 2027-01-02
+
 - ✨ **Write a review** — The toolbar menu of a copy installed from a store links to its reviews there, beside Report a problem. Nothing is counted or offered in return.
 - 🐛 **Real transfer size** — Size and the transferred totals show what the network carried, headers included, as DevTools does. HTTP/2 and HTTP/3 showed the decompressed size.
 - ✨ **HAR files as they arrive** — Import opens a HAR that is zipped, gzip-compressed, named .json or saved as UTF-16, and says why when a ZIP cannot be used.

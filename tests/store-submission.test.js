@@ -14,6 +14,7 @@ const {
   parseArguments,
   planStoreSubmissions,
   pollUntilTerminal,
+  readPreviousVersion,
   redact,
   runStorePlans,
   submitToChrome,
@@ -297,6 +298,43 @@ describe('Edge submission', () => {
     expect(urls).toEqual([EDGE_LISTING_URL]);
   });
 
+  // Edge refuses a submission while the one before it is in review, and by then
+  // the upload has already gone into the draft.
+  test('waits while the public listing does not have the previous release yet', async () => {
+    const urls = [];
+    const fetchImpl = async (url) => {
+      urls.push(url);
+      return response(200, { version: '9.9.7' });
+    };
+    for (const uploadOnly of [false, true]) {
+      await expect(
+        submitToEdge(baseContext(fetchImpl, { credentials, uploadOnly, previousVersion: '9.9.8' })),
+      ).rejects.toThrow(/edge still lists v9\.9\.7, so v9\.9\.8 may be in review; nothing was uploaded/);
+    }
+    expect(urls).toEqual([EDGE_LISTING_URL, EDGE_LISTING_URL]);
+  });
+
+  test.each([
+    ['the previous release is live', '9.9.8', '9.9.8'],
+    ['no previous release is given', '9.9.7', null],
+  ])('uploads when %s', async (_name, listed, previousVersion) => {
+    const fetchImpl = async (url) => {
+      if (url === EDGE_LISTING_URL) return response(200, { version: listed });
+      if (url.endsWith('/submissions/draft/package')) return response(202, '', { location: 'op-upload' });
+      return response(200, { status: 'Succeeded' });
+    };
+    await expect(
+      submitToEdge(baseContext(fetchImpl, { credentials, uploadOnly: true, previousVersion })),
+    ).resolves.toMatchObject({ outcome: 'uploaded' });
+  });
+
+  test('reads the previous release from the changelog', () => {
+    const changelog = '## Unreleased\n\n- x\n\n## v9.10.0 - 2027-01-02\n\n- y\n\n## v9.9.0 - 2027-01-01\n';
+    expect(readPreviousVersion(changelog, '9.10.0')).toBe('9.9.0');
+    expect(readPreviousVersion(changelog, '9.9.0')).toBe(null);
+    expect(readPreviousVersion(changelog, '9.11.0')).toBe(null);
+  });
+
   // The listing is a convenience, not the authority. When it cannot be read,
   // the run says so and lets the Update API accept or reject the version.
   test.each([
@@ -572,6 +610,7 @@ describe('independent store submissions', () => {
     ['a rejected upload', 'reject', {}, 'edge package upload returned 403'],
     ['a network error that echoes a credential', 'throw', {}, 'socket closed ***'],
     ['a missing credential', 'unreachable', { EDGE_API_KEY: '' }, 'edge was requested but is missing EDGE_API_KEY'],
+    ['the previous release not being live', 'waiting', {}, 'edge still lists v9.9.8, so v9.9.8.1 may be in review'],
   ])('the CLI reaches Chrome after Edge fails and exits with an error: %s', (_name, edge, overrides, reason) => {
     const { spawnSync } = require('child_process');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-plus-both-'));
@@ -581,6 +620,11 @@ describe('independent store submissions', () => {
     const digest = require('crypto').createHash('sha256').update(bytes).digest('hex');
     fs.writeFileSync(archive, bytes);
     fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+    fs.mkdirSync(path.join(directory, 'docs'));
+    fs.writeFileSync(
+      path.join(directory, 'docs', 'CHANGELOG.md'),
+      `## v9.9.9 - 2027-01-02\n\n## v${edge === 'waiting' ? '9.9.8.1' : '9.9.8'} - 2027-01-01\n`,
+    );
     fs.writeFileSync(preload, `
       const readiness = require(${JSON.stringify(path.join(ROOT, 'scripts/check-store-readiness.js'))});
       const resolved = require.resolve(${JSON.stringify(path.join(ROOT, 'scripts/check-store-readiness.js'))});
