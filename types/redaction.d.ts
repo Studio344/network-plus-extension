@@ -337,5 +337,6 @@ declare namespace NetworkPlus {
     /** A Chromium network error code such as net::ERR_FAILED. */
     _error?: KeptText;
     _fetchedViaServiceWorker?: boolean;
+    _transferSize?: number;
   }
 }

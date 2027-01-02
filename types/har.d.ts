@@ -87,6 +87,8 @@ declare namespace NetworkPlus {
     /** A Chromium network error such as net::ERR_FAILED. */
     _error?: string;
     _fetchedViaServiceWorker?: boolean;
+    /** Bytes Chrome counted on the network, headers included. */
+    _transferSize?: number;
   }
 
   type TimingPhase = 'blocked' | 'dns' | 'connect' | 'ssl' | 'send' | 'wait' | 'receive';

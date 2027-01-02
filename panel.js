@@ -55,8 +55,16 @@ const _NetworkPlus = (function () {
   // enough to stop a serial walk from multiplying getContent round-trips
   // into minutes, small enough to bound in-flight body memory.
   const HAR_EXPORT_BODY_CONCURRENCY = 4;
+  // A HAR has no size limit of its own; a compressed one is opened in memory first.
+  const MAX_COMPRESSED_IMPORT_BYTES = 512 * 1024 * 1024;
+  const COMPRESSED_IMPORT_LIMIT_REASON =
+    'The compressed file is over the 512 MiB limit. Extract it and import the HAR.';
+  const COMPRESSED_IMPORT_UNREADABLE_REASON =
+    'The compressed file could not be opened. It may be damaged or password protected.';
   const HAR_MAX_PARSE_DEPTH = 128;
   const HAR_MAX_ENTRY_NODES = 65536;
+  // A long WebSocket session is one entry, with about five values per message.
+  const HAR_MAX_WEB_SOCKET_ENTRY_NODES = 1024 * 1024;
   const HAR_MAX_ENTRY_CHARS = 16 * 1024 * 1024;
   const HAR_MAX_RESPONSE_TEXT_CHARS = 8 * 1024 * 1024;
   const HAR_REREAD_RESPONSE_TEXT_CHARS = HAR_MAX_ENTRY_CHARS - 65536;
@@ -202,6 +210,8 @@ const _NetworkPlus = (function () {
   const INVALID_REQUEST_EPOCH = Number.MAX_SAFE_INTEGER;
   /** @type {NetworkPlus.TimingPhase[]} */
   const TIMING_PHASES = ['blocked', 'dns', 'connect', 'ssl', 'send', 'wait', 'receive'];
+  // How far the phases of an entry may sum from its total through rounding.
+  const HAR_TIME_ROUNDING_MS = 1;
   const TIMING_PHASE_GUIDANCE = Object.freeze({
    blocked: Object.freeze({
      label: 'Blocked',
@@ -1534,6 +1544,30 @@ const _NetworkPlus = (function () {
     const servedFrom = normalizeServedFrom(row && row.servedFrom);
     const size = fmtBytes(row && row.size);
     return servedFrom ? size + ' (' + UI_TEXT[SERVED_FROM_TEXT_KEYS[servedFrom].label].en + ')' : size;
+  }
+
+  // The bytes Chrome counted on the network, headers included, as the DevTools
+  // Size column shows them. HTTP/2 and HTTP/3 entries have no usable bodySize,
+  // and their content size is the decompressed one. 0 when the capture does
+  // not say, and for a response served from a cache or a service worker, whose
+  // size stays that of its body.
+  /**
+   * @param {NetworkPlus.CapturedEntry | null | undefined} entry
+   * @returns {number}
+   */
+  function getEntryTransferSize(entry) {
+    const transferSize = entry && entry.response && entry.response._transferSize;
+    return typeof transferSize === 'number' && Number.isFinite(transferSize) && transferSize > 0 &&
+      !getRequestServedFrom(entry) ? transferSize : 0;
+  }
+
+  /**
+   * @param {unknown} transferSize
+   * @returns {{ _transferSize?: number }}
+   */
+  function toHarTransferSize(transferSize) {
+    return typeof transferSize === 'number' && Number.isFinite(transferSize) && transferSize > 0
+      ? { _transferSize: transferSize } : {};
   }
 
   // The status bar counts what came over the network.
@@ -5116,6 +5150,7 @@ const _NetworkPlus = (function () {
             ...(typeof response._error === 'string' && NET_ERROR_CODE_PATTERN.test(response._error)
               ? { _error: response._error } : {}),
             ...(response._fetchedViaServiceWorker === true ? { _fetchedViaServiceWorker: true } : {}),
+            ...toHarTransferSize(response._transferSize),
             httpVersion: String(response.httpVersion || ''),
             cookies: responseCookies.value,
             headers: responseHeaders.value,
@@ -6702,6 +6737,94 @@ const _NetworkPlus = (function () {
     return { format, error: '' };
   }
 
+  // One capture in a compressed file. Reading it takes one array of its whole size.
+  /**
+   * @param {File} file
+   * @param {NetworkPlus.Fflate} fflate
+   * @param {number} limit
+   * @returns {Promise<File>}
+   */
+  async function readZippedCapture(file, fflate, limit) {
+    if (file.size > limit) throw createImportError(COMPRESSED_IMPORT_LIMIT_REASON);
+    const archive = new Uint8Array(await file.arrayBuffer());
+    /** @type {NetworkPlus.FflateFileInfo[]} */
+    let captures = [];
+    /** @type {NetworkPlus.FflateFileInfo[]} */
+    const jsonFiles = [];
+    let sazSessions = false;
+    /** @param {(entry: NetworkPlus.FflateFileInfo) => boolean} filter */
+    const unzip = (filter) => {
+      try {
+        return fflate.unzipSync(archive, { filter });
+      } catch (_error) {
+        throw createImportError(COMPRESSED_IMPORT_UNREADABLE_REASON);
+      }
+    };
+    unzip((entry) => {
+      if (SAZ_ENTRY_PATH_PATTERN.test(entry.name)) sazSessions = true;
+      // macOS adds a ._ companion for each file it packs.
+      else if (/(?:^|\/)\._/.test(entry.name)) return false;
+      else if (/\.(?:har|saz)$/i.test(entry.name)) captures.push(entry);
+      else if (/\.json$/i.test(entry.name)) jsonFiles.push(entry);
+      return false;
+    });
+    if (captures.length === 0 && jsonFiles.length === 1) captures = jsonFiles;
+    const baseName = file.name.replace(/\.(?:zip|har)$/i, '');
+    if (sazSessions) return new File([archive], baseName + '.saz');
+    if (captures.length === 0) throw createImportError('The ZIP file contains no HAR or SAZ file.');
+    if (captures.length > 1) {
+      throw createImportError('The ZIP file contains more than one HAR or SAZ file. Extract one and import it.');
+    }
+    const [capture] = captures;
+    if (capture.originalSize > limit) throw createImportError(COMPRESSED_IMPORT_LIMIT_REASON);
+    const contents = unzip((entry) => entry.name === capture.name)[capture.name];
+    return new File([contents], capture.name.slice(capture.name.lastIndexOf('/') + 1));
+  }
+
+  // People attach captures the way a ticket lets them: zipped, gzip-compressed,
+  // renamed to .json, or saved again as UTF-16. The first bytes say which it is.
+  // Anything else comes back as it is, for validateImportSource to judge.
+  /**
+   * @param {File} file
+   * @param {NetworkPlus.Fflate} fflate
+   * @param {number} [limit]
+   * @param {number} [layers] A file can hold itself, so only a few are opened.
+   * @returns {Promise<File>}
+   */
+  async function openImportFile(file, fflate, limit = MAX_COMPRESSED_IMPORT_BYTES, layers = 3) {
+    const lowerName = file.name.toLowerCase();
+    if (layers === 0 || lowerName.endsWith('.saz') || !/\.(?:har|json|zip|gz)$/.test(lowerName)) return file;
+    const [first, second] = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+    if (first === 0x50 && second === 0x4b) {
+      const capture = await readZippedCapture(file, fflate, limit);
+      return openImportFile(capture, fflate, limit, layers - 1);
+    }
+    const harName = file.name.replace(/(?:\.har)?(?:\.json)?(?:\.gz)?$/i, '') + '.har';
+    if (first === 0x1f && second === 0x8b) {
+      let bytes = 0;
+      /** @type {TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>} */
+      const bounded = new TransformStream({
+        transform(chunk, controller) {
+          bytes += chunk.length;
+          if (bytes > limit) controller.error(createImportError(COMPRESSED_IMPORT_LIMIT_REASON));
+          else controller.enqueue(chunk);
+        },
+      });
+      try {
+        const stream = file.stream().pipeThrough(new DecompressionStream('gzip')).pipeThrough(bounded);
+        return openImportFile(new File([await new Response(stream).blob()], harName), fflate, limit, layers - 1);
+      } catch (_error) {
+        // Chrome reports any failure of the stream as a failed fetch.
+        throw createImportError(bytes > limit ? COMPRESSED_IMPORT_LIMIT_REASON : COMPRESSED_IMPORT_UNREADABLE_REASON);
+      }
+    }
+    if ((first === 0xff && second === 0xfe) || (first === 0xfe && second === 0xff)) {
+      const text = file.stream().pipeThrough(new TextDecoderStream(first === 0xff ? 'utf-16le' : 'utf-16be'));
+      return new File([await new Response(text.pipeThrough(new TextEncoderStream())).blob()], harName);
+    }
+    return lowerName.endsWith('.json') ? new File([file], harName) : file;
+  }
+
   /**
    * @param {unknown} value
    * @returns {value is Record<string, unknown>}
@@ -6890,6 +7013,7 @@ const _NetworkPlus = (function () {
     let entryByteStart = null;
     let entryChars = 0;
     let entryNodes = 0;
+    let entryNodeLimit = HAR_MAX_ENTRY_NODES;
     // null outside a response text. The type leaves that out because every use is behind an `if (body)`.
     let body = /** @type {NetworkPlus.HarBodyBuffer} */ (/** @type {unknown} */ (null));
     let responseTextChars = 0;
@@ -7166,8 +7290,11 @@ const _NetworkPlus = (function () {
         entryByteStart = offsetAt(index);
         entryChars = 0;
         entryNodes = 0;
+        entryNodeLimit = HAR_MAX_ENTRY_NODES;
         responseTextChars = 0;
         responseTextOmitted = false;
+      } else if (parent.role === 'entry' && parent.key === '_webSocketMessages') {
+        entryNodeLimit = HAR_MAX_WEB_SOCKET_ENTRY_NODES;
       } else if (parent.role === 'entry' && parent.key === 'response' && char === '{') {
         role = 'response';
         responseTextChars = 0;
@@ -7177,7 +7304,7 @@ const _NetworkPlus = (function () {
         responseTextChars = 0;
         responseTextOmitted = false;
       }
-      if (entryParts && ++entryNodes > HAR_MAX_ENTRY_NODES) throw createImportError('A HAR entry has too many JSON values.');
+      if (entryParts && ++entryNodes > entryNodeLimit) throw createImportError('A HAR entry has too many JSON values.');
       if (char === '{' || char === '[') {
         if (stack.length > HAR_MAX_PARSE_DEPTH) throw createImportError('HAR JSON is nested too deeply.');
         stack.push({
@@ -7489,6 +7616,26 @@ const _NetworkPlus = (function () {
     return normalized;
   }
 
+  // Some proxies save a form as its parameters alone. The same form in the
+  // encoding it was sent in gives the body views, search and copies a text.
+  /**
+   * @param {NetworkPlus.HarPostData | null} postData
+   * @returns {NetworkPlus.HarPostData | null}
+   */
+  function addHarFormText(postData) {
+    if (!postData || typeof postData.text === 'string' || !postData.params?.length ||
+        !/^application\/x-www-form-urlencoded\b/i.test(postData.mimeType)) return postData;
+    // A tool that keeps parameters as they were sent leaves nothing to encode.
+    const sent = /^(?:[\w\-.~+*!'()]|%[\da-f]{2})*$/i;
+    const encoded = postData.params.every(({ name, value = '' }) => sent.test(name) && sent.test(value));
+    /** @param {string} part */
+    const encode = (part) => (encoded ? part : new URLSearchParams([['', part]]).toString().slice(1));
+    // A bare value is saved as a name. Without the "=" it stays one that the
+    // sanitizer takes for a value.
+    const text = postData.params.map(({ name, value }) => encode(name) + (value ? '=' + encode(value) : '')).join('&');
+    return { ...postData, text };
+  }
+
   function normalizeHarEntry(entry, pool) {
     if (!isRecord(entry) || !isRecord(entry.request) || !isRecord(entry.response)) {
       throw createImportError('HAR entries must contain request and response objects.');
@@ -7496,7 +7643,7 @@ const _NetworkPlus = (function () {
     const request = entry.request;
     const response = entry.response;
     const content = isRecord(response.content) ? response.content : {};
-    const postData = normalizeHarPostData(request.postData);
+    const postData = addHarFormText(normalizeHarPostData(request.postData));
     const normalizedContent = { mimeType: normalizeImportString(content.mimeType) };
     const contentSize = normalizeImportNumber(content.size, null);
     if (contentSize !== null && contentSize >= -1) normalizedContent.size = contentSize;
@@ -7515,6 +7662,13 @@ const _NetworkPlus = (function () {
     for (const phase of TIMING_PHASES) {
       timings[phase] = normalizeImportNumber(timingsSource[phase], -1);
     }
+    // HAR counts ssl inside connect. Firefox and mitmproxy write it beside
+    // connect instead, and their total is then the sum of every phase.
+    const phaseSum = TIMING_PHASES.reduce((sum, phase) => sum + Math.max(0, timings[phase]), 0);
+    if (timings.connect >= 0 && timings.ssl > HAR_TIME_ROUNDING_MS &&
+        Math.abs(phaseSum - normalizeImportNumber(entry.time, NaN)) <= HAR_TIME_ROUNDING_MS) {
+      timings.connect += timings.ssl;
+    }
     const normalizedResponse = {
       status: normalizeImportNumber(response.status, 0),
       statusText: normalizeImportString(response.statusText),
@@ -7527,6 +7681,7 @@ const _NetworkPlus = (function () {
     const failureReason = getRequestFailureReason(entry);
     if (failureReason) normalizedResponse._error = failureReason;
     if (response._fetchedViaServiceWorker === true) normalizedResponse._fetchedViaServiceWorker = true;
+    Object.assign(normalizedResponse, toHarTransferSize(response._transferSize));
     const normalizedRequest = {
       method: normalizeImportString(request.method),
       url: normalizeImportString(request.url),
@@ -14551,6 +14706,22 @@ const _NetworkPlus = (function () {
       en: 'Only HAR and SAZ files are supported.',
       ja: 'HAR ファイルと SAZ ファイルのみ対応しています。',
     },
+    importReasonCompressedLimit: {
+      en: COMPRESSED_IMPORT_LIMIT_REASON,
+      ja: '圧縮ファイルが 512 MiB の上限を超えています。展開してから HAR をインポートしてください。',
+    },
+    importReasonCompressedUnreadable: {
+      en: COMPRESSED_IMPORT_UNREADABLE_REASON,
+      ja: '圧縮ファイルを開けませんでした。壊れているか、パスワードで保護されている可能性があります。',
+    },
+    importReasonZipEmpty: {
+      en: 'The ZIP file contains no HAR or SAZ file.',
+      ja: 'ZIP ファイルに HAR ファイルも SAZ ファイルも入っていません。',
+    },
+    importReasonZipSeveral: {
+      en: 'The ZIP file contains more than one HAR or SAZ file. Extract one and import it.',
+      ja: 'ZIP ファイルに HAR または SAZ ファイルが複数入っています。1 つを取り出してインポートしてください。',
+    },
     importReasonUnknownSize: {
       en: 'Import file size is unavailable.',
       ja: 'インポートするファイルのサイズを取得できません。',
@@ -16100,6 +16271,7 @@ const _NetworkPlus = (function () {
       ? embeddedContent.compression : null;
     const inferredResponseBodySize = responseCompression === null || responseCompression === 0
       ? responseContentSize : -1;
+    const transferSize = getEntryTransferSize(req);
     /** @type {Omit<NetworkPlus.RequestRow, 'id' | 'domain' | 'path'> & Partial<NetworkPlus.RequestRow>} */
     const r = {
       _reqObj: req,
@@ -16109,7 +16281,7 @@ const _NetworkPlus = (function () {
       statusText: (req && req.response && req.response.statusText) || '',
       type: (req && req.response && req.response.content && req.response.content.mimeType) || '',
       protocol: req && req.response && req.response.httpVersion ? String(req.response.httpVersion).toUpperCase() : '',
-      size:
+      size: transferSize ||
         Math.max(0, (req && req.response && (
           /** @type {number} */ (req.response.bodySize) > 0 ? req.response.bodySize
             : (req.response.content && /** @type {number} */ (req.response.content.size) > 0
@@ -16127,6 +16299,7 @@ const _NetworkPlus = (function () {
           : responseBodySize == null && inferredResponseBodySize >= 0
             ? inferredResponseBodySize
             : -1,
+      transferSize,
       responseContentSize,
       responseCompression,
       clientStart: fmtLocalTime(isoStr),
@@ -16284,6 +16457,7 @@ const _NetworkPlus = (function () {
         ...(row.failureReason ? { _error: row.failureReason } : {}),
         ...(row.redirectURL ? { redirectURL: row.redirectURL } : {}),
         ...toHarServiceWorkerFlag(row.servedFrom),
+        ...toHarTransferSize(row.transferSize),
         httpVersion: row.protocol,
         headers: Array.isArray(row.responseHeaders) ? row.responseHeaders : [],
         bodySize: Number.isFinite(row.responseBodySize) ? row.responseBodySize : row.size,
@@ -29204,6 +29378,7 @@ const _NetworkPlus = (function () {
           statusText: r.statusText || '',
           ...(r.failureReason ? { _error: r.failureReason } : {}),
           ...toHarServiceWorkerFlag(r.servedFrom),
+          ...toHarTransferSize(r.transferSize),
           httpVersion,
           cookies: [],
           headers: resHeaders,
@@ -32448,15 +32623,23 @@ const _NetworkPlus = (function () {
         importFile.click();
       });
 
+      const showImportProgress = (fileName) => {
+        const format = getImportFormat(fileName) || (/\.zip$/i.test(fileName) ? 'zip' : 'har');
+        setStatus(uiTextFormat('statusImportInProgress', { format: format.toUpperCase() }));
+      };
+
       // Shared by the local file picker and the mirror tab's transferred
       // imports; resolves with '' on success or the user-facing reason.
       importCapturedFile = async (file, retainHarSource = false, sourceToken = null) => {
         if (importInProgress) return 'Another import is already in progress.';
-        const sourceValidation = validateImportSource(file.name, file.size);
         setImportBusy(true);
         try {
+          showImportProgress(file.name);
+          // The pop-out opens the file before it sends it here.
+          if (retainHarSource) file = await openImportFile(file, window.fflate);
+          const sourceValidation = validateImportSource(file.name, file.size);
           if (sourceValidation.error) throw createImportError(sourceValidation.error);
-          setStatus(uiTextFormat('statusImportInProgress', { format: sourceValidation.format.toUpperCase() }));
+          showImportProgress(file.name);
           const stagedImport =
             sourceValidation.format === 'har'
               ? await stageHarImport(file, retainHarSource, sourceToken)
@@ -33395,7 +33578,7 @@ const _NetworkPlus = (function () {
         row._boundedResponsePayloadPromise = null;
         row.responseContentReason = '';
         row.responseContentError = null;
-        for (const key of ['statusText', 'duration', 'size', 'requestPostData', 'requestBodySize', 'responseBodySize',
+        for (const key of ['statusText', 'duration', 'size', 'transferSize', 'requestPostData', 'requestBodySize', 'responseBodySize',
           'responseContentSize', 'responseCompression', 'serverDone', 'serverDoneEpoch', 'serverDoneFilter']) row[key] = next[key];
         return true;
       };
@@ -33602,7 +33785,7 @@ const _NetworkPlus = (function () {
       });
       const viewerImportInput = document.createElement('input');
       viewerImportInput.type = 'file';
-      viewerImportInput.accept = '.har,.saz';
+      viewerImportInput.accept = importFile.accept;
       viewerImportInput.id = 'viewerImportFile';
       viewerImportInput.hidden = true;
       document.body.appendChild(viewerImportInput);
@@ -33659,15 +33842,22 @@ const _NetworkPlus = (function () {
         true,
       );
       viewerImportInput.addEventListener('change', async () => {
-        const file = viewerImportInput.files && viewerImportInput.files[0];
+        const picked = viewerImportInput.files && viewerImportInput.files[0];
         viewerImportInput.value = '';
-        if (!file || viewerImportInProgress) return;
-        const { error } = validateImportSource(file.name, file.size);
-        if (error) {
-          setStatus(formatImportFailure(error));
+        if (!picked || viewerImportInProgress) return;
+        setViewerImportBusy(true);
+        /** @type {File} */
+        let file;
+        try {
+          file = await openImportFile(picked, window.fflate);
+          const { error } = validateImportSource(file.name, file.size);
+          if (error) throw createImportError(error);
+        } catch (error) {
+          setViewerImportBusy(false);
+          setStatus(error && error.name === 'ImportError'
+            ? formatImportFailure(error.message) : uiText('statusImportUnreadable'));
           return;
         }
-        setViewerImportBusy(true);
         const format = getImportFormat(file.name);
         const harSource = format === 'har' ? { token: mirrorSessionToken(), file } : null;
         pendingViewerHarSource = harSource;
@@ -34387,7 +34577,7 @@ const _NetworkPlus = (function () {
           if (key.startsWith('nonce:')) row._readWsHarEntry = (isCurrent, frame) => readNativeEntry(key, isCurrent, frame);
           row.method = 'WS';
           row.type = 'websocket';
-          row.size = row.requestBodySize = row.responseBodySize = row.responseContentSize = 0;
+          row.size = row.transferSize = row.requestBodySize = row.responseBodySize = row.responseContentSize = 0;
           row.requestPostData = { mimeType: 'text/plain', text: '' };
           publishStreamTranscript(row);
           reserveStreamMemory(row, bytes);
@@ -34453,6 +34643,7 @@ const _NetworkPlus = (function () {
             method: 'SSE',
             initiator: { text: entry._resourceType === 'eventsource' ? 'EventSource' : 'fetch', typeLabel: 'SSE' },
             size: 0,
+            transferSize: 0,
             responseBodySize: 0,
             responseContentSize: 0,
             responseContent: '',
@@ -35224,6 +35415,7 @@ const _NetworkPlus = (function () {
     createImportError,
     getImportFormat,
     validateImportSource,
+    openImportFile,
     isRecord,
     normalizeImportString,
     normalizeImportNumber,
